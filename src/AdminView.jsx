@@ -11919,6 +11919,8 @@ function AdminView() {
                 <div key={l} style={S.statCard}><Icon size={20} color={c} strokeWidth={1.8} /><div style={{ fontSize: 28, fontWeight: 900, color: c }}>{n}</div><div style={{ fontSize: 13, color: GRAY3 }}>{l}</div></div>
               ))}
             </div>
+            {/* Periodo: para ver/enviar guías de días anteriores (Día, Semana, Mes, Año, Todo o una fecha / rango en el calendario) */}
+            {renderFiltroPeriodo()}
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 20 }}>
               <div style={{ position: "relative", maxWidth: 360, flex: 1, minWidth: 220 }}>
                 <Search size={16} color={GRAY3} style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)" }} />
@@ -11955,7 +11957,7 @@ function AdminView() {
                   <thead><tr>{["#Pedido","Cliente","Teléfono","Envío","Total","Estado","Cambiar","Avisar"].map(h=><th key={h} style={S.th}>{h}</th>)}</tr></thead>
                   <tbody>
                     {pedidosFiltrados.length === 0 && (
-                      <tr><td colSpan={8} style={{ ...S.td, textAlign: "center", padding: 30, color: GRAY3 }}>{busquedaPedidos ? "No se encontró ningún pedido" : "No hay pedidos aún"}</td></tr>
+                      <tr><td colSpan={8} style={{ ...S.td, textAlign: "center", padding: 30, color: GRAY3 }}>{busquedaPedidos ? "No se encontró ningún pedido" : rangoVentas !== "todo" ? `No hay pedidos en este periodo (${etiquetaRango}). Prueba con otro periodo o con Todo.` : "No hay pedidos aún"}</td></tr>
                     )}
                     {pedidosFiltrados.map(o => (
                       <tr key={o.id}>
@@ -12018,7 +12020,7 @@ function AdminView() {
               {/* TARJETAS (solo celular) */}
               <div className="oft-only-mobile" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 {pedidosFiltrados.length === 0 ? (
-                  <div style={{ textAlign: "center", padding: 30, color: GRAY3 }}>{busquedaPedidos ? "No se encontró ningún pedido" : "No hay pedidos aún"}</div>
+                  <div style={{ textAlign: "center", padding: 30, color: GRAY3 }}>{busquedaPedidos ? "No se encontró ningún pedido" : rangoVentas !== "todo" ? `No hay pedidos en este periodo (${etiquetaRango}). Prueba con otro periodo o con Todo.` : "No hay pedidos aún"}</div>
                 ) : pedidosFiltrados.map(o => (
                   <div key={o.id} style={{ background: WHITE, borderRadius: 14, border: `1px solid ${GRAY2}`, padding: 16 }}>
                     {/* Cabecera */}
