@@ -383,6 +383,9 @@ function agruparPorFlexPack(productos) {
 // mismo grupo Flex Pack quedan una al lado de la otra. El grupo aparece en el lugar de su primera
 // oferta, y dentro del grupo se respeta el orden que ya tenían. Un combo cuenta como parte de un
 // grupo solo si TODOS sus productos son de ese mismo grupo.
+// Oferta a la que debe ir la página de Ofertas al abrirse desde el catálogo (id de la oferta + su campaña)
+let destinoOferta = null;
+
 function agruparOfertasPorFlexPack(ofertas) {
   const grupoDe = (info) => {
     const ids = new Set((info.lineas || []).map(l => l.product?.flexpack_grupo_id || null));
@@ -1425,7 +1428,7 @@ function ProductCard({ product }) {
         <div style={{ fontSize: 11, color: GRAY3, fontWeight: 600, marginBottom: 4 }}>REF: {product.referencia || "—"}</div>
         <div className="oft-pcard-name" onClick={() => setQuickView(product)} style={{ marginBottom: 6, cursor: "pointer", overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{product.nombre}</div>
         {ofertaCat && (
-          <button type="button" className="oft-pcard-oferta oft-btn-press" onClick={() => { registrarEvento("clic_oferta_catalogo", product.id, "Aviso de oferta en catálogo"); setView("ofertas"); }} title="Ver esta oferta">
+          <button type="button" className="oft-pcard-oferta oft-btn-press" onClick={() => { registrarEvento("clic_oferta_catalogo", product.id, "Aviso de oferta en catálogo"); const it = (campanaActiva?.items || []).find(x => x.id === ofertaCat.id); destinoOferta = { id: ofertaCat.id, campanaId: it ? it.campana_id : null }; setView("ofertas"); }} title="Ver esta oferta">
             <span className="oft-pco-row">
               <b><Tag size={12} strokeWidth={2.6} /> Oferta</b>
               {ofertaCat.pct > 0 ? <span className="oft-pco-pct">-{ofertaCat.pct}%</span> : <ChevronRight size={14} />}
@@ -2050,7 +2053,7 @@ function OfertaCard({ info, delay, vigente, campana }) {
   const ultimas = !agotado && stock <= 5 && Number.isFinite(stock);
 
   return (
-    <div className="oft-of-card" style={{ animationDelay: `${Math.min(delay * 0.06, 0.6)}s`, opacity: agotado || !vigente ? 0.75 : 1 }}>
+    <div className="oft-of-card" data-of-id={o.id} style={{ animationDelay: `${Math.min(delay * 0.06, 0.6)}s`, opacity: agotado || !vigente ? 0.75 : 1 }}>
       <div className="oft-of-img" onClick={unico ? verProducto : undefined} title={unico ? "Ver detalle" : undefined} style={unico ? { cursor: "pointer" } : undefined}>
         {o.imagen_url || !esCombo || imgs.length < 2
           ? (info.imagen ? <img src={imagenOptimizada(info.imagen, 500)} alt={info.titulo} loading="lazy" /> : <div className="oft-of-noimg"><Package size={40} color={GRAY3} /></div>)
@@ -2200,7 +2203,7 @@ function OfertasView() {
   const [seccion, setSeccion] = useState("todas");
   const [tipo, setTipo] = useState("todo");
   const [orden, setOrden] = useState("destacado");
-  const [campSel, setCampSel] = useState(null); // con dos campañas: null = solo las 2 portadas; o el id de la campaña elegida
+  const [campSel, setCampSel] = useState(() => (destinoOferta && destinoOferta.campanaId != null ? destinoOferta.campanaId : null)); // con dos campañas: null = solo las 2 portadas; o el id de la campaña elegida
   const [ahora, setAhora] = useState(Date.now());
   // En celular, la barra de búsqueda/filtros se esconde al bajar (para ver bien los productos) y reaparece al subir
   const [barOculta, setBarOculta] = useState(false);
@@ -2222,6 +2225,20 @@ function OfertasView() {
     window.scrollTo({ top: 0, behavior: "instant" });
     cargarOfertas();
     registrarEvento("ver_ofertas");
+    // Si el cliente llegó tocando "Oferta" en una tarjeta del catálogo, baja directo a esa oferta y la resalta un momento
+    const d = destinoOferta; destinoOferta = null;
+    if (d) {
+      let intentos = 0;
+      const ir = () => {
+        const el = document.querySelector(`[data-of-id="${d.id}"]`);
+        if (!el) { if (++intentos < 14) setTimeout(ir, 150); return; }
+        const y = el.getBoundingClientRect().top + window.scrollY - 84;
+        window.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+        el.classList.add("oft-of-flash");
+        setTimeout(() => el.classList.remove("oft-of-flash"), 2400);
+      };
+      setTimeout(ir, 300);
+    }
   }, []);
   useEffect(() => { const t = setInterval(() => setAhora(Date.now()), 1000); return () => clearInterval(t); }, []);
 
@@ -2374,6 +2391,7 @@ function OfertasView() {
         .oft-of-sec-head em { margin-left: auto; font-style: normal; font-size: 12px; font-weight: 800; color: ${GRAY3}; }
         .oft-of-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 18px; }
         .oft-of-card { background: #fff; border: 1px solid ${GRAY2}; border-radius: 18px; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 2px 10px rgba(0,0,0,0.05); animation: ofIn .55s cubic-bezier(.16,1,.3,1) both; transition: transform .25s, box-shadow .25s, border-color .25s; }
+        .oft-of-card.oft-of-flash { border-color: #F59E0B; box-shadow: 0 0 0 3px #F59E0B, 0 10px 30px rgba(245,158,11,0.35) !important; }
         .oft-of-card:hover { transform: translateY(-6px); box-shadow: 0 14px 30px rgba(0,0,0,0.13); border-color: var(--oa); }
         .oft-of-img { position: relative; aspect-ratio: 1 / 1; background: ${GRAY}; overflow: hidden; }
         .oft-of-img > img { width: 100%; height: 100%; object-fit: cover; transition: transform .5s; }
