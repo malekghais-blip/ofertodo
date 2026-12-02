@@ -9565,10 +9565,17 @@ function AdminView() {
     const load = async () => {
       setLoadingData(true);
       try {
-        const [ordersData, usersData] = await Promise.all([
-          sb.get("pedidos", "?order=created_at.desc"),
+        // Antes se pedían los productos de CADA pedido por separado (unas 800 peticiones a la vez cada vez que
+        // se abría el panel: la base se saturaba y todo se ponía lento). Ahora los pedidos llegan YA con sus
+        // productos en una sola petición. Si por algo esa petición falla, se usa el método de antes como respaldo.
+        const pedidosConItems = sb.getTodo("pedidos", "?select=*,pedido_items(*)&order=created_at.desc&pedido_items.order=id.asc")
+          .then(filas => filas.map(({ pedido_items, ...resto }) => ({ ...resto, items: pedido_items || [] })))
+          .catch(() => null);
+        const [pedidosEmbebidos, usersData] = await Promise.all([
+          pedidosConItems,
           sb.get("usuarios", "?order=created_at.desc").catch(() => []),
         ]);
+        const ordersData = pedidosEmbebidos || await sb.get("pedidos", "?order=created_at.desc");
         // Cargar descuentos (si la tabla existe)
         sb.get("descuentos", "?order=created_at.desc").then(d => setDescuentos(d || [])).catch(() => {});
         // Cargar retornos
@@ -9578,10 +9585,18 @@ function AdminView() {
         // Cargar grupos de Flex Pack
         sb.get("flexpack_grupos", "?order=nombre.asc").then(d => setFlexpackGrupos(d || [])).catch(() => {});
         // Cargar items de cada pedido para estadísticas de mejores productos
-        const ordersWithItems = await Promise.all(ordersData.map(async o => {
-          const items = await sb.get("pedido_items", `?pedido_id=eq.${o.id}`).catch(() => []);
-          return { ...o, items };
-        }));
+        // (si ya vinieron con sus productos no se pide nada más; solo en el respaldo se piden de 25 en 25, no todos juntos)
+        let ordersWithItems = ordersData;
+        if (!pedidosEmbebidos) {
+          ordersWithItems = [];
+          for (let i = 0; i < ordersData.length; i += 25) {
+            const lote = await Promise.all(ordersData.slice(i, i + 25).map(async o => {
+              const items = await sb.get("pedido_items", `?pedido_id=eq.${o.id}`).catch(() => []);
+              return { ...o, items };
+            }));
+            ordersWithItems.push(...lote);
+          }
+        }
         setOrders(ordersWithItems);
         setUsers(usersData);
       } catch(e) { console.error(e); }
@@ -9750,7 +9765,8 @@ function AdminView() {
     } catch (_) { /* no es crítico, se reintenta solo */ }
     reconciliandoRef.current = false;
   };
-  useRefrescoPeriodico(reconciliar, 15000, vivoActivo);
+  // (cada 30 s: el "en vivo" ya avisa al instante; esto es solo un respaldo y cada vuelta baja todos los pedidos y clientes)
+  useRefrescoPeriodico(reconciliar, 30000, vivoActivo);
 
   // ── SEPARAR PEDIDOS REALES DE COTIZACIONES ─────────────────────
   // Las cotizaciones NO cuentan como ventas ni en métricas.
