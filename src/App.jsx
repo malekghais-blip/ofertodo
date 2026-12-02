@@ -20,7 +20,7 @@ import {
   cargarMetaPixel, cargarGooglePixel, trackVerProducto, trackAgregarCarrito, trackIniciarCheckout, trackCompra,
   imagenOptimizada, mediaDocenaDesdeDistribucion, parseDistribucion, presLabelPlural, presToPiezas,
   presUnitPrice, sb, useApp, useLockBodyScroll,
-  ofertaInfo, ofertaALineaCarrito, prorratearLinea, tiempoRestante,
+  ofertaInfo, ofertaALineaCarrito, prorratearLinea, tiempoRestante, ofertasVigentesDeProducto,
   envioPerfumesAplica, useEnvioPerfumes, stockWeb,
 } from "./shared.jsx";
 
@@ -1319,7 +1319,7 @@ function DistribucionInfo({ product, pres, count }) {
 //  PRODUCT CARD
 // ═══════════════════════════════════════════════════════════════
 function ProductCard({ product }) {
-  const { addToCart, showToast, setQuickView, flexpackGrupos } = useApp();
+  const { addToCart, showToast, setQuickView, flexpackGrupos, campanaActiva, setView } = useApp();
   const [pres, setPres] = useState("docena"); // siempre abre en Docena por defecto, incluso si "venta_por_unidad" está activo
   const [count, setCount] = useState(1);
   const [added, setAdded] = useState(false);
@@ -1336,6 +1336,21 @@ function ProductCard({ product }) {
   // se maneja yendo a comprarle al proveedor cuando llega el pedido.
   const respetaStock = (!product.proveedor_id || product.tiene_stock_fisico);
   const agotadoBloqueado = respetaStock && product.stock_actualizado_at && stockWeb(product) <= 0;
+
+  // Aviso de oferta: si este producto está en una oferta vigente, se avisa con una franja discreta bajo el nombre.
+  // No cambia el precio ni el total de la tarjeta (el catálogo sigue vendiendo a precio normal): la oferta se compra en la página de Ofertas.
+  const ofertaCat = (() => {
+    if (agotadoBloqueado) return null;
+    try {
+      const lista = ofertasVigentesDeProducto(campanaActiva, product);
+      if (!lista.length) return null;
+      const conPct = lista.map(o => ({ ...o, pct: o.normal > o.precio ? Math.round((1 - o.precio / o.normal) * 100) : 0 }));
+      conPct.sort((a, b) => b.pct - a.pct || a.precio - b.precio);
+      return conPct[0];
+    } catch (e) { return null; }
+  })();
+  const esPerf = product.modalidad_presentacion === "perfumeria";
+  const nombrePresOferta = (k) => k === "pieza" ? "1 pieza" : k === "media" ? (esPerf ? "3 piezas" : "½ docena") : (esPerf ? "6 piezas" : "docena");
 
   // ¿Este producto tiene variantes y el cliente eligió "Por pieza"?
   const tieneVariantes = (product.tiene_tallas && (product.tallas || "").trim()) || (product.tiene_colores && (product.colores || "").trim());
@@ -1409,6 +1424,15 @@ function ProductCard({ product }) {
       <div className="oft-prod-body" style={{ padding: 16, display: "flex", flexDirection: "column", flex: 1 }}>
         <div style={{ fontSize: 11, color: GRAY3, fontWeight: 600, marginBottom: 4 }}>REF: {product.referencia || "—"}</div>
         <div className="oft-pcard-name" onClick={() => setQuickView(product)} style={{ marginBottom: 6, cursor: "pointer", overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{product.nombre}</div>
+        {ofertaCat && (
+          <button type="button" className="oft-pcard-oferta oft-btn-press" onClick={() => { registrarEvento("clic_oferta_catalogo", product.id, "Aviso de oferta en catálogo"); setView("ofertas"); }} title="Ver esta oferta">
+            <span className="oft-pco-row">
+              <b><Tag size={12} strokeWidth={2.6} /> Oferta</b>
+              {ofertaCat.pct > 0 ? <span className="oft-pco-pct">-{ofertaCat.pct}%</span> : <ChevronRight size={14} />}
+            </span>
+            <small>{nombrePresOferta(ofertaCat.pres)} a ${Number(ofertaCat.precio) % 1 === 0 ? Number(ofertaCat.precio) : Number(ofertaCat.precio).toFixed(2)}</small>
+          </button>
+        )}
         {coloresDisponibles.length > 0 && (
           <div style={{ display: "flex", alignItems: "center", gap: 5, marginBottom: 8 }}>
             {coloresDisponibles.slice(0, 5).map((c, i) => (
@@ -3721,6 +3745,11 @@ export default function App() {
         /* Tarjeta de producto: misma cara que las ofertas (borde rojo + elevación al pasar el mouse o tocar) */
         .oft-pcard { background: #fff; border: 1px solid ${GRAY2}; border-radius: 18px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,0.05); transition: transform .25s, box-shadow .25s, border-color .25s; }
         .oft-pcard [data-prod-img] img { transition: transform .5s; }
+        .oft-pcard-oferta { display: flex; flex-direction: column; gap: 1px; width: 100%; margin: 0 0 10px; padding: 6px 10px 7px; border: 1px solid #F5D9A0; border-left: 3px solid #F59E0B; border-radius: 8px; background: #FFFBEB; text-align: left; cursor: pointer; font-family: inherit; color: #B45309; -webkit-tap-highlight-color: transparent; }
+        .oft-pcard-oferta .oft-pco-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+        .oft-pcard-oferta b { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 800; line-height: 1.3; }
+        .oft-pcard-oferta small { font-size: 11.5px; font-weight: 700; color: #92600A; line-height: 1.3; }
+        .oft-pcard-oferta .oft-pco-pct { flex-shrink: 0; background: #F59E0B; color: #fff; font-size: 10.5px; font-weight: 900; padding: 1px 7px; border-radius: 10px; }
         .oft-pcard:active { border-color: ${RED}; }
         @media (hover: hover) {
           .oft-pcard:hover { transform: translateY(-6px); box-shadow: 0 14px 30px rgba(0,0,0,0.13); border-color: ${RED}; }
