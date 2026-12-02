@@ -8,7 +8,7 @@ import {
   FileSpreadsheet, FolderPlus, Zap, Lock, Users, BarChart3, DollarSign,
   TrendingUp, Wallet, ShoppingBag, Pencil as PencilIcon, Save,
   Building2, MapPin as MapPinIcon, Send, FilePlus, Download, FileText, Receipt,
-  Calendar as CalendarIcon, Eye, EyeOff, Share2, AlertTriangle, AlertCircle, ChevronRight, ArrowLeft, Boxes
+  Calendar as CalendarIcon, Eye, EyeOff, Share2, AlertTriangle, AlertCircle, ChevronRight, ArrowLeft, Boxes, ArrowUpDown
 } from "lucide-react";
 
 import {
@@ -2338,6 +2338,9 @@ function OfertasView() {
         .oft-of-chip.on { background: var(--oa); border-color: var(--oa); color: #fff; transform: scale(1.04); }
         .oft-of-chip .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; vertical-align: 0; }
         .oft-of-sel { border: 2px solid ${GRAY2}; border-radius: 30px; padding: 8px 12px; font-size: 13px; font-weight: 700; background: #fff; }
+        .oft-of-chips { display: contents; }
+        .oft-of-sortw { display: contents; }
+        .oft-of-sorticon { display: none; }
         .oft-of-wrap { max-width: 1200px; margin: 0 auto; padding: 34px 24px 110px; }
         .oft-of-seccion { margin-bottom: 40px; }
         .oft-of-sec-head { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
@@ -2440,8 +2443,20 @@ function OfertasView() {
           .oft-dx-in { min-height: 400px; }
         }
         @media (max-width: 768px) {
-          .oft-of-bar { transition: transform .28s ease, box-shadow .28s; }
+          .oft-of-bar { transition: transform .28s ease, box-shadow .28s; padding: 8px 12px; box-shadow: none; }
           .oft-of-bar.oculta { transform: translateY(-110%); box-shadow: none; }
+          /* Barra compacta en celular: fila 1 = buscar + ordenar (icono); fila 2 = filtros deslizables de lado */
+          .oft-of-bar-in { gap: 8px; flex-wrap: wrap; align-items: center; }
+          .oft-of-search { order: 1; flex: 1 1 0; min-width: 0; }
+          .oft-of-search input { padding: 9px 34px 9px 36px; font-size: 16px; border-width: 1.5px; }
+          .oft-of-search .ic { left: 12px; }
+          .oft-of-sortw { order: 2; display: flex; position: relative; flex: 0 0 40px; height: 40px; align-items: center; justify-content: center; border: 1.5px solid ${GRAY2}; border-radius: 50%; color: ${GRAY3}; background: #fff; }
+          .oft-of-sortw.act { border-color: var(--oa); color: var(--oa); }
+          .oft-of-sorticon { display: block; pointer-events: none; }
+          .oft-of-sortw .oft-of-sel { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; border: 0; font-size: 16px; cursor: pointer; }
+          .oft-of-chips { order: 3; flex: 0 0 calc(100% + 24px); display: flex; gap: 6px; margin: 0 -12px; padding: 0 12px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+          .oft-of-chips::-webkit-scrollbar { display: none; }
+          .oft-of-chips .oft-of-chip { flex: 0 0 auto; padding: 5px 12px; font-size: 12.5px; border-width: 1.5px; transform: none !important; }
         }
         @media (max-width: 520px) {
           .oft-dx { padding: 28px 14px 36px; }
@@ -2514,9 +2529,10 @@ function OfertasView() {
         <div className="oft-of-bar-in">
           <div className="oft-of-search">
             <Search size={18} className="ic" />
-            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar una oferta: bolsos, combo, perfume…" aria-label="Buscar ofertas" />
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar ofertas…" aria-label="Buscar ofertas" />
             {q && <button className="x" onClick={() => setQ("")} aria-label="Borrar búsqueda"><X size={14} /></button>}
           </div>
+          <div className="oft-of-chips">
           {dual && (
             <>
               <button className="oft-of-chip" onClick={volverAPortadas} title="Volver a las dos campañas">← Las dos campañas</button>
@@ -2532,12 +2548,16 @@ function OfertasView() {
           {cntDetal > 0 && <button className={"oft-of-chip" + (seccion === "detal" ? " on" : "")} onClick={() => setSeccion("detal")}>Al detal ({cntDetal})</button>}
           {cntMayor > 0 && <button className={"oft-of-chip" + (seccion === "mayor" ? " on" : "")} onClick={() => setSeccion("mayor")}>Al mayor ({cntMayor})</button>}
           <button className={"oft-of-chip" + (tipo === "combo" ? " on" : "")} onClick={() => setTipo(tipo === "combo" ? "todo" : "combo")}>Solo combos</button>
-          <select className="oft-of-sel" value={orden} onChange={e => setOrden(e.target.value)} aria-label="Ordenar">
-            <option value="destacado">Ordenar: destacados</option>
-            <option value="descuento">Mayor descuento</option>
-            <option value="menor">Menor precio</option>
-            <option value="mayor">Mayor precio</option>
-          </select>
+          </div>
+          <div className={"oft-of-sortw" + (orden !== "destacado" ? " act" : "")}>
+            <ArrowUpDown size={17} className="oft-of-sorticon" />
+            <select className="oft-of-sel" value={orden} onChange={e => setOrden(e.target.value)} aria-label="Ordenar">
+              <option value="destacado">Ordenar: destacados</option>
+              <option value="descuento">Mayor descuento</option>
+              <option value="menor">Menor precio</option>
+              <option value="mayor">Mayor precio</option>
+            </select>
+          </div>
         </div>
       </div>
 
