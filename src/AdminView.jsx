@@ -9,7 +9,7 @@ import {
   TrendingUp, Wallet, ShoppingBag, Pencil as PencilIcon, Save,
   Building2, MapPin as MapPinIcon, Send, FilePlus, Download, FileText, Receipt,
   Calendar as CalendarIcon, Eye, EyeOff, Share2, AlertTriangle, ChevronRight,
-  ArrowUpRight, ArrowDownRight, MousePointerClick, Target, Printer, Boxes, GitMerge, Droplets, Timer
+  ArrowUpRight, ArrowDownRight, MousePointerClick, Target, Printer, Boxes, GitMerge, Droplets, Timer, ScanLine, Camera, Undo2
 } from "lucide-react";
 import {
   BLACK, CategoryIcon, ChipAdder, ClienteFormModal, CrearPedidoView, SelectorColores,
@@ -9606,6 +9606,521 @@ function CambiarEnvioModal({ pedido, empresas, sucursales, esAdmin, cambiosPrevi
     </div>, document.body);
 }
 
+// ── MUESTRAS ABIERTAS ──────────────────────────────────────────────────────────
+// El vendedor "pistolea" el código de barras del perfume y el sistema anota que hay una pieza abierta de muestra.
+// Esa pieza sigue contando en Odoo (Odoo NO se toca), pero la web deja de venderla -- igual que el campo
+// "piezas de muestra" de la ficha del producto, que sigue siendo la cifra oficial. En el conteo físico:
+// selladas que deberían estar en el estante = stock de Odoo − muestras abiertas.
+// Seguridad: (1) modo Abrir/Cerrar bien marcado; (2) aviso si se lee el mismo perfume dos veces seguidas;
+// (3) aviso si ya hay 2 o más abiertas; (4) cerrar pide el motivo; (5) "Deshacer" siempre a la mano;
+// (6) el servidor repite las reglas (no más muestras que stock, freno si la pistola se traba) y guarda quién/cuándo.
+const MOTIVOS_CIERRE_MUESTRA = [
+  ["terminada", "Se terminó", "Ya no queda perfume para probar"],
+  ["vendida", "Se vendió abierta", "Se vendió esta pieza abierta"],
+  ["error", "Me equivoqué", "Se había registrado por error"],
+];
+const TXT_MOV_MUESTRA = { abrir: "Abierta", cerrar: "Cerrada", ajuste_manual: "Ajuste en la ficha del producto", automatico: "Automático", inicial: "Punto de partida" };
+const TXT_MOTIVO_MUESTRA = { escaneo: "con la pistola", manual: "buscando por nombre", deshacer: "al deshacer", terminada: "se terminó", vendida: "se vendió abierta", error: "corrección de error" };
+
+async function llamarMuestras(fn, args) {
+  await sb.ensureFreshToken();
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, { method: "POST", headers: sb.dataHeaders(), body: JSON.stringify(args || {}) });
+  const t = await r.text();
+  let j = null; try { j = JSON.parse(t); } catch (_e) { /* texto plano */ }
+  if (!r.ok) {
+    const m = String((j && (j.message || j.hint)) || t || "No se pudo completar la acción");
+    const i = m.indexOf("|");
+    const e = new Error(i > 0 && i < 20 ? m.slice(i + 1) : m);
+    e.codigo = i > 0 && i < 20 ? m.slice(0, i) : "";
+    throw e;
+  }
+  return j;
+}
+
+// Sonido y vibración corta para saber que se leyó (si el navegador no lo permite, simplemente no suena)
+function pitidoMuestra(tipo) {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) {
+      const ctx = pitidoMuestra.ctx || (pitidoMuestra.ctx = new AC());
+      if (ctx.state === "suspended") ctx.resume();
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = "sine"; o.frequency.value = tipo === "ok" ? 880 : tipo === "cerrar" ? 520 : 200;
+      g.gain.value = 0.08; o.connect(g); g.connect(ctx.destination);
+      o.start(); o.stop(ctx.currentTime + (tipo === "error" ? 0.35 : 0.12));
+    }
+  } catch (_e) { /* sin sonido */ }
+  try { if (navigator.vibrate) navigator.vibrate(tipo === "error" ? [80, 50, 80] : 40); } catch (_e) { /* sin vibración */ }
+}
+
+const horaMuestra = (d) => { try { return new Date(d).toLocaleString("es-PA", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }); } catch (_e) { return ""; } };
+const numMuestra = (n) => { const x = Number(n); return Number.isFinite(x) ? x.toLocaleString("en-US", { maximumFractionDigits: 2 }) : "—"; };
+
+function ModalMuestras({ titulo, icono, onClose, children }) {
+  useLockBodyScroll(true);
+  return createPortal(
+    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "40px 12px" }} onClick={onClose}>
+      <div className="oft-qv-pop" role="dialog" aria-label={titulo} tabIndex={-1} style={{ background: WHITE, borderRadius: 16, maxWidth: 440, width: "100%", margin: "0 auto", padding: 22, outline: "none" }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 900, fontSize: 17, marginBottom: 10 }}>{icono}<span>{titulo}</span></div>
+        {children}
+      </div>
+    </div>, document.body);
+}
+
+function FichaMuestra({ f, compacto }) {
+  if (!f) return null;
+  const stock = f.stock === null || f.stock === undefined ? null : Number(f.stock);
+  const abiertas = Number(f.abiertas) || 0;
+  const selladas = stock === null ? null : Math.max(0, stock - abiertas);
+  const chip = (txt, bg, col) => <span style={{ background: bg, color: col, fontSize: 12, fontWeight: 800, padding: "3px 9px", borderRadius: 999, whiteSpace: "nowrap" }}>{txt}</span>;
+  return (
+    <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+      {f.imagen_url && !compacto ? <img src={f.imagen_url} alt="" loading="lazy" onError={e => { e.currentTarget.style.display = "none"; }} style={{ width: 54, height: 54, borderRadius: 10, objectFit: "cover", background: GRAY, flexShrink: 0 }} /> : null}
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <div style={{ fontWeight: 800, fontSize: compacto ? 13.5 : 15, lineHeight: 1.3 }}>{f.nombre}</div>
+        <div style={{ fontSize: 11.5, color: GRAY3, marginBottom: 6, wordBreak: "break-all" }}>{f.ref}{f.en_web ? "" : " · solo tienda física"}</div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {chip(`Abiertas: ${abiertas}`, abiertas > 0 ? "#FFF3CD" : GRAY, abiertas > 0 ? "#856404" : GRAY3)}
+          {chip(`Odoo: ${stock === null ? "—" : numMuestra(stock)}`, GRAY, BLACK)}
+          {selladas !== null && chip(`Selladas esperadas: ${numMuestra(selladas)}`, "#F1FAF3", "#155724")}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MuestrasView({ esAdmin }) {
+  const { showToast } = useApp();
+  const [vista, setVista] = useState("escanear"); // escanear | abiertas | bitacora
+  const [modo, setModo] = useState("abrir"); // abrir | cerrar
+  const [datos, setDatos] = useState(null);
+  const [errCarga, setErrCarga] = useState("");
+  const [codigo, setCodigo] = useState("");
+  const [trabajando, setTrabajando] = useState(false);
+  const [resultado, setResultado] = useState(null); // { tipo: ok | deshecho | error, ficha, delta, motivo, movId, texto }
+  const [sesion, setSesion] = useState([]);
+  const [noReconocido, setNoReconocido] = useState(null); // { codigo }
+  const [consulta, setConsulta] = useState("");
+  const [hallados, setHallados] = useState(null);
+  const [buscando, setBuscando] = useState(false);
+  const [pregunta, setPregunta] = useState(null); // { tipo: doble | muchas | cerrar | vincular, ficha, codigo }
+  const [filtro, setFiltro] = useState("");
+  const [camaraOn, setCamaraOn] = useState(false);
+  const [actualizandoCodigos, setActualizandoCodigos] = useState(false);
+  const enCurso = useRef(false);
+  const ultimo = useRef({ ref: null, t: 0 });
+  const inputRef = useRef(null);
+  const videoRef = useRef(null);
+  const bufferRef = useRef({ txt: "", t: 0 });
+  const procesarRef = useRef(() => {});
+  const colaRef = useRef([]);
+  const busquedaN = useRef(0);
+  const camaraDisponible = typeof window !== "undefined" && "BarcodeDetector" in window && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+
+  // Devuelve el cursor a la casilla, pero nunca en medio de una lectura de la pistola (partiría el código en dos)
+  const refocar = () => {
+    try {
+      if (Date.now() - bufferRef.current.t < 400) { setTimeout(refocar, 450); return; }
+      if (inputRef.current) inputRef.current.focus();
+    } catch (_e) { /* nada */ }
+  };
+
+  const cargar = async (silencioso) => {
+    try { const r = await llamarMuestras("muestras_resumen", { p_limite: esAdmin ? 150 : 40 }); setDatos(r); setErrCarga(""); }
+    catch (e) { if (!silencioso) setErrCarga(String(e.message || e)); }
+  };
+  useEffect(() => { cargar(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useRefrescoPeriodico(() => cargar(true), 30000);
+
+  // ── registrar / deshacer ──
+  const registrar = async (ficha, delta, motivo, codigoLeido) => {
+    if (enCurso.current) return;
+    enCurso.current = true; setTrabajando(true);
+    try {
+      const r = await llamarMuestras("muestra_registrar", { p_ref: ficha.ref, p_delta: delta, p_motivo: motivo, p_codigo: codigoLeido || null });
+      ultimo.current = { ref: ficha.ref, t: Date.now() };
+      pitidoMuestra(delta > 0 ? "ok" : "cerrar");
+      setResultado({ tipo: "ok", ficha: r, delta, motivo, movId: r.mov_id });
+      setSesion(s => [{ key: r.mov_id, nombre: r.nombre, delta, motivo, hora: new Date(), abiertas: r.abiertas, deshecho: false }, ...s].slice(0, 30));
+      cargar(true);
+    } catch (e) {
+      pitidoMuestra("error");
+      setResultado({ tipo: "error", ficha, texto: String(e.message || e) });
+    } finally { enCurso.current = false; setTrabajando(false); refocar(); }
+  };
+
+  const deshacer = async () => {
+    const r0 = resultado;
+    if (!r0 || r0.tipo !== "ok" || enCurso.current) return;
+    enCurso.current = true; setTrabajando(true);
+    try {
+      const r = await llamarMuestras("muestra_registrar", { p_ref: r0.ficha.ref, p_delta: -r0.delta, p_motivo: "deshacer" });
+      ultimo.current = { ref: null, t: 0 };
+      setResultado({ tipo: "deshecho", ficha: r, delta: r0.delta });
+      setSesion(s => s.map(x => x.key === r0.movId ? { ...x, deshecho: true } : x));
+      cargar(true);
+    } catch (e) {
+      pitidoMuestra("error");
+      setResultado({ tipo: "error", ficha: r0.ficha, texto: "No se pudo deshacer: " + String(e.message || e) });
+    } finally { enCurso.current = false; setTrabajando(false); refocar(); }
+  };
+
+  // Después de identificar el producto, decide si registra directo o pregunta antes
+  const decidir = (f, cod, motivoAbrir) => {
+    if (modo === "abrir") {
+      const hace = Date.now() - ultimo.current.t;
+      if (ultimo.current.ref === f.ref && hace < 8000) { pitidoMuestra("error"); setPregunta({ tipo: "doble", ficha: f, codigo: cod, motivo: motivoAbrir, hace: Math.max(1, Math.round(hace / 1000)) }); return; }
+      if (Number(f.abiertas) >= 2) { pitidoMuestra("error"); setPregunta({ tipo: "muchas", ficha: f, codigo: cod, motivo: motivoAbrir }); return; }
+      registrar(f, 1, motivoAbrir || "escaneo", cod);
+    } else {
+      if (!(Number(f.abiertas) > 0)) { pitidoMuestra("error"); setResultado({ tipo: "error", ficha: f, texto: `"${f.nombre}" no tiene muestras abiertas registradas, no hay nada que cerrar.` }); return; }
+      setPregunta({ tipo: "cerrar", ficha: f, codigo: cod });
+    }
+  };
+
+  const procesar = async (crudo) => {
+    const c = String(crudo || "").trim();
+    if (c.length < 3 || pregunta) return;
+    // Si todavía se está guardando la lectura anterior, esta espera su turno (nunca se pierde en silencio)
+    if (enCurso.current) { if (colaRef.current.length < 5) colaRef.current.push(c); return; }
+    setNoReconocido(null); setHallados(null); setConsulta("");
+    enCurso.current = true; setTrabajando(true);
+    let f = null;
+    try { f = await llamarMuestras("muestra_buscar", { p_codigo: c }); }
+    catch (e) { pitidoMuestra("error"); setResultado({ tipo: "error", texto: String(e.message || e) }); enCurso.current = false; setTrabajando(false); refocar(); return; }
+    enCurso.current = false; setTrabajando(false);
+    if (!f || !f.encontrado) { pitidoMuestra("error"); setResultado(null); setNoReconocido({ codigo: (f && f.codigo) || c }); return; }
+    decidir(f, f.codigo || c);
+  };
+  procesarRef.current = procesar;
+  useEffect(() => {
+    if (trabajando || pregunta || colaRef.current.length === 0) return;
+    procesarRef.current(colaRef.current.shift());
+  }, [trabajando, pregunta]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // La pistola funciona aunque el cursor no esté en la casilla: captura ráfagas rápidas de teclas + Enter
+  useEffect(() => {
+    if (vista !== "escanear") return undefined;
+    const onKey = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target; const tag = t && t.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const b = bufferRef.current; const ahora = Date.now();
+      if (e.key === "Enter") {
+        if (b.txt.length >= 4 && ahora - b.t < 400) { e.preventDefault(); const v = b.txt; bufferRef.current = { txt: "", t: 0 }; procesarRef.current(v); }
+        else bufferRef.current = { txt: "", t: 0 };
+        return;
+      }
+      if (!e.key || e.key.length !== 1) return;
+      if (ahora - b.t > 100) b.txt = "";
+      b.txt += e.key; b.t = ahora;
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [vista]);
+
+  // Cámara (solo si el navegador sabe leer códigos de barras; si no, el botón ni aparece)
+  useEffect(() => {
+    if (!camaraOn) return undefined;
+    let parar = false, stream = null, timer = null;
+    (async () => {
+      try {
+        const det = new window.BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39"] });
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+        if (parar) { stream.getTracks().forEach(t => t.stop()); return; }
+        const v = videoRef.current; if (!v) return;
+        v.srcObject = stream; await v.play();
+        let ultCod = "", ultT = 0;
+        timer = setInterval(async () => {
+          if (parar || v.readyState < 2) return;
+          try {
+            const r = await det.detect(v);
+            if (r && r[0] && r[0].rawValue) {
+              const cod = r[0].rawValue; const ahora = Date.now();
+              if (cod === ultCod && ahora - ultT < 4000) return;
+              ultCod = cod; ultT = ahora; procesarRef.current(cod);
+            }
+          } catch (_e) { /* un cuadro sin código */ }
+        }, 350);
+      } catch (_e) {
+        setCamaraOn(false);
+        setResultado({ tipo: "error", texto: "No se pudo abrir la cámara. Revisa el permiso del navegador o usa la pistola." });
+      }
+    })();
+    return () => { parar = true; if (timer) clearInterval(timer); if (stream) stream.getTracks().forEach(t => t.stop()); };
+  }, [camaraOn]);
+
+  // Búsqueda por nombre (con pausa para no consultar en cada tecla)
+  useEffect(() => {
+    const q = consulta.trim();
+    if (q.length < 2) { setHallados(null); setBuscando(false); return undefined; }
+    const n = ++busquedaN.current;
+    setBuscando(true);
+    const t = setTimeout(async () => {
+      try { const r = await llamarMuestras("muestra_buscar_texto", { p_q: q }); if (n === busquedaN.current) setHallados(Array.isArray(r) ? r : []); }
+      catch (_e) { if (n === busquedaN.current) setHallados([]); }
+      finally { if (n === busquedaN.current) setBuscando(false); }
+    }, 350);
+    return () => clearTimeout(t);
+  }, [consulta]);
+
+  const elegirHallado = (f) => {
+    if (noReconocido) { setPregunta({ tipo: "vincular", ficha: f, codigo: noReconocido.codigo }); return; }
+    decidir(f, null, "manual");
+    setConsulta(""); setHallados(null);
+  };
+
+  const vincularYSeguir = async (conVinculo) => {
+    const p = pregunta; if (!p) return;
+    setPregunta(null);
+    if (conVinculo) {
+      try { await llamarMuestras("muestra_vincular_codigo", { p_codigo: p.codigo, p_ref: p.ficha.ref }); showToast("Código vinculado: la próxima vez se reconocerá solo"); }
+      catch (e) { setResultado({ tipo: "error", ficha: p.ficha, texto: String(e.message || e) }); return; }
+    }
+    setNoReconocido(null); setConsulta(""); setHallados(null);
+    decidir(p.ficha, conVinculo ? p.codigo : null, conVinculo ? "escaneo" : "manual");
+  };
+
+  const actualizarCodigos = async () => {
+    if (actualizandoCodigos) return;
+    setActualizandoCodigos(true);
+    try {
+      await sb.ensureFreshToken();
+      const r = await fetch(`${SUPABASE_URL}/functions/v1/sync-odoo-barcodes`, { method: "POST", headers: sb.functionHeaders(), body: "{}" });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.detalle || j.error || "No se pudo actualizar");
+      showToast(`Códigos de barra actualizados desde Odoo: ${numMuestra(j.leidos_odoo)} productos`);
+    } catch (e) { showToast("No se pudieron actualizar los códigos: " + String(e.message || e)); }
+    finally { setActualizandoCodigos(false); }
+  };
+
+  const abiertas = (datos && datos.abiertas) || [];
+  const totales = (datos && datos.totales) || { productos: 0, piezas: 0 };
+  const movs = (datos && datos.movimientos) || [];
+  const lista = abiertas.filter(f => !filtro.trim() || sinTildes(`${f.nombre} ${f.ref}`).includes(sinTildes(filtro.trim())));
+
+  const bajarCsv = () => {
+    descargarCsvEvo("muestras-abiertas",
+      ["Producto", "Referencia", "Stock en Odoo", "Muestras abiertas", "Selladas esperadas", "Última apertura", "Registrada por", "En la web"],
+      abiertas.map(f => { const st = f.stock === null || f.stock === undefined ? "" : Number(f.stock); return [f.nombre, f.ref, st, f.abiertas, st === "" ? "" : Math.max(0, st - Number(f.abiertas)), f.ultima_at ? horaMuestra(f.ultima_at) : "", f.ultima_por || "", f.en_web ? "Sí" : "No"]; }));
+  };
+
+  const esAbrir = modo === "abrir";
+  const pill = (k, txt, extra) => (
+    <button key={k} onClick={() => setVista(k)} className="oft-btn-press" style={{ border: `1.5px solid ${vista === k ? RED : GRAY2}`, background: vista === k ? RED : WHITE, color: vista === k ? WHITE : BLACK, borderRadius: 999, padding: "8px 16px", fontSize: 13.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>{txt}{extra}</button>
+  );
+
+  return (
+    <div style={{ maxWidth: 860 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
+        <Droplets size={26} color={RED} /><h2 style={{ fontSize: 24, fontWeight: 900, margin: 0 }}>Muestras abiertas</h2>
+      </div>
+      <div style={{ fontSize: 13.5, color: GRAY3, marginBottom: 16, lineHeight: 1.5 }}>Pistolea el código de barras del perfume que abriste. La pieza sigue contando en Odoo, pero la web ya no la vende y el conteo físico cuadra.</div>
+
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 18 }}>
+        {pill("escanear", "Escanear")}
+        {pill("abiertas", "Abiertas ahora", totales.piezas > 0 ? ` (${totales.piezas})` : "")}
+        {esAdmin && pill("bitacora", "Historial")}
+      </div>
+
+      {errCarga && <div role="alert" style={{ fontSize: 13, color: "#B71C1C", background: "#FDE8E8", borderRadius: 8, padding: "9px 12px", marginBottom: 14 }}>No se pudo cargar el resumen: {errCarga} <button onClick={() => cargar()} style={{ marginLeft: 8, background: "none", border: "none", color: RED, fontWeight: 800, cursor: "pointer", textDecoration: "underline", fontFamily: "inherit" }}>Reintentar</button></div>}
+
+      {/* ════════ ESCANEAR ════════ */}
+      {vista === "escanear" && (
+        <>
+          <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+            <button onClick={() => { setModo("abrir"); refocar(); }} className="oft-btn-press" style={{ flex: 1, padding: "13px 10px", borderRadius: 12, border: `2px solid ${RED}`, background: esAbrir ? RED : WHITE, color: esAbrir ? WHITE : RED, fontWeight: 900, fontSize: 15, cursor: "pointer", fontFamily: "inherit" }}>+ Abrir muestra</button>
+            <button onClick={() => { setModo("cerrar"); refocar(); }} className="oft-btn-press" style={{ flex: 1, padding: "13px 10px", borderRadius: 12, border: `2px solid ${BLACK}`, background: !esAbrir ? BLACK : WHITE, color: !esAbrir ? WHITE : BLACK, fontWeight: 900, fontSize: 15, cursor: "pointer", fontFamily: "inherit" }}>− Cerrar muestra</button>
+          </div>
+          <div style={{ background: esAbrir ? "#FFF5F5" : GRAY, border: `2px solid ${esAbrir ? RED : BLACK}`, borderRadius: 14, padding: 16, marginBottom: 14 }}>
+            <div style={{ fontWeight: 900, fontSize: 14, color: esAbrir ? RED : BLACK, marginBottom: 8, display: "flex", alignItems: "center", gap: 7 }}>
+              <ScanLine size={18} /> {esAbrir ? "Cada lectura registra 1 muestra ABIERTA" : "Cada lectura CIERRA 1 muestra (te preguntará el motivo)"}
+            </div>
+            <input ref={inputRef} autoFocus inputMode="none" autoComplete="off" value={codigo}
+              onChange={e => setCodigo(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); const v = codigo; setCodigo(""); procesar(v); } }}
+              onBlur={() => setTimeout(() => { const a = document.activeElement; if (!pregunta && (!a || a === document.body)) refocar(); }, 250)}
+              placeholder="Dispara la pistola al perfume" aria-label="Código de barras"
+              style={{ ...S.input, marginBottom: 8, fontSize: 17, padding: "14px 16px", borderColor: esAbrir ? RED : BLACK, background: WHITE }} />
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 12.5, color: GRAY3 }}>
+              {trabajando ? <span style={{ fontWeight: 700 }}>Revisando…</span> : <span>Listo para leer. No hace falta tocar la casilla.</span>}
+              {camaraDisponible && (
+                <button onClick={() => setCamaraOn(v => !v)} className="oft-btn-press" style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6, border: `1.5px solid ${GRAY2}`, background: WHITE, borderRadius: 8, padding: "7px 12px", fontWeight: 700, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit", color: BLACK }}><Camera size={15} /> {camaraOn ? "Apagar cámara" : "Usar la cámara"}</button>
+              )}
+            </div>
+            {camaraOn && <video ref={videoRef} playsInline muted style={{ width: "100%", maxHeight: 260, borderRadius: 10, background: "#000", marginTop: 10, objectFit: "cover" }} />}
+          </div>
+
+          {/* Resultado de la última lectura */}
+          {resultado && resultado.tipo === "ok" && (
+            <div role="status" style={{ background: resultado.delta > 0 ? "#F1FAF3" : GRAY, border: `2px solid ${resultado.delta > 0 ? "#155724" : BLACK}`, borderRadius: 14, padding: 14, marginBottom: 14 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 900, fontSize: 15, color: resultado.delta > 0 ? "#155724" : BLACK, marginBottom: 10 }}>
+                <CheckCircle2 size={20} /> {resultado.delta > 0 ? "Muestra abierta registrada" : `Muestra cerrada (${TXT_MOTIVO_MUESTRA[resultado.motivo] || ""})`}
+              </div>
+              <FichaMuestra f={resultado.ficha} />
+              <button onClick={deshacer} disabled={trabajando} className="oft-btn-press" style={{ ...S.btnOutline, marginTop: 12, display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 16px", opacity: trabajando ? 0.6 : 1 }}><Undo2 size={15} /> Deshacer esta lectura</button>
+            </div>
+          )}
+          {resultado && resultado.tipo === "deshecho" && (
+            <div role="status" style={{ background: GRAY, border: `2px solid ${GRAY2}`, borderRadius: 14, padding: 14, marginBottom: 14 }}>
+              <div style={{ fontWeight: 900, fontSize: 15, color: GRAY3, marginBottom: 10, display: "flex", alignItems: "center", gap: 8 }}><Undo2 size={18} /> Lectura deshecha: quedó como estaba</div>
+              <FichaMuestra f={resultado.ficha} />
+            </div>
+          )}
+          {resultado && resultado.tipo === "error" && (
+            <div role="alert" style={{ background: "#FDE8E8", border: "2px solid #B71C1C", borderRadius: 14, padding: 14, marginBottom: 14 }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 8, fontWeight: 800, fontSize: 14, color: "#B71C1C", lineHeight: 1.45 }}><AlertTriangle size={20} style={{ flexShrink: 0 }} /> <span>{resultado.texto}</span></div>
+              <div style={{ fontSize: 12.5, color: "#7a1d1d", marginTop: 6 }}>No se registró nada.</div>
+            </div>
+          )}
+
+          {noReconocido && (
+            <div role="alert" style={{ background: "#FFF3CD", border: "2px solid #856404", borderRadius: 14, padding: 14, marginBottom: 14 }}>
+              <div style={{ fontWeight: 900, fontSize: 14, color: "#856404", marginBottom: 4, display: "flex", alignItems: "center", gap: 8 }}><AlertTriangle size={18} /> No reconozco este código</div>
+              <div style={{ fontSize: 13, color: "#6b5303", lineHeight: 1.5 }}>El código <b style={{ wordBreak: "break-all" }}>{noReconocido.codigo}</b> no está en Odoo. Busca el perfume por nombre aquí abajo: podrás vincularlo para que la próxima vez se reconozca solo.</div>
+            </div>
+          )}
+
+          <div style={{ background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 14, padding: 14, marginBottom: 14 }}>
+            <label style={S.label}>¿No se puede escanear? Busca el perfume por nombre</label>
+            <div style={{ position: "relative" }}>
+              <Search size={16} color={GRAY3} style={{ position: "absolute", left: 12, top: 13 }} />
+              <input style={{ ...S.input, paddingLeft: 36, marginBottom: hallados ? 8 : 0 }} value={consulta} onChange={e => setConsulta(e.target.value)} placeholder="Ej: asad elixir" autoComplete="off" />
+            </div>
+            {buscando && <div style={{ fontSize: 12.5, color: GRAY3, marginTop: 6 }}>Buscando…</div>}
+            {hallados && hallados.length === 0 && !buscando && <div style={{ fontSize: 13, color: GRAY3, marginTop: 8 }}>No hay productos con ese nombre.</div>}
+            {hallados && hallados.length > 0 && (
+              <div style={{ border: `1px solid ${GRAY2}`, borderRadius: 10, overflow: "hidden" }}>
+                {hallados.map(f => (
+                  <button key={f.ref} onClick={() => elegirHallado(f)} className="oft-btn-press" style={{ display: "block", width: "100%", textAlign: "left", padding: "10px 12px", border: "none", borderBottom: `1px solid ${GRAY}`, background: WHITE, cursor: "pointer", fontFamily: "inherit", color: BLACK }}>
+                    <FichaMuestra f={f} compacto />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {sesion.length > 0 && (
+            <div style={{ background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 14, padding: 14, marginBottom: 14 }}>
+              <div style={{ fontWeight: 800, fontSize: 13.5, marginBottom: 8 }}>Registradas en esta sesión</div>
+              {sesion.slice(0, 8).map(x => (
+                <div key={x.key} style={{ display: "flex", gap: 10, alignItems: "center", padding: "6px 0", borderBottom: `1px solid ${GRAY}`, fontSize: 13, opacity: x.deshecho ? 0.45 : 1, textDecoration: x.deshecho ? "line-through" : "none" }}>
+                  <span style={{ fontWeight: 900, minWidth: 26, color: x.delta > 0 ? "#155724" : BLACK }}>{x.delta > 0 ? "+1" : "−1"}</span>
+                  <span style={{ flex: 1, minWidth: 0 }}>{x.nombre}</span>
+                  <span style={{ color: GRAY3, fontSize: 12, whiteSpace: "nowrap" }}>{x.hora.toLocaleTimeString("es-PA", { hour: "2-digit", minute: "2-digit" })}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div style={{ fontSize: 12.5, color: GRAY3, background: GRAY, borderRadius: 10, padding: "10px 12px", lineHeight: 1.6 }}>
+            <b style={{ color: BLACK }}>Cómo cuadra el conteo:</b> Odoo cuenta todas las piezas, abiertas o selladas. En el estante deberían estar <b style={{ color: BLACK }}>stock de Odoo − muestras abiertas</b> selladas, más las abiertas. Esto <b style={{ color: BLACK }}>no cambia el inventario de Odoo</b>; solo hace que la web deje de vender la pieza abierta. Cada registro guarda quién lo hizo y cuándo.
+            {esAdmin && (
+              <div style={{ marginTop: 8 }}>
+                <button onClick={actualizarCodigos} disabled={actualizandoCodigos} className="oft-btn-press" style={{ background: WHITE, border: `1.5px solid ${GRAY2}`, borderRadius: 8, padding: "7px 12px", fontWeight: 700, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit", color: BLACK, display: "inline-flex", alignItems: "center", gap: 6, opacity: actualizandoCodigos ? 0.6 : 1 }}><RefreshCw size={14} /> {actualizandoCodigos ? "Actualizando…" : "Actualizar códigos de barra desde Odoo"}</button>
+                <span style={{ marginLeft: 8 }}>Se actualizan solos cada día; usa el botón si acabas de crear un producto.</span>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* ════════ ABIERTAS AHORA ════════ */}
+      {vista === "abiertas" && (
+        <>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
+            <div style={{ background: "#FFF3CD", color: "#856404", borderRadius: 12, padding: "10px 16px", fontWeight: 900, fontSize: 14 }}>{numMuestra(totales.piezas)} pieza{Number(totales.piezas) === 1 ? "" : "s"} abierta{Number(totales.piezas) === 1 ? "" : "s"} en {numMuestra(totales.productos)} perfume{Number(totales.productos) === 1 ? "" : "s"}</div>
+            <div style={{ position: "relative", flex: 1, minWidth: 200 }}>
+              <Search size={16} color={GRAY3} style={{ position: "absolute", left: 12, top: 12 }} />
+              <input style={{ ...S.input, paddingLeft: 36, marginBottom: 0 }} placeholder="Buscar por nombre o código…" value={filtro} onChange={e => setFiltro(e.target.value)} />
+            </div>
+            <button onClick={bajarCsv} disabled={abiertas.length === 0} className="oft-btn-press" style={{ ...S.btnOutline, display: "inline-flex", alignItems: "center", gap: 6, opacity: abiertas.length === 0 ? 0.5 : 1 }}><Download size={15} /> Descargar para el conteo</button>
+          </div>
+          {!datos && !errCarga && <div style={{ padding: 30, textAlign: "center" }}><Spinner /></div>}
+          {datos && lista.length === 0 && <div style={{ padding: 28, textAlign: "center", color: GRAY3, background: WHITE, borderRadius: 14, border: `1px solid ${GRAY2}`, fontSize: 14 }}>{abiertas.length === 0 ? "No hay muestras abiertas. Cuando abras un perfume, pistoléalo en la pestaña Escanear." : "Ningún perfume coincide con la búsqueda."}</div>}
+          {lista.map(f => {
+            const stock = f.stock === null || f.stock === undefined ? null : Number(f.stock);
+            const sobra = stock !== null && Number(f.abiertas) > stock;
+            return (
+              <div key={f.ref} style={{ background: WHITE, border: `1px solid ${sobra ? "#B71C1C" : GRAY2}`, borderRadius: 14, padding: 14, marginBottom: 10 }}>
+                <FichaMuestra f={f} />
+                {f.ultima_at && <div style={{ fontSize: 12, color: GRAY3, marginTop: 8 }}>Última apertura: {horaMuestra(f.ultima_at)}{f.ultima_por ? ` · ${f.ultima_por}` : ""}</div>}
+                {sobra && <div style={{ fontSize: 12.5, color: "#B71C1C", fontWeight: 700, marginTop: 6 }}>Revisar: hay más muestras abiertas que stock en Odoo.</div>}
+                <button onClick={() => setPregunta({ tipo: "cerrar", ficha: f, codigo: null })} className="oft-btn-press" style={{ ...S.btnOutline, marginTop: 10, padding: "7px 14px", fontSize: 13 }}>Cerrar 1 muestra</button>
+              </div>
+            );
+          })}
+        </>
+      )}
+
+      {/* ════════ HISTORIAL (solo administrador) ════════ */}
+      {vista === "bitacora" && esAdmin && (
+        <>
+          <div style={{ fontSize: 13, color: GRAY3, marginBottom: 10 }}>Últimos {movs.length} movimientos. Incluye los cambios hechos en la ficha del producto y los automáticos (cuando un producto se agota, sus muestras vuelven a 0).</div>
+          {!datos && !errCarga && <div style={{ padding: 30, textAlign: "center" }}><Spinner /></div>}
+          {datos && movs.length === 0 && <div style={{ padding: 28, textAlign: "center", color: GRAY3, background: WHITE, borderRadius: 14, border: `1px solid ${GRAY2}`, fontSize: 14 }}>Todavía no hay movimientos.</div>}
+          {movs.map(m => (
+            <div key={m.id} style={{ display: "flex", gap: 12, alignItems: "flex-start", background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 12, padding: "10px 12px", marginBottom: 8 }}>
+              <span style={{ fontWeight: 900, fontSize: 15, minWidth: 30, color: m.delta > 0 ? "#155724" : "#B71C1C" }}>{m.delta > 0 ? `+${m.delta}` : `−${Math.abs(m.delta)}`}</span>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontWeight: 800, fontSize: 13.5, lineHeight: 1.3 }}>{m.nombre || m.ref}</div>
+                <div style={{ fontSize: 12, color: GRAY3, lineHeight: 1.5 }}>
+                  {TXT_MOV_MUESTRA[m.tipo] || m.tipo}{TXT_MOTIVO_MUESTRA[m.motivo] ? ` · ${TXT_MOTIVO_MUESTRA[m.motivo]}` : (m.motivo && (m.tipo === "automatico" || m.tipo === "ajuste_manual" || m.tipo === "inicial") ? ` · ${m.motivo}` : "")} · {m.usuario_nombre || "Sistema"} · {horaMuestra(m.created_at)} · quedaron {m.abiertas_despues}
+                </div>
+              </div>
+            </div>
+          ))}
+        </>
+      )}
+
+      {/* ════════ PREGUNTAS DE SEGURIDAD ════════ */}
+      {pregunta && pregunta.tipo === "doble" && (
+        <ModalMuestras titulo="¿Otra pieza del mismo perfume?" icono={<AlertTriangle size={20} color="#856404" />} onClose={() => { setPregunta(null); refocar(); }}>
+          <div style={{ fontSize: 14, lineHeight: 1.55, marginBottom: 14 }}>Acabas de registrar <b>"{pregunta.ficha.nombre}"</b> hace {pregunta.hace} segundo{pregunta.hace === 1 ? "" : "s"}. Puede ser una doble lectura de la pistola.</div>
+          <div style={{ display: "flex", gap: 10, flexDirection: "column" }}>
+            <button onClick={() => { setPregunta(null); refocar(); }} className="oft-btn-press" style={{ ...S.btnBlack, padding: "13px 16px" }}>No, fue doble lectura</button>
+            <button onClick={() => { const p = pregunta; setPregunta(null); registrar(p.ficha, 1, p.motivo || "escaneo", p.codigo); }} className="oft-btn-press" style={{ ...S.btnOutline, padding: "11px 16px" }}>Sí, es otra pieza abierta</button>
+          </div>
+        </ModalMuestras>
+      )}
+      {pregunta && pregunta.tipo === "muchas" && (
+        <ModalMuestras titulo={`Ya tiene ${pregunta.ficha.abiertas} abiertas`} icono={<AlertTriangle size={20} color="#856404" />} onClose={() => { setPregunta(null); refocar(); }}>
+          <div style={{ fontSize: 14, lineHeight: 1.55, marginBottom: 14 }}><b>"{pregunta.ficha.nombre}"</b> ya tiene {pregunta.ficha.abiertas} muestras abiertas. Lo normal es 1. ¿Seguro que abriste otra pieza?</div>
+          <div style={{ display: "flex", gap: 10, flexDirection: "column" }}>
+            <button onClick={() => { setPregunta(null); refocar(); }} className="oft-btn-press" style={{ ...S.btnBlack, padding: "13px 16px" }}>No, cancelar</button>
+            <button onClick={() => { const p = pregunta; setPregunta(null); registrar(p.ficha, 1, p.motivo || "escaneo", p.codigo); }} className="oft-btn-press" style={{ ...S.btnOutline, padding: "11px 16px" }}>Sí, registrar otra</button>
+          </div>
+        </ModalMuestras>
+      )}
+      {pregunta && pregunta.tipo === "cerrar" && (
+        <ModalMuestras titulo="Cerrar una muestra" icono={<Droplets size={20} color={RED} />} onClose={() => { setPregunta(null); refocar(); }}>
+          <div style={{ marginBottom: 12 }}><FichaMuestra f={pregunta.ficha} /></div>
+          <div style={{ fontSize: 13.5, marginBottom: 10 }}>¿Qué pasó con la pieza abierta?</div>
+          <div style={{ display: "flex", gap: 8, flexDirection: "column", marginBottom: 10 }}>
+            {MOTIVOS_CIERRE_MUESTRA.map(([k, t, d]) => (
+              <button key={k} onClick={() => { const p = pregunta; setPregunta(null); registrar(p.ficha, -1, k, p.codigo); }} className="oft-btn-press" style={{ textAlign: "left", border: `1.5px solid ${GRAY2}`, background: WHITE, borderRadius: 10, padding: "11px 14px", cursor: "pointer", fontFamily: "inherit", color: BLACK }}>
+                <div style={{ fontWeight: 800, fontSize: 14 }}>{t}</div><div style={{ fontSize: 12, color: GRAY3 }}>{d}</div>
+              </button>
+            ))}
+          </div>
+          <button onClick={() => { setPregunta(null); refocar(); }} className="oft-btn-press" style={{ ...S.btnOutline, width: "100%", padding: "10px 16px" }}>Cancelar</button>
+        </ModalMuestras>
+      )}
+      {pregunta && pregunta.tipo === "vincular" && (
+        <ModalMuestras titulo="¿Es este perfume?" icono={<ScanLine size={20} color={RED} />} onClose={() => { setPregunta(null); refocar(); }}>
+          <div style={{ marginBottom: 12 }}><FichaMuestra f={pregunta.ficha} /></div>
+          <div style={{ fontSize: 13.5, lineHeight: 1.55, marginBottom: 14 }}>El código leído es <b style={{ wordBreak: "break-all" }}>{pregunta.codigo}</b>. Si vinculas el código a este perfume, la próxima vez la pistola lo reconocerá sola. Revisa bien que sea el correcto: queda registrado quién lo vinculó.</div>
+          <div style={{ display: "flex", gap: 10, flexDirection: "column" }}>
+            <button onClick={() => vincularYSeguir(true)} className="oft-btn-press" style={{ ...S.btnRed, padding: "13px 16px", justifyContent: "center" }}>Sí, vincular el código y continuar</button>
+            <button onClick={() => vincularYSeguir(false)} className="oft-btn-press" style={{ ...S.btnOutline, padding: "11px 16px" }}>Solo continuar esta vez, sin vincular</button>
+            <button onClick={() => { setPregunta(null); refocar(); }} className="oft-btn-press" style={{ background: "none", border: "none", color: GRAY3, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", padding: 8 }}>Cancelar</button>
+          </div>
+        </ModalMuestras>
+      )}
+    </div>
+  );
+}
+
 function AdminView() {
   const { products, setProducts, categories, setCategories, gruposCategorias, setGruposCategorias, banners, setBanners, popups, setPopups, empresas, setEmpresas, sucursales, setSucursales, localesRetiro, setLocalesRetiro, retiroLocalHabilitado, setRetiroLocalHabilitado, showToast, setView, setUser, user } = useApp();
   // Rol del usuario actual: 'admin' = módulo completo, 'operador' = acceso limitado.
@@ -11665,6 +12180,7 @@ function AdminView() {
     ["dashboard", "Inicio", BarChart3],
     ["orders", "Pedidos", Package],
     ["crear", "Crear", FilePlus],
+    ["muestras", "Muestras", Droplets],
     ["precios", "Precios", DollarSign],
     ["retornos", "Retornos", RefreshCw],
     ["users", "Clientes", Users],
@@ -11677,6 +12193,7 @@ function AdminView() {
     ["crear", "Crear", FilePlus],
     ["fraude", "Fraude", Lock],
     ["products", "Productos", Tag],
+    ["muestras", "Muestras", Droplets],
     ["precios", "Precios", DollarSign],
     ["categories", "Categorías", FolderOpen],
     ["banners", "Banners Inicio", ImageIcon],
@@ -11729,6 +12246,9 @@ function AdminView() {
 
       <div className="oft-admin-main" style={{ marginLeft: 230, padding: "32px", minHeight: "100vh", background: GRAY, boxSizing: "border-box", overflowX: "hidden" }}>
        <div key={tab} className="oft-tab-anim" style={{ minWidth: 0 }}>
+
+        {/* ═══════════ MUESTRAS ABIERTAS ═══════════ */}
+        {tab === "muestras" && <MuestrasView esAdmin={esAdminCompleto} />}
 
         {/* ═══════════ CREAR PEDIDO ═══════════ */}
         {tab === "crear" && (
