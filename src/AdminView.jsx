@@ -9655,20 +9655,24 @@ async function llamarMuestras(fn, args) {
   return j;
 }
 
-// Sonido y vibración corta para saber que se leyó (si el navegador no lo permite, simplemente no suena)
+// Sonidos: "captura" = un pitido corto agudo apenas la cámara agarra el código; "ok" = dos notas que suben (muestra registrada);
+// "cerrar" = dos notas que bajan; "error" = tono grave. Si el navegador no permite sonido, simplemente no suena.
 function pitidoMuestra(tipo) {
   try {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (AC) {
       const ctx = pitidoMuestra.ctx || (pitidoMuestra.ctx = new AC());
       if (ctx.state === "suspended") ctx.resume();
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = "sine"; o.frequency.value = tipo === "ok" ? 880 : tipo === "cerrar" ? 520 : 200;
-      g.gain.value = 0.08; o.connect(g); g.connect(ctx.destination);
-      o.start(); o.stop(ctx.currentTime + (tipo === "error" ? 0.35 : 0.12));
+      const notas = tipo === "captura" ? [[1300, 0, 0.09]] : tipo === "ok" ? [[660, 0, 0.1], [990, 0.11, 0.14]] : tipo === "cerrar" ? [[990, 0, 0.1], [660, 0.11, 0.14]] : tipo === "error" ? [[200, 0, 0.35]] : [];
+      const t0 = ctx.currentTime;
+      notas.forEach(([hz, ini, dur]) => {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = "sine"; o.frequency.value = hz; g.gain.value = 0.12; o.connect(g); g.connect(ctx.destination);
+        o.start(t0 + ini); o.stop(t0 + ini + dur);
+      });
     }
   } catch (_e) { /* sin sonido */ }
-  try { if (navigator.vibrate) navigator.vibrate(tipo === "error" ? [80, 50, 80] : 40); } catch (_e) { /* sin vibración */ }
+  try { if (tipo !== "prep" && navigator.vibrate) navigator.vibrate(tipo === "error" ? [80, 50, 80] : tipo === "captura" ? 30 : 50); } catch (_e) { /* sin vibración */ }
 }
 
 const horaMuestra = (d) => { try { return new Date(d).toLocaleString("es-PA", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }); } catch (_e) { return ""; } };
@@ -9724,6 +9728,8 @@ function MuestrasView({ esAdmin }) {
   const [pregunta, setPregunta] = useState(null); // { tipo: doble | muchas | cerrar | vincular, ficha, codigo }
   const [filtro, setFiltro] = useState("");
   const [camaraOn, setCamaraOn] = useState(false);
+  const [flash, setFlash] = useState(null); // código que la cámara acaba de capturar (cartel sobre el video)
+  const [leyendo, setLeyendo] = useState(null); // código leído que todavía se está buscando
   const [actualizandoCodigos, setActualizandoCodigos] = useState(false);
   const enCurso = useRef(false);
   const ultimo = useRef({ ref: null, t: 0 });
@@ -9732,6 +9738,8 @@ function MuestrasView({ esAdmin }) {
   const bufferRef = useRef({ txt: "", t: 0 });
   const procesarRef = useRef(() => {});
   const colaRef = useRef([]);
+  const preguntaRef = useRef(null);
+  const cargarT = useRef(null);
   const busquedaN = useRef(0);
   const camaraDisponible = typeof navigator !== "undefined" && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
 
@@ -9747,7 +9755,12 @@ function MuestrasView({ esAdmin }) {
     try { const r = await llamarMuestras("muestras_resumen", { p_limite: esAdmin ? 150 : 40 }); setDatos(r); setErrCarga(""); }
     catch (e) { if (!silencioso) setErrCarga(String(e.message || e)); }
   };
-  useEffect(() => { cargar(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { cargar(); try { sb.ensureFreshToken(); } catch (_e) { /* nada */ } }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Tras registrar, la lista se actualiza cuando hay un respiro (así no compite con la siguiente lectura por la señal del celular)
+  const cargarDiferido = () => { if (cargarT.current) clearTimeout(cargarT.current); cargarT.current = setTimeout(() => cargar(true), 1500); };
+  useEffect(() => () => { if (cargarT.current) clearTimeout(cargarT.current); }, []);
+  // El audio del celular solo se activa después de un toque: se prepara con el primero
+  useEffect(() => { const f = () => pitidoMuestra("prep"); window.addEventListener("pointerdown", f, { once: true }); return () => window.removeEventListener("pointerdown", f); }, []);
   useRefrescoPeriodico(() => cargar(true), 30000);
 
   // ── registrar / deshacer ──
@@ -9760,7 +9773,7 @@ function MuestrasView({ esAdmin }) {
       pitidoMuestra(delta > 0 ? "ok" : "cerrar");
       setResultado({ tipo: "ok", ficha: r, delta, motivo, movId: r.mov_id });
       setSesion(s => [{ key: r.mov_id, nombre: r.nombre, delta, motivo, hora: new Date(), abiertas: r.abiertas, deshecho: false }, ...s].slice(0, 30));
-      cargar(true);
+      cargarDiferido();
     } catch (e) {
       pitidoMuestra("error");
       setResultado({ tipo: "error", ficha, texto: String(e.message || e) });
@@ -9776,7 +9789,7 @@ function MuestrasView({ esAdmin }) {
       ultimo.current = { ref: null, t: 0 };
       setResultado({ tipo: "deshecho", ficha: r, delta: r0.delta });
       setSesion(s => s.map(x => x.key === r0.movId ? { ...x, deshecho: true } : x));
-      cargar(true);
+      cargarDiferido();
     } catch (e) {
       pitidoMuestra("error");
       setResultado({ tipo: "error", ficha: r0.ficha, texto: "No se pudo deshacer: " + String(e.message || e) });
@@ -9802,15 +9815,28 @@ function MuestrasView({ esAdmin }) {
     // Si todavía se está guardando la lectura anterior, esta espera su turno (nunca se pierde en silencio)
     if (enCurso.current) { if (colaRef.current.length < 5) colaRef.current.push(c); return; }
     setNoReconocido(null); setHallados(null); setConsulta("");
-    enCurso.current = true; setTrabajando(true);
-    let f = null;
-    try { f = await llamarMuestras("muestra_buscar", { p_codigo: c }); }
-    catch (e) { pitidoMuestra("error"); setResultado({ tipo: "error", texto: String(e.message || e) }); enCurso.current = false; setTrabajando(false); refocar(); return; }
-    enCurso.current = false; setTrabajando(false);
-    if (!f || !f.encontrado) { pitidoMuestra("error"); setResultado(null); setNoReconocido({ codigo: (f && f.codigo) || c }); return; }
-    decidir(f, f.codigo || c);
+    enCurso.current = true; setTrabajando(true); setLeyendo(c);
+    try {
+      // Una sola llamada: busca el producto, revisa las reglas y registra (o dice qué hay que preguntar)
+      const r = await llamarMuestras("muestra_escanear", { p_codigo: c, p_modo: modo });
+      const ficha = r.ficha || null;
+      if (r.accion === "no_encontrado") { pitidoMuestra("error"); setResultado(null); setNoReconocido({ codigo: r.codigo || c }); }
+      else if (r.accion === "sin_muestras") { pitidoMuestra("error"); setResultado({ tipo: "error", ficha, texto: `"${ficha && ficha.nombre}" no tiene muestras abiertas registradas, no hay nada que cerrar.` }); }
+      else if (r.accion === "preguntar") { if (r.tipo !== "cerrar") pitidoMuestra("error"); setPregunta({ tipo: r.tipo, ficha, codigo: (ficha && ficha.codigo) || c, motivo: "escaneo", hace: r.hace }); }
+      else if (r.accion === "registrada") {
+        ultimo.current = { ref: ficha.ref, t: Date.now() };
+        pitidoMuestra("ok");
+        setResultado({ tipo: "ok", ficha, delta: 1, motivo: "escaneo", movId: r.mov_id });
+        setSesion(s => [{ key: r.mov_id, nombre: ficha.nombre, delta: 1, motivo: "escaneo", hora: new Date(), abiertas: ficha.abiertas, deshecho: false }, ...s].slice(0, 30));
+        cargarDiferido();
+      }
+    } catch (e) { pitidoMuestra("error"); setResultado({ tipo: "error", texto: String(e.message || e) }); }
+    finally { enCurso.current = false; setTrabajando(false); setLeyendo(null); refocar(); }
   };
   procesarRef.current = procesar;
+  preguntaRef.current = pregunta;
+  // El cartel verde sobre la cámara se quita un momento después de terminar de procesar
+  useEffect(() => { if (!flash || trabajando) return undefined; const t = setTimeout(() => setFlash(null), 1400); return () => clearTimeout(t); }, [flash, trabajando]);
   useEffect(() => {
     if (trabajando || pregunta || colaRef.current.length === 0) return;
     procesarRef.current(colaRef.current.shift());
@@ -9844,9 +9870,14 @@ function MuestrasView({ esAdmin }) {
     const FORMATOS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39"];
     let ultCod = "", ultT = 0;
     const leido = (cod) => {
+      if (!cod || parar || preguntaRef.current) return; // con una pregunta abierta, la cámara espera
       const ahora = Date.now();
-      if (!cod || parar || (cod === ultCod && ahora - ultT < 4000)) return;
-      ultCod = cod; ultT = ahora; procesarRef.current(cod);
+      // Mientras el mismo código siga enfrente de la cámara NO es una lectura nueva: hay que sacarlo de cuadro (más de 2.5 s) para volver a leerlo
+      const mismo = cod === ultCod; const hace = ahora - ultT;
+      ultCod = cod; ultT = ahora;
+      if (mismo && hace < 2500) return;
+      pitidoMuestra("captura"); setFlash(cod); // aviso inmediato: sonido, vibración y cartel, sin esperar al servidor
+      procesarRef.current(cod);
     };
     const fallar = (e) => {
       if (parar) return;
@@ -9859,6 +9890,7 @@ function MuestrasView({ esAdmin }) {
         : "No se pudo abrir la cámara. Usa la pistola o busca el perfume por nombre.";
       setResultado({ tipo: "error", texto });
     };
+    try { sb.ensureFreshToken(); } catch (_e) { /* nada */ }
     (async () => {
       try {
         let det = null;
@@ -9985,17 +10017,32 @@ function MuestrasView({ esAdmin }) {
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 12.5, color: GRAY3 }}>
               {trabajando ? <span style={{ fontWeight: 700 }}>Revisando…</span> : <span>Listo para leer. No hace falta tocar la casilla.</span>}
               {camaraDisponible && (
-                <button onClick={() => setCamaraOn(v => !v)} className="oft-btn-press" style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6, border: `1.5px solid ${GRAY2}`, background: WHITE, borderRadius: 8, padding: "7px 12px", fontWeight: 700, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit", color: BLACK }}><Camera size={15} /> {camaraOn ? "Apagar cámara" : "Usar la cámara"}</button>
+                <button onClick={() => { pitidoMuestra("prep"); setFlash(null); setCamaraOn(v => !v); }} className="oft-btn-press" style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6, border: `1.5px solid ${GRAY2}`, background: WHITE, borderRadius: 8, padding: "7px 12px", fontWeight: 700, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit", color: BLACK }}><Camera size={15} /> {camaraOn ? "Apagar cámara" : "Usar la cámara"}</button>
               )}
             </div>
             {camaraOn && (
               <>
-                <video ref={videoRef} playsInline muted style={{ width: "100%", maxHeight: 260, borderRadius: 10, background: "#000", marginTop: 10, objectFit: "cover" }} />
+                <div style={{ position: "relative", marginTop: 10 }}>
+                  <video ref={videoRef} playsInline muted style={{ display: "block", width: "100%", maxHeight: 260, borderRadius: 10, background: "#000", objectFit: "cover" }} />
+                  {flash && (
+                    <div role="status" aria-live="assertive" style={{ position: "absolute", inset: 0, borderRadius: 10, background: "rgba(21,87,36,0.82)", border: "4px solid #4ADE80", color: WHITE, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 4, textAlign: "center", padding: 10, pointerEvents: "none" }}>
+                      <CheckCircle2 size={44} />
+                      <div style={{ fontWeight: 900, fontSize: 22 }}>¡Código leído!</div>
+                      <div style={{ fontSize: 13, wordBreak: "break-all", opacity: 0.95 }}>{flash}</div>
+                      <div style={{ fontSize: 13, fontWeight: 700 }}>{trabajando ? "Buscando el producto…" : "Listo: puedes mover la cámara"}</div>
+                    </div>
+                  )}
+                </div>
                 <div style={{ fontSize: 12.5, color: GRAY3, marginTop: 6 }}>Apunta al código de barras del perfume, a unos 15 cm y con buena luz. Se lee solo.</div>
               </>
             )}
           </div>
 
+          {leyendo && (
+            <div role="status" style={{ display: "flex", alignItems: "center", gap: 8, background: "#EEF6FF", border: "2px solid #1D4ED8", color: "#1D4ED8", borderRadius: 12, padding: "10px 14px", marginBottom: 10, fontWeight: 800, fontSize: 14 }}>
+              <CheckCircle2 size={18} /> <span>Código leído: <span style={{ wordBreak: "break-all" }}>{leyendo}</span> · buscando el producto…</span>
+            </div>
+          )}
           {/* Resultado de la última lectura */}
           {resultado && resultado.tipo === "ok" && (
             <div role="status" style={{ background: resultado.delta > 0 ? "#F1FAF3" : GRAY, border: `2px solid ${resultado.delta > 0 ? "#155724" : BLACK}`, borderRadius: 14, padding: 14, marginBottom: 14 }}>
@@ -10166,6 +10213,364 @@ function MuestrasView({ esAdmin }) {
   );
 }
 
+// ═══════════ REPORTE DE VENTAS CONCILIADO CON ODOO (web · tienda · unificado) ═══════════
+// Toda la información sale de Odoo: las ventas de la tienda (punto de venta) y las ventas web (órdenes de venta
+// confirmadas). Se copian cada 10 minutos a tablas privadas. La función reporte_ventas_odoo las agrupa por referencia.
+// "Precio unificado" = promedio ponderado (importe total ÷ piezas vendidas) de todos los precios de esa referencia.
+const RV_CANALES = [["web", "Web"], ["tienda", "Tienda física"], ["uni", "Web + Tienda"]];
+const RV_MODOS = [["exacto", "Precios exactos"], ["unificado", "Precio unificado"], ["contraste", "Contraste"]];
+const RV_AYUDA = {
+  exacto: "Cada venta con el precio al que realmente se cobró. Si una referencia se vendió a $2.50, $3.00 y $3.50, verás las tres líneas con sus piezas.",
+  unificado: "Un solo precio por referencia: el promedio de todo lo vendido (importe total ÷ piezas). Es el precio que puedes poner una sola vez al liquidar la mercancía.",
+  contraste: "Cuánto cambia la venta total si cada referencia se liquida a su precio unificado. La diferencia viene solo del redondeo a centavos del promedio.",
+};
+const rvN = (v, d = 2) => Number(v || 0).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const rvQ = (v) => Number(v || 0).toLocaleString("en-US", { maximumFractionDigits: 2 });
+const rvUsd = (v) => (Number(v) < 0 ? "-$" : "$") + rvN(Math.abs(Number(v) || 0));
+const rvDif = (v) => { const x = Math.round((Number(v) || 0) * 100) / 100; return (x > 0 ? "+" : x < 0 ? "-" : "") + rvN(Math.abs(x)); };
+const rvR2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+
+// Arma la tabla (la misma para la pantalla, el Excel y el PDF) según canal y vista.
+function rvArmarTabla(datos, canal, modo, filtro) {
+  const esUni = canal === "uni";
+  const todas = (datos?.filas || []).filter(x => x[canal]).map(x => ({ ...x, b: x[canal] }));
+  todas.sort((a, b) => Number(b.b.i) - Number(a.b.i));
+  const t = sinTildes(filtro).trim();
+  const vis = t ? todas.filter(x => sinTildes(`${x.ref || ""} ${x.nombre || ""}`).includes(t)) : todas;
+  const refTxt = (x) => x.ref || "(sin ref.)";
+  const mapaPr = (blk) => new Map(((blk && blk.pr) || []).map(p => [Number(p.p), Number(p.q)]));
+  let cols; const filas = []; const csv = [];
+  let sumQ = 0, sumI = 0, sumIU = 0;
+  vis.forEach(x => { sumQ += Number(x.b.q) || 0; sumI += Number(x.b.i) || 0; sumIU += Number(x.b.iu) || 0; });
+  if (modo === "exacto") {
+    cols = esUni
+      ? [{ t: "Referencia", w: 26 }, { t: "Producto", w: 58 }, { t: "Precio", w: 18, a: "r" }, { t: "Cant.", w: 18, a: "r" }, { t: "Cant. web", w: 18, a: "r" }, { t: "Cant. tienda", w: 20, a: "r" }, { t: "Importe", w: 28, a: "r" }]
+      : [{ t: "Referencia", w: 30 }, { t: "Producto", w: 86 }, { t: "Precio", w: 22, a: "r" }, { t: "Cant.", w: 22, a: "r" }, { t: "Importe", w: 26, a: "r" }];
+    vis.forEach(x => {
+      const pr = x.b.pr && x.b.pr.length ? x.b.pr : [{ p: x.b.pp, q: x.b.q, i: x.b.i }];
+      const mw = esUni ? mapaPr(x.web) : null, mt = esUni ? mapaPr(x.tienda) : null;
+      pr.forEach((p, k) => {
+        const extra = esUni ? [rvQ(mw.get(Number(p.p)) || 0), rvQ(mt.get(Number(p.p)) || 0)] : [];
+        filas.push({ t: k === 0 ? "ref" : "precio", c: [k === 0 ? refTxt(x) : "", k === 0 ? x.nombre : "", rvN(p.p), rvQ(p.q), ...extra, rvN(p.i)] });
+        csv.push([refTxt(x), x.nombre, rvR2(p.p), Number(p.q), ...(esUni ? [mw.get(Number(p.p)) || 0, mt.get(Number(p.p)) || 0] : []), rvR2(p.i)]);
+      });
+      if (pr.length > 1) filas.push({ t: "sub", c: ["", `Total ${refTxt(x)} (promedio $${rvN(x.b.pp)})`, "", rvQ(x.b.q), ...(esUni ? [rvQ(x.web ? x.web.q : 0), rvQ(x.tienda ? x.tienda.q : 0)] : []), rvN(x.b.i)] });
+    });
+    const sw = esUni ? vis.reduce((s, x) => s + (x.web ? Number(x.web.q) : 0), 0) : 0, st = esUni ? vis.reduce((s, x) => s + (x.tienda ? Number(x.tienda.q) : 0), 0) : 0;
+    const tot = ["", "TOTAL MERCANCÍA", "", rvQ(sumQ), ...(esUni ? [rvQ(sw), rvQ(st)] : []), rvN(sumI)];
+    return { cols, filas, tot, csvCab: ["Referencia", "Producto", "Precio", "Cantidad", ...(esUni ? ["Cant. web", "Cant. tienda"] : []), "Importe"], csv, csvTot: ["", "TOTAL MERCANCÍA", "", rvR2(sumQ), ...(esUni ? [rvR2(sw), rvR2(st)] : []), rvR2(sumI)], total: { q: sumQ, i: sumI, iu: sumIU }, n: vis.length, nTodas: todas.length };
+  }
+  if (modo === "unificado") {
+    cols = esUni
+      ? [{ t: "Referencia", w: 26 }, { t: "Producto", w: 58 }, { t: "Cant.", w: 18, a: "r" }, { t: "Cant. web", w: 18, a: "r" }, { t: "Cant. tienda", w: 20, a: "r" }, { t: "Precio unif.", w: 22, a: "r" }, { t: "Importe unif.", w: 24, a: "r" }]
+      : [{ t: "Referencia", w: 30 }, { t: "Producto", w: 80 }, { t: "Cant.", w: 24, a: "r" }, { t: "Precio unif.", w: 24, a: "r" }, { t: "Importe unif.", w: 28, a: "r" }];
+    vis.forEach(x => {
+      const pp = x.b.pp === null || x.b.pp === undefined ? "-" : rvN(x.b.pp);
+      const np = Number(x.b.np) || 0;
+      filas.push({ t: "ref", c: [refTxt(x), x.nombre + (np > 1 ? `  (${np} precios)` : ""), rvQ(x.b.q), ...(esUni ? [rvQ(x.web ? x.web.q : 0), rvQ(x.tienda ? x.tienda.q : 0)] : []), pp, rvN(x.b.iu)] });
+      csv.push([refTxt(x), x.nombre, Number(x.b.q), ...(esUni ? [x.web ? Number(x.web.q) : 0, x.tienda ? Number(x.tienda.q) : 0] : []), x.b.pp === null || x.b.pp === undefined ? "" : rvR2(x.b.pp), rvR2(x.b.iu)]);
+    });
+    const sw = esUni ? vis.reduce((s, x) => s + (x.web ? Number(x.web.q) : 0), 0) : 0, st = esUni ? vis.reduce((s, x) => s + (x.tienda ? Number(x.tienda.q) : 0), 0) : 0;
+    const tot = ["", "TOTAL MERCANCÍA (precio unificado)", rvQ(sumQ), ...(esUni ? [rvQ(sw), rvQ(st)] : []), "", rvN(sumIU)];
+    return { cols, filas, tot, csvCab: ["Referencia", "Producto", "Cantidad", ...(esUni ? ["Cant. web", "Cant. tienda"] : []), "Precio unificado", "Importe unificado"], csv, csvTot: ["", "TOTAL MERCANCÍA (precio unificado)", rvR2(sumQ), ...(esUni ? [rvR2(sw), rvR2(st)] : []), "", rvR2(sumIU)], total: { q: sumQ, i: sumI, iu: sumIU }, n: vis.length, nTodas: todas.length };
+  }
+  // contraste
+  cols = [{ t: "Referencia", w: 28 }, { t: "Producto", w: 62 }, { t: "Cant.", w: 16, a: "r" }, { t: "N° precios", w: 16, a: "r" }, { t: "Importe exacto", w: 22, a: "r" }, { t: "Importe unif.", w: 22, a: "r" }, { t: "Diferencia", w: 20, a: "r" }];
+  vis.forEach(x => {
+    filas.push({ t: "ref", c: [refTxt(x), x.nombre, rvQ(x.b.q), String(x.b.np || 0), rvN(x.b.i), rvN(x.b.iu), rvDif(x.b.d)], dif: Number(x.b.d) || 0 });
+    csv.push([refTxt(x), x.nombre, Number(x.b.q), Number(x.b.np) || 0, rvR2(x.b.i), rvR2(x.b.iu), rvR2(x.b.d)]);
+  });
+  const tot = ["", "TOTAL MERCANCÍA", rvQ(sumQ), "", rvN(sumI), rvN(sumIU), rvDif(sumIU - sumI)];
+  return { cols, filas, tot, csvCab: ["Referencia", "Producto", "Cantidad", "N° de precios", "Importe exacto", "Importe unificado", "Diferencia"], csv, csvTot: ["", "TOTAL MERCANCÍA", rvR2(sumQ), "", rvR2(sumI), rvR2(sumIU), rvR2(sumIU - sumI)], total: { q: sumQ, i: sumI, iu: sumIU }, n: vis.length, nTodas: todas.length };
+}
+
+// Extras del canal (descuentos y ajustes de caja, envíos): líneas que no son una referencia pero suman al total de Odoo.
+function rvExtras(datos, canal) {
+  const m = new Map();
+  (datos?.extras || []).filter(e => canal === "uni" || e.canal === canal).forEach(e => {
+    const k = e.concepto; const a = m.get(k) || { concepto: k, importe: 0, lineas: 0 };
+    a.importe += Number(e.importe) || 0; a.lineas += Number(e.lineas) || 0; m.set(k, a);
+  });
+  return [...m.values()].map(e => ({ ...e, importe: rvR2(e.importe) }));
+}
+
+// PDF de la tabla actual escrito con texto (nítido y sin límite de largo): una tabla que se parte en páginas.
+async function rvDescargarPdf({ titulo, sub, cols, filas, tot, extras, totalOdoo, nombre }) {
+  if (!(await asegurarLibsPdf())) return false;
+  const { jsPDF } = window.jspdf;
+  const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const M = 12, W = 210, H = 297, rh = 5.2;
+  const limpia = (s) => String(s ?? "").replace(/[^\u0000-ÿ]/g, "");
+  let y = 0;
+  const encabezadoTabla = () => {
+    pdf.setFillColor(20, 20, 20); pdf.rect(M, y - 3.8, W - 2 * M, rh + 0.4, "F");
+    pdf.setTextColor(255, 255, 255); pdf.setFont("helvetica", "bold"); pdf.setFontSize(7.5);
+    let x = M; cols.forEach(c => { if (c.a === "r") pdf.text(limpia(c.t), x + c.w - 1.2, y, { align: "right" }); else pdf.text(limpia(c.t), x + 1.2, y); x += c.w; });
+    y += rh + 0.4;
+  };
+  const cabecera = () => {
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(15); pdf.setTextColor(237, 28, 36); pdf.text("OFERTODO", M, 15);
+    pdf.setTextColor(20, 20, 20); pdf.setFontSize(10); pdf.text(limpia(titulo), M, 21);
+    pdf.setFont("helvetica", "normal"); pdf.setFontSize(8); pdf.setTextColor(100, 100, 100);
+    pdf.text(limpia(sub), W - M, 15, { align: "right" }); pdf.text("Generado: " + new Date().toLocaleDateString("es-PA"), W - M, 20, { align: "right" });
+    pdf.setDrawColor(237, 28, 36); pdf.setLineWidth(0.6); pdf.line(M, 24, W - M, 24);
+    y = 31; encabezadoTabla();
+  };
+  const dibujaFila = (c, tipo, dif) => {
+    if (y > H - 16) { pdf.addPage(); cabecera(); }
+    if (tipo === "sub") { pdf.setFillColor(238, 238, 238); pdf.rect(M, y - 3.8, W - 2 * M, rh, "F"); }
+    if (tipo === "tot") { pdf.setDrawColor(20, 20, 20); pdf.setLineWidth(0.4); pdf.line(M, y - 3.8, W - M, y - 3.8); }
+    pdf.setFont("helvetica", tipo === "sub" || tipo === "tot" ? "bold" : "normal"); pdf.setFontSize(7.5);
+    let x = M;
+    cols.forEach((col, i) => {
+      const txt = limpia(c[i]);
+      if (dif !== undefined && i === cols.length - 1) pdf.setTextColor(dif > 0 ? 15 : dif < 0 ? 183 : 20, dif > 0 ? 110 : dif < 0 ? 28 : 20, dif > 0 ? 86 : dif < 0 ? 28 : 20); else pdf.setTextColor(20, 20, 20);
+      const corto = pdf.splitTextToSize(txt, col.w - 2.4)[0] || "";
+      if (col.a === "r") pdf.text(corto, x + col.w - 1.2, y, { align: "right" }); else pdf.text(corto, x + 1.2, y);
+      x += col.w;
+    });
+    if (tipo !== "sub" && tipo !== "tot") { pdf.setDrawColor(225, 225, 225); pdf.setLineWidth(0.1); pdf.line(M, y + 1.3, W - M, y + 1.3); }
+    y += rh;
+  };
+  cabecera();
+  filas.forEach(f => dibujaFila(f.c, f.t, f.dif));
+  dibujaFila(tot, "tot");
+  if (extras.length) {
+    y += 3; if (y > H - 30) { pdf.addPage(); cabecera(); }
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(8); pdf.setTextColor(20, 20, 20);
+    pdf.text("Cargos y ajustes que no son una referencia (suman al total de Odoo)", M, y); y += rh;
+    extras.forEach(e => {
+      if (y > H - 16) { pdf.addPage(); cabecera(); }
+      pdf.setFont("helvetica", "normal"); pdf.setFontSize(7.5); pdf.text(limpia(`${e.concepto} (${e.lineas} lineas)`), M + 1.2, y); pdf.text(limpia(rvUsd(e.importe)), W - M - 1.2, y, { align: "right" }); y += rh;
+    });
+  }
+  y += 2; if (y > H - 16) { pdf.addPage(); cabecera(); }
+  pdf.setDrawColor(20, 20, 20); pdf.setLineWidth(0.4); pdf.line(M, y - 3.8, W - M, y - 3.8);
+  pdf.setFont("helvetica", "bold"); pdf.setFontSize(9); pdf.setTextColor(237, 28, 36);
+  pdf.text("TOTAL VENTAS SEGUN ODOO", M + 1.2, y + 0.5); pdf.text(limpia(rvUsd(totalOdoo)), W - M - 1.2, y + 0.5, { align: "right" });
+  const n = pdf.getNumberOfPages();
+  for (let i = 1; i <= n; i++) { pdf.setPage(i); pdf.setFont("helvetica", "normal"); pdf.setFontSize(7); pdf.setTextColor(130, 130, 130); pdf.text(`Pagina ${i} de ${n}`, W / 2, H - 7, { align: "center" }); }
+  pdf.save(`${nombre}.pdf`);
+  return true;
+}
+
+function ReporteVentasOdoo({ desde, hasta, genId }) {
+  const { showToast } = useApp();
+  const [datos, setDatos] = useState(null);
+  const [cuadre, setCuadre] = useState(null);
+  const [error, setError] = useState("");
+  const [cargando, setCargando] = useState(false);
+  const [canal, setCanal] = useState("uni");
+  const [modo, setModo] = useState("exacto");
+  const [filtro, setFiltro] = useState("");
+  const [sincro, setSincro] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [rango, setRango] = useState({ desde, hasta });
+  const reqId = useRef(0);
+
+  const cargar = async (d, h) => {
+    const n = ++reqId.current;
+    setCargando(true); setError("");
+    try {
+      const [r, c] = await Promise.all([
+        rpcConReintento("reporte_ventas_odoo", { p_desde: d, p_hasta: h }),
+        rpcConReintento("ventas_cuadre_web", { p_desde: d, p_hasta: h }).catch(() => null),
+      ]);
+      if (n !== reqId.current) return;
+      setDatos(r); setCuadre(c); setRango({ desde: d, hasta: h });
+    } catch (e) { if (n === reqId.current) setError(String(e.message || e).slice(0, 220)); }
+    if (n === reqId.current) setCargando(false);
+  };
+  useEffect(() => { cargar(desde, hasta); }, [genId]);
+
+  const sincronizar = async () => {
+    setSincro(true);
+    try {
+      await sb.ensureFreshToken();
+      const lanzar = async (fn) => {
+        const resp = await fetch(`${SUPABASE_URL}/functions/v1/${fn}`, { method: "POST", headers: sb.functionHeaders(), body: "{}" });
+        const j = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(j.detalle || j.error || "Error");
+        return j;
+      };
+      const res = await Promise.allSettled([lanzar("sync-odoo-ventas-web"), lanzar("sync-odoo-pos")]);
+      const fallos = res.filter(x => x.status === "rejected");
+      await cargar(rango.desde, rango.hasta);
+      showToast(fallos.length ? "No se pudo actualizar todo desde Odoo: " + String(fallos[0].reason?.message || fallos[0].reason).slice(0, 120) : "Reporte actualizado con lo último de Odoo");
+    } catch (e) { showToast("No se pudo actualizar desde Odoo: " + String(e.message || e).slice(0, 140)); }
+    setSincro(false);
+  };
+
+  const T = datos ? rvArmarTabla(datos, canal, modo, filtro) : null;
+  const extras = datos ? rvExtras(datos, canal) : [];
+  const nombreCanal = (RV_CANALES.find(c => c[0] === canal) || [])[1] || "";
+  const nombreModo = (RV_MODOS.find(m => m[0] === modo) || [])[1] || "";
+  // Totales del canal completo (sin filtro) para los cuadros de arriba y el cuadre con Odoo
+  const Tfull = datos ? rvArmarTabla(datos, canal, "contraste", "") : null;
+  const mercTotal = Tfull ? Tfull.total.i : 0;
+  const extrasTotal = extras.reduce((s, e) => s + e.importe, 0);
+  const totalOdoo = rvR2(mercTotal + extrasTotal);
+  const cu = datos?.cuadre || {};
+  const odooCanal = canal === "web" ? Number(cu.web_odoo_subtotal) : canal === "tienda" ? Number(cu.tienda_odoo_sin_impuesto) : Number(cu.web_odoo_subtotal) + Number(cu.tienda_odoo_sin_impuesto);
+  const cuadra = Math.abs(totalOdoo - odooCanal) < 0.015;
+  const sync = datos?.sync || {};
+  const minViejo = (iso) => iso ? (Date.now() - new Date(iso).getTime()) / 60000 : Infinity;
+  const desactualizado = Math.max(minViejo(sync.web), minViejo(sync.tienda)) > 60;
+  const nom = `reporte-ventas-${canal === "uni" ? "web-y-tienda" : canal}-${modo}-${rango.desde}-a-${rango.hasta}`;
+
+  const bajarCsv = () => {
+    if (!T) return;
+    const filasCsv = [...T.csv, T.csvTot, [], ...extras.map(e => ["", `${e.concepto} (cargo o ajuste, no es una referencia)`, ...Array(T.csvCab.length - 3).fill(""), rvR2(e.importe)]), ["", "TOTAL VENTAS SEGÚN ODOO", ...Array(T.csvCab.length - 3).fill(""), rvR2(totalOdoo)]];
+    descargarCsvEvo(nom, T.csvCab, filasCsv);
+  };
+  const bajarPdf = async () => {
+    if (!T) return;
+    setPdfBusy(true);
+    try {
+      await rvDescargarPdf({ titulo: `Reporte de ventas - ${nombreCanal} - ${nombreModo}`, sub: `Periodo: ${rango.desde} a ${rango.hasta}`, cols: T.cols, filas: T.filas, tot: T.tot, extras, totalOdoo, nombre: nom });
+    } catch (e) { showToast("No se pudo crear el PDF: " + String(e.message || e).slice(0, 120)); }
+    setPdfBusy(false);
+  };
+
+  const chip = (activo) => ({ padding: "9px 16px", borderRadius: 10, border: `1.5px solid ${activo ? BLACK : GRAY2}`, background: activo ? BLACK : WHITE, color: activo ? WHITE : BLACK, fontWeight: 800, fontSize: 13, cursor: "pointer", fontFamily: "inherit" });
+  const tarjeta = { background: WHITE, borderRadius: 16, border: `1px solid ${GRAY2}`, padding: 20, marginBottom: 16 };
+  const kpi = (etq, val, nota, color) => (
+    <div style={{ background: GRAY, borderRadius: 12, padding: "14px 16px" }}>
+      <div style={{ fontSize: 11.5, color: GRAY3, fontWeight: 700, marginBottom: 4 }}>{etq}</div>
+      <div style={{ fontSize: 21, fontWeight: 900, color: color || BLACK }}>{val}</div>
+      {nota && <div style={{ fontSize: 11.5, color: GRAY3, marginTop: 3 }}>{nota}</div>}
+    </div>
+  );
+
+  if (error && !datos) return <div style={{ ...tarjeta, borderColor: "#F5B5B5", background: "#FDE8E8", color: "#B71C1C", fontSize: 14 }}>No se pudo cargar el reporte: {error}</div>;
+  if (!datos) return <div style={{ ...tarjeta, textAlign: "center", color: GRAY3, padding: "40px 20px" }}>Cargando el reporte desde Odoo…</div>;
+
+  const hayCuadreWeb = cuadre && ((cuadre.solo_web || []).length + (cuadre.solo_odoo || []).length + (cuadre.monto_distinto || []).length) > 0;
+  const celda = (c, i, fila) => ({ padding: "7px 8px", textAlign: c.a === "r" ? "right" : "left", fontWeight: fila.t === "sub" || fila.t === "tot" ? 800 : (i === 0 ? 700 : 500), whiteSpace: i === 1 ? "normal" : "nowrap", color: fila.dif !== undefined && i === T.cols.length - 1 ? (fila.dif > 0 ? "#0F6E56" : fila.dif < 0 ? "#B71C1C" : BLACK) : BLACK });
+
+  return (
+    <div style={{ opacity: cargando ? 0.75 : 1, transition: "opacity .2s" }}>
+      {/* Estado de la copia de Odoo */}
+      <div style={{ ...tarjeta, display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", justifyContent: "space-between", background: desactualizado ? "#FFF8E1" : WHITE }}>
+        <div style={{ fontSize: 13, color: GRAY3, lineHeight: 1.5 }}>
+          <div style={{ fontWeight: 800, color: BLACK, fontSize: 14, marginBottom: 2 }}>Datos tomados de Odoo</div>
+          Ventas web: {sync.web ? haceCuanto(sync.web) : "sin copia"} · Tienda física: {sync.tienda ? haceCuanto(sync.tienda) : "sin copia"}{sync.tienda_ultima_venta ? ` (última venta de caja ${haceCuanto(sync.tienda_ultima_venta)})` : ""}
+          {desactualizado && <div style={{ color: "#8A5A00", fontWeight: 700 }}>La copia tiene más de 1 hora: pulsa “Actualizar desde Odoo” para traer lo último.</div>}
+        </div>
+        <button onClick={sincronizar} disabled={sincro} className="oft-btn-press" style={{ ...S.btnOutline, padding: "9px 16px", height: 40, opacity: sincro ? 0.7 : 1 }}>
+          <RefreshCw size={15} /> {sincro ? "Actualizando…" : "Actualizar desde Odoo"}
+        </button>
+      </div>
+
+      {/* Canal y vista */}
+      <div style={tarjeta}>
+        <div style={{ fontSize: 12, fontWeight: 800, color: GRAY3, marginBottom: 8 }}>¿Qué ventas quieres ver?</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
+          {RV_CANALES.map(([k, t]) => <button key={k} onClick={() => setCanal(k)} className="oft-btn-press" style={chip(canal === k)}>{t}</button>)}
+        </div>
+        <div style={{ fontSize: 12, fontWeight: 800, color: GRAY3, marginBottom: 8 }}>¿Cómo quieres ver los precios?</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+          {RV_MODOS.map(([k, t]) => <button key={k} onClick={() => setModo(k)} className="oft-btn-press" style={chip(modo === k)}>{t}</button>)}
+        </div>
+        <div style={{ fontSize: 13, color: GRAY3, lineHeight: 1.5 }}>{RV_AYUDA[modo]}</div>
+      </div>
+
+      {/* Cifras */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10, marginBottom: 16 }}>
+        {kpi("Referencias vendidas", rvQ(Tfull.nTodas))}
+        {kpi("Piezas vendidas", rvQ(Tfull.total.q))}
+        {kpi("Venta a precios exactos", rvUsd(Tfull.total.i), "Solo mercancía")}
+        {kpi("Venta con precio unificado", rvUsd(Tfull.total.iu), `Diferencia: ${rvDif(Tfull.total.iu - Tfull.total.i)}`, RED)}
+      </div>
+
+      {/* Tabla */}
+      <div style={tarjeta}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+          <div style={{ position: "relative", flex: "1 1 220px", maxWidth: 340 }}>
+            <Search size={15} color={GRAY3} style={{ position: "absolute", left: 11, top: 13 }} />
+            <input value={filtro} onChange={e => setFiltro(e.target.value)} placeholder="Buscar referencia o producto" style={{ ...S.input, paddingLeft: 34, height: 41 }} />
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button onClick={bajarCsv} disabled={!T.n} className="oft-btn-press" style={{ ...S.btnOutline, padding: "9px 16px", height: 40, opacity: T.n ? 1 : 0.5 }}><FileSpreadsheet size={15} /> Descargar Excel</button>
+            <button onClick={bajarPdf} disabled={!T.n || pdfBusy} className="oft-btn-press" style={{ ...S.btnOutline, padding: "9px 16px", height: 40, opacity: !T.n || pdfBusy ? 0.5 : 1 }}><Download size={15} /> {pdfBusy ? "Generando…" : "Descargar PDF"}</button>
+          </div>
+        </div>
+        <div style={{ fontSize: 12.5, color: GRAY3, marginBottom: 10 }}>
+          <b style={{ color: BLACK }}>{nombreCanal} · {nombreModo}</b> · Periodo {rango.desde} a {rango.hasta}
+          {filtro.trim() && <> · mostrando {T.n} de {T.nTodas} referencias</>}
+        </div>
+        {T.n === 0 ? (
+          <div style={{ textAlign: "center", color: GRAY3, padding: "30px 0", fontWeight: 700 }}>{T.nTodas === 0 ? "No hubo ventas de este tipo en el periodo." : "Ninguna referencia coincide con la búsqueda."}</div>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 560 }}>
+              <thead>
+                <tr style={{ background: BLACK, color: WHITE }}>
+                  {T.cols.map((c, i) => <th key={i} style={{ textAlign: c.a === "r" ? "right" : "left", padding: "9px 8px", whiteSpace: "nowrap" }}>{c.t}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {T.filas.map((f, ri) => (
+                  <tr key={ri} style={{ borderBottom: `1px solid ${GRAY2}`, background: f.t === "sub" ? "#F1F1F1" : f.t === "precio" ? "#FAFAFA" : WHITE }}>
+                    {f.c.map((v, i) => <td key={i} style={celda(T.cols[i], i, f)}>{v}</td>)}
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr style={{ borderTop: `2px solid ${BLACK}` }}>
+                  {T.tot.map((v, i) => <td key={i} style={{ ...celda(T.cols[i], i, { t: "tot" }), padding: "10px 8px" }}>{v}</td>)}
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+
+        {/* Lo que no es una referencia pero suma al total de Odoo */}
+        <div style={{ marginTop: 18, borderTop: `1px solid ${GRAY2}`, paddingTop: 14, fontSize: 13.5 }}>
+          {extras.length > 0 && <div style={{ fontWeight: 800, marginBottom: 6 }}>Cargos y ajustes que no son una referencia</div>}
+          {extras.map(e => (
+            <div key={e.concepto} style={{ display: "flex", justifyContent: "space-between", padding: "3px 0", color: GRAY3 }}>
+              <span>{e.concepto} <span style={{ fontSize: 11.5 }}>({e.lineas} línea{e.lineas === 1 ? "" : "s"})</span></span>
+              <b style={{ color: e.importe < 0 ? "#B71C1C" : BLACK }}>{rvUsd(e.importe)}</b>
+            </div>
+          ))}
+          <div style={{ display: "flex", justifyContent: "space-between", padding: "8px 0 0", fontSize: 16, fontWeight: 900 }}>
+            <span>Total de ventas según Odoo</span><span style={{ color: RED }}>{rvUsd(totalOdoo)}</span>
+          </div>
+          <div style={{ marginTop: 6, fontSize: 12.5, fontWeight: 700, color: cuadra ? "#0F6E56" : "#B71C1C", display: "flex", alignItems: "center", gap: 6 }}>
+            {cuadra ? <><CheckCircle2 size={15} /> Cuadra con Odoo: {rvUsd(odooCanal)} en {canal === "uni" ? "sus ventas web y de caja" : canal === "web" ? "las órdenes de venta web" : "el punto de venta"}</> : <><AlertTriangle size={15} /> No cuadra: Odoo muestra {rvUsd(odooCanal)} y este reporte {rvUsd(totalOdoo)} (diferencia {rvDif(totalOdoo - odooCanal)}). Pulsa “Actualizar desde Odoo” y vuelve a revisar.</>}
+          </div>
+        </div>
+      </div>
+
+      {/* Cuadre de la web contra Odoo */}
+      <div style={tarjeta}>
+        <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 6 }}>¿La web y Odoo dicen lo mismo? (ventas web del periodo)</div>
+        {!cuadre ? <div style={{ fontSize: 13, color: GRAY3 }}>No se pudo hacer la comparación en este momento.</div> : !hayCuadreWeb ? (
+          <div style={{ fontSize: 13.5, color: "#0F6E56", fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}><CheckCircle2 size={16} /> Todos los pedidos web pagados del periodo ({cuadre.web_pagados_n}, {rvUsd(cuadre.web_pagados_monto)}) están en Odoo con el mismo monto.</div>
+        ) : (
+          <div style={{ fontSize: 13, color: GRAY3, lineHeight: 1.55 }}>
+            <div style={{ marginBottom: 8 }}>La web registró <b style={{ color: BLACK }}>{cuadre.web_pagados_n}</b> pedidos pagados ({rvUsd(cuadre.web_pagados_monto)}). Este reporte usa lo que dice Odoo; estas diferencias explican por qué la web podría mostrar otra cifra:</div>
+            {(cuadre.solo_web || []).length > 0 && (
+              <details style={{ marginBottom: 8 }}><summary style={{ cursor: "pointer", fontWeight: 800, color: BLACK }}>{cuadre.solo_web.length} pedido(s) pagados en la web que NO son una venta en Odoo ({rvUsd(cuadre.solo_web.reduce((s, x) => s + Number(x.total), 0))})</summary>
+                <div style={{ padding: "6px 0 0 4px" }}>No salen en este reporte ni descontaron inventario en Odoo (por ejemplo, ventas de antes de conectar Odoo, pruebas o pedidos cancelados allá).
+                  {cuadre.solo_web.map(x => <div key={x.codigo} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "2px 0" }}><span>{x.codigo} · {x.dia} · {x.motivo}</span><b style={{ color: BLACK }}>{rvUsd(x.total)}</b></div>)}</div></details>)}
+            {(cuadre.solo_odoo || []).length > 0 && (
+              <details style={{ marginBottom: 8 }}><summary style={{ cursor: "pointer", fontWeight: 800, color: BLACK }}>{cuadre.solo_odoo.length} venta(s) en Odoo sin pedido pagado en la web ({rvUsd(cuadre.solo_odoo.reduce((s, x) => s + Number(x.total), 0))})</summary>
+                <div style={{ padding: "6px 0 0 4px" }}>Sí salen en este reporte porque Odoo las tiene como venta confirmada.
+                  {cuadre.solo_odoo.map(x => <div key={x.codigo} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "2px 0" }}><span>{x.codigo} · {x.dia}</span><b style={{ color: BLACK }}>{rvUsd(x.total)}</b></div>)}</div></details>)}
+            {(cuadre.monto_distinto || []).length > 0 && (
+              <details style={{ marginBottom: 8 }}><summary style={{ cursor: "pointer", fontWeight: 800, color: BLACK }}>{cuadre.monto_distinto.length} pedido(s) con monto distinto entre la web y Odoo</summary>
+                <div style={{ padding: "6px 0 0 4px" }}>Suele ser un retorno parcial, un cambio hecho a mano en Odoo o un descuento que Odoo no recibió. El reporte usa el monto de Odoo.
+                  {cuadre.monto_distinto.map(x => <div key={x.codigo} style={{ padding: "2px 0" }}>{x.codigo} · {x.dia}: mercancía web {rvUsd(x.web_mercancia)} / Odoo {rvUsd(x.odoo_mercancia)}{Math.abs(Number(x.web_envio) - Number(x.odoo_envio)) > 0.011 ? ` · envío web ${rvUsd(x.web_envio)} / Odoo ${rvUsd(x.odoo_envio)}` : ""}</div>)}</div></details>)}
+          </div>
+        )}
+        {Number(cu.web_sin_codigo_n) > 0 && <div style={{ marginTop: 10, fontSize: 12.5, color: GRAY3 }}>Nota: {cu.web_sin_codigo_n} venta(s) de Odoo sin código de pedido web ({rvUsd(cu.web_sin_codigo_monto)}) no se cuentan como ventas web (son pruebas o ventas hechas directo en Odoo).</div>}
+      </div>
+    </div>
+  );
+}
+
 function AdminView() {
   const { products, setProducts, categories, setCategories, gruposCategorias, setGruposCategorias, banners, setBanners, popups, setPopups, empresas, setEmpresas, sucursales, setSucursales, localesRetiro, setLocalesRetiro, retiroLocalHabilitado, setRetiroLocalHabilitado, showToast, setView, setUser, user } = useApp();
   // Rol del usuario actual: 'admin' = módulo completo, 'operador' = acceso limitado.
@@ -10238,6 +10643,7 @@ function AdminView() {
   const [reporteHasta, setReporteHasta] = useState(() => fechaPanama());
   const [reporteFilas, setReporteFilas] = useState(null); // null = todavía no generado
   const [reporteBusy, setReporteBusy] = useState(false);
+  const [repGenId, setRepGenId] = useState(0); // sube cada vez que se pulsa "Generar reporte" (recarga el reporte conciliado con Odoo)
   const [reportePorOperador, setReportePorOperador] = useState(null); // null = todavía no generado
   const [reporteOperadorBusy, setReporteOperadorBusy] = useState(false);
   const [comisionPctReporte, setComisionPctReporte] = useState(1);
@@ -12051,6 +12457,7 @@ function AdminView() {
     const desde = new Date(reporteDesde + "T00:00:00");
     const hasta = new Date(reporteHasta + "T23:59:59");
     if (desde > hasta) { alert("La fecha 'Desde' no puede ser después de 'Hasta'."); return; }
+    setRepGenId(n => n + 1);
 
     const pedidosEnRango = pedidosRealesTodos.filter(o => {
       const f = new Date(o.created_at);
@@ -14981,86 +15388,10 @@ function AdminView() {
                 <button onClick={generarReporteVentas} className="oft-btn-press" style={{ ...S.btnRed, padding: "10px 20px", height: 44 }}>
                   <FileSpreadsheet size={16} /> Generar reporte
                 </button>
-                {reporteFilas && (
-                  <button onClick={descargarReporteVentasPDF} disabled={reporteBusy} className="oft-btn-press" style={{ ...S.btnOutline, padding: "10px 20px", height: 44, opacity: reporteBusy ? 0.7 : 1 }}>
-                    <Download size={16} /> {reporteBusy ? "Generando..." : "Descargar PDF"}
-                  </button>
-                )}
               </div>
             </div>
 
-            {!reporteFilas ? (
-              <div style={{ background: WHITE, borderRadius: 16, padding: "40px 24px", border: `2px dashed ${GRAY2}`, textAlign: "center" }}>
-                <div style={{ width: 64, height: 64, borderRadius: "50%", background: GRAY, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px" }}>
-                  <FileText size={30} color={GRAY3} strokeWidth={1.5} />
-                </div>
-                <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 6 }}>Elige un rango de fechas y genera el reporte</div>
-                <p style={{ fontSize: 14, color: GRAY3 }}>Vas a ver, por cada referencia vendida, cuántas unidades y cuánto ingreso generó en ese periodo.</p>
-              </div>
-            ) : reporteFilas.filas.length === 0 ? (
-              <div style={{ background: WHITE, borderRadius: 16, padding: "40px 24px", border: `2px dashed ${GRAY2}`, textAlign: "center" }}>
-                <div style={{ fontWeight: 800, fontSize: 17 }}>No hubo ventas en ese rango de fechas</div>
-              </div>
-            ) : (
-              <div style={{ background: WHITE, borderRadius: 16, border: `1px solid ${GRAY2}`, padding: 24, overflowX: "auto" }}>
-                {/* ── Este bloque es exactamente lo que se convierte en el PDF ── */}
-                <div ref={reporteVentasRef} style={{ padding: 24, fontFamily: "Helvetica, Arial, sans-serif" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 6, borderBottom: `3px solid ${RED}`, paddingBottom: 16 }}>
-                    <div>
-                      <div style={{ fontSize: 22, fontWeight: 900 }}>OFERTODO</div>
-                      <div style={{ fontSize: 12, color: GRAY3 }}>Reporte de Ventas</div>
-                    </div>
-                    <div style={{ textAlign: "right", fontSize: 12, color: GRAY3 }}>
-                      <div><strong style={{ color: BLACK }}>Periodo:</strong> {reporteDesde} a {reporteHasta}</div>
-                      <div>Generado: {new Date().toLocaleDateString("es-PA")}</div>
-                    </div>
-                  </div>
-
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, margin: "20px 0" }}>
-                    <div style={{ background: GRAY, borderRadius: 10, padding: 14, textAlign: "center" }}>
-                      <div style={{ fontSize: 20, fontWeight: 900 }}>{reporteFilas.pedidos}</div>
-                      <div style={{ fontSize: 11, color: GRAY3 }}>Pedidos</div>
-                    </div>
-                    <div style={{ background: GRAY, borderRadius: 10, padding: 14, textAlign: "center" }}>
-                      <div style={{ fontSize: 20, fontWeight: 900 }}>{reporteFilas.totalUnidades}</div>
-                      <div style={{ fontSize: 11, color: GRAY3 }}>Unidades vendidas</div>
-                    </div>
-                    <div style={{ background: "#FFF5F5", borderRadius: 10, padding: 14, textAlign: "center" }}>
-                      <div style={{ fontSize: 20, fontWeight: 900, color: RED }}>{money(reporteFilas.totalIngreso)}</div>
-                      <div style={{ fontSize: 11, color: GRAY3 }}>Ingreso total</div>
-                    </div>
-                  </div>
-
-                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-                    <thead>
-                      <tr style={{ background: BLACK, color: WHITE }}>
-                        <th style={{ textAlign: "left", padding: "10px 8px" }}>Referencia</th>
-                        <th style={{ textAlign: "left", padding: "10px 8px" }}>Producto</th>
-                        <th style={{ textAlign: "center", padding: "10px 8px" }}>Cant.</th>
-                        <th style={{ textAlign: "right", padding: "10px 8px" }}>Ingreso</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {reporteFilas.filas.map((f, i) => (
-                        <tr key={i} style={{ borderBottom: `1px solid ${GRAY2}`, background: i % 2 === 0 ? WHITE : GRAY }}>
-                          <td style={{ padding: "8px", fontWeight: 700 }}>{f.referencia}</td>
-                          <td style={{ padding: "8px" }}>{f.nombre}</td>
-                          <td style={{ padding: "8px", textAlign: "center", fontWeight: 700 }}>{f.cantidad}</td>
-                          <td style={{ padding: "8px", textAlign: "right", fontWeight: 700 }}>{money(f.ingreso)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                    <tfoot>
-                      <tr style={{ borderTop: `2px solid ${BLACK}` }}>
-                        <td colSpan={2} style={{ padding: "10px 8px", fontWeight: 900 }}>TOTAL</td>
-                        <td style={{ padding: "10px 8px", textAlign: "center", fontWeight: 900 }}>{reporteFilas.totalUnidades}</td>
-                        <td style={{ padding: "10px 8px", textAlign: "right", fontWeight: 900, color: RED }}>{money(reporteFilas.totalIngreso)}</td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
-              </div>
-            )}
+            <ReporteVentasOdoo desde={reporteDesde} hasta={reporteHasta} genId={repGenId} />
 
             {/* ═══ REPORTE POR VENDEDOR / ADMINISTRADOR ═══ */}
             {reportePorOperador && (
