@@ -9622,6 +9622,24 @@ const MOTIVOS_CIERRE_MUESTRA = [
 const TXT_MOV_MUESTRA = { abrir: "Abierta", cerrar: "Cerrada", ajuste_manual: "Ajuste en la ficha del producto", automatico: "Automático", inicial: "Punto de partida" };
 const TXT_MOTIVO_MUESTRA = { escaneo: "con la pistola", manual: "buscando por nombre", deshacer: "al deshacer", terminada: "se terminó", vendida: "se vendió abierta", error: "corrección de error" };
 
+// Lector de respaldo para celulares cuyo navegador no trae lector de códigos propio (iPhone y varios Android).
+// Se descarga solo la primera vez que se enciende la cámara; si no hay internet, se avisa y queda la pistola.
+let _zxingCargando = null;
+function cargarZxing() {
+  if (typeof window === "undefined") return Promise.reject(new Error("sin ventana"));
+  if (window.ZXing && window.ZXing.BrowserMultiFormatReader) return Promise.resolve(window.ZXing);
+  if (_zxingCargando) return _zxingCargando;
+  _zxingCargando = new Promise((resolve, reject) => {
+    const sc = document.createElement("script");
+    sc.src = "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js";
+    sc.async = true;
+    sc.onload = () => (window.ZXing && window.ZXing.BrowserMultiFormatReader ? resolve(window.ZXing) : (_zxingCargando = null, reject(new Error("lector incompleto"))));
+    sc.onerror = () => { _zxingCargando = null; reject(new Error("no se pudo descargar el lector")); };
+    document.head.appendChild(sc);
+  });
+  return _zxingCargando;
+}
+
 async function llamarMuestras(fn, args) {
   await sb.ensureFreshToken();
   const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, { method: "POST", headers: sb.dataHeaders(), body: JSON.stringify(args || {}) });
@@ -9715,7 +9733,7 @@ function MuestrasView({ esAdmin }) {
   const procesarRef = useRef(() => {});
   const colaRef = useRef([]);
   const busquedaN = useRef(0);
-  const camaraDisponible = typeof window !== "undefined" && "BarcodeDetector" in window && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  const camaraDisponible = typeof navigator !== "undefined" && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
 
   // Devuelve el cursor a la casilla, pero nunca en medio de una lectura de la pistola (partiría el código en dos)
   const refocar = () => {
@@ -9819,35 +9837,57 @@ function MuestrasView({ esAdmin }) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [vista]);
 
-  // Cámara (solo si el navegador sabe leer códigos de barras; si no, el botón ni aparece)
+  // Cámara: usa el lector del navegador si lo tiene; si no, descarga uno de respaldo. Cada código se lee una vez (pausa de 4 s).
   useEffect(() => {
     if (!camaraOn) return undefined;
-    let parar = false, stream = null, timer = null;
+    let parar = false, stream = null, timer = null, lector = null;
+    const FORMATOS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39"];
+    let ultCod = "", ultT = 0;
+    const leido = (cod) => {
+      const ahora = Date.now();
+      if (!cod || parar || (cod === ultCod && ahora - ultT < 4000)) return;
+      ultCod = cod; ultT = ahora; procesarRef.current(cod);
+    };
+    const fallar = (e) => {
+      if (parar) return;
+      setCamaraOn(false);
+      const nombre = e && e.name;
+      const texto = nombre === "NotAllowedError" || nombre === "SecurityError"
+        ? "El navegador no dio permiso a la cámara. Toca el candado de la barra de direcciones, permite la cámara y vuelve a intentar."
+        : nombre === "NotFoundError" || nombre === "OverconstrainedError" ? "Este equipo no tiene una cámara disponible."
+        : (e && /lector|descargar/.test(String(e.message))) ? "No se pudo cargar el lector de códigos. Revisa tu conexión a internet o usa la pistola."
+        : "No se pudo abrir la cámara. Usa la pistola o busca el perfume por nombre.";
+      setResultado({ tipo: "error", texto });
+    };
     (async () => {
       try {
-        const det = new window.BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39"] });
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
-        if (parar) { stream.getTracks().forEach(t => t.stop()); return; }
+        let det = null;
+        if (typeof window !== "undefined" && "BarcodeDetector" in window) { try { det = new window.BarcodeDetector({ formats: FORMATOS }); } catch (_e) { det = null; } }
         const v = videoRef.current; if (!v) return;
-        v.srcObject = stream; await v.play();
-        let ultCod = "", ultT = 0;
-        timer = setInterval(async () => {
-          if (parar || v.readyState < 2) return;
-          try {
-            const r = await det.detect(v);
-            if (r && r[0] && r[0].rawValue) {
-              const cod = r[0].rawValue; const ahora = Date.now();
-              if (cod === ultCod && ahora - ultT < 4000) return;
-              ultCod = cod; ultT = ahora; procesarRef.current(cod);
-            }
-          } catch (_e) { /* un cuadro sin código */ }
-        }, 350);
-      } catch (_e) {
-        setCamaraOn(false);
-        setResultado({ tipo: "error", texto: "No se pudo abrir la cámara. Revisa el permiso del navegador o usa la pistola." });
-      }
+        if (det) {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+          if (parar) { stream.getTracks().forEach(t => t.stop()); return; }
+          v.srcObject = stream; await v.play();
+          timer = setInterval(async () => {
+            if (parar || v.readyState < 2) return;
+            try { const r = await det.detect(v); if (r && r[0] && r[0].rawValue) leido(r[0].rawValue); } catch (_e) { /* un cuadro sin código */ }
+          }, 350);
+        } else {
+          const Z = await cargarZxing();
+          if (parar) return;
+          const hints = new Map();
+          hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E, Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.CODE_39]);
+          lector = new Z.BrowserMultiFormatReader(hints, 250);
+          await lector.decodeFromConstraints({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }, v, (res) => { if (res) leido(res.getText()); });
+        }
+      } catch (e) { fallar(e); }
     })();
-    return () => { parar = true; if (timer) clearInterval(timer); if (stream) stream.getTracks().forEach(t => t.stop()); };
+    return () => {
+      parar = true;
+      if (timer) clearInterval(timer);
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      try { if (lector) lector.reset(); } catch (_e) { /* ya estaba apagado */ }
+    };
   }, [camaraOn]);
 
   // Búsqueda por nombre (con pausa para no consultar en cada tecla)
@@ -9948,7 +9988,12 @@ function MuestrasView({ esAdmin }) {
                 <button onClick={() => setCamaraOn(v => !v)} className="oft-btn-press" style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6, border: `1.5px solid ${GRAY2}`, background: WHITE, borderRadius: 8, padding: "7px 12px", fontWeight: 700, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit", color: BLACK }}><Camera size={15} /> {camaraOn ? "Apagar cámara" : "Usar la cámara"}</button>
               )}
             </div>
-            {camaraOn && <video ref={videoRef} playsInline muted style={{ width: "100%", maxHeight: 260, borderRadius: 10, background: "#000", marginTop: 10, objectFit: "cover" }} />}
+            {camaraOn && (
+              <>
+                <video ref={videoRef} playsInline muted style={{ width: "100%", maxHeight: 260, borderRadius: 10, background: "#000", marginTop: 10, objectFit: "cover" }} />
+                <div style={{ fontSize: 12.5, color: GRAY3, marginTop: 6 }}>Apunta al código de barras del perfume, a unos 15 cm y con buena luz. Se lee solo.</div>
+              </>
+            )}
           </div>
 
           {/* Resultado de la última lectura */}
