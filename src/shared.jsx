@@ -2779,12 +2779,24 @@ function InvoiceModal({ invoice, onClose }) {
                 ? "Esta cotización es válida por 7 días. Los precios pueden variar según disponibilidad."
                 : "¡Gracias por tu compra! El pago se coordina por WhatsApp."}
               <br />Ofertodo · Distribuidora · Panamá
+              <LetraChicaEnvio />
             </div>
           </div>
         </div>
       </div>
     </div>
   , document.body);
+}
+
+// Letra chica que sale al pie de TODA cotización, factura y reserva (imagen/PDF). Protege a Ofertodo por atrasos de las transportistas.
+export const TERMINOS_ENVIO_TITULO = "Términos y condiciones de envío";
+export const TERMINOS_ENVIO_TEXTO = "Los envíos se realizan mediante Servientrega y Transporte Ferguson. El tiempo de entrega es de 1 a 2 días, que es el plazo que establecen dichas empresas transportistas. Si el tiempo de entrega se extiende más allá de ese plazo, Ofertodo no se hace responsable por atrasos en el pedido. Al aceptar esta cotización, factura o reserva, el cliente declara conocer y aceptar estas condiciones.";
+export function LetraChicaEnvio() {
+  return (
+    <div style={{ marginTop: 10, textAlign: "justify", fontSize: 8.5, lineHeight: 1.45, color: "#777" }}>
+      <b>{TERMINOS_ENVIO_TITULO}.</b> {TERMINOS_ENVIO_TEXTO}
+    </div>
+  );
 }
 
 // Escapa texto antes de meterlo en el HTML de una etiqueta que se imprime: el nombre y la
