@@ -18,7 +18,7 @@ import {
   Spinner, StatusBadge, WHITE, comprimirImagen, estadosDe,
   imagenOptimizada, resolverAreaVenta, sb, useApp, useLockBodyScroll, useRefrescoPeriodico,
   agregarCanvasComoPaginasPdf, ofertaInfo, precioNormalPiezas, piezasDePresentacion, presUnitPrice, idVisitante,
-  normalizarEnvioPerfumes, METODOS_PAGO, BadgeMetodoPago, stockWeb, stockParaReservar, asegurarLibsPdf, ModalElegirPresentacion, EtiquetaReservadas, ofertasVigentesDeProducto,
+  normalizarEnvioPerfumes, METODOS_PAGO, BadgeMetodoPago, stockWeb, stockParaReservar, asegurarLibsPdf, LetraChicaEnvio, ModalElegirPresentacion, EtiquetaReservadas, ofertasVigentesDeProducto,
 } from "./shared.jsx";
 import { useCambiosEnVivo } from "./clienteEnVivo.jsx";
 
@@ -253,6 +253,7 @@ function OrderImageModal({ order, onClose }) {
                 ? "Esta cotización es válida por 7 días. Los precios pueden variar según disponibilidad."
                 : "¡Gracias por tu compra! El pago se coordina por WhatsApp."}
               <br />Ofertodo · Distribuidora · Panamá
+              <LetraChicaEnvio />
             </div>
           </div>
         </div>
