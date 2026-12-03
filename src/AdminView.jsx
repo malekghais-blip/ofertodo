@@ -9398,6 +9398,214 @@ function RetornarPedidoModal({ pedido, productos, retornos, onClose, onHecho }) 
     </div>, document.body);
 }
 
+// ── CAMBIAR LA SUCURSAL DE ENVÍO de un pedido ya hecho ───────────────────────────
+// Varias capas para que no se haga por error: (1) botón aparte, no un menú suelto; (2) se elige el destino y
+// se muestra "antes → después" con avisos según el caso; (3) motivo obligatorio; (4) casillas de confirmación
+// (la del paquete ya enviado es obligatoria solo en ese caso); (5) hay que escribir el código del pedido;
+// (6) el servidor repite TODAS las reglas y deja una bitácora de quién, cuándo y por qué.
+// El cambio solo mueve el destino y la guía: NUNCA toca el total, el costo de envío, el pago ni Odoo.
+const MOTIVOS_CAMBIO_ENVIO = ["El cliente pidió otra sucursal", "El cliente cambió de dirección", "La sucursal elegida no sirve (cerrada o sin cobertura)", "Error al registrar el pedido", "Otro"];
+async function cambiarSucursalPedido(args) {
+  // Sin reintentos automáticos a propósito: es un cambio, no una consulta
+  await sb.ensureFreshToken();
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/pedido_cambiar_sucursal`, { method: "POST", headers: sb.dataHeaders(), body: JSON.stringify(args) });
+  const t = await r.text();
+  let j = null; try { j = JSON.parse(t); } catch (_e) { /* texto plano */ }
+  if (!r.ok) throw new Error((j && (j.message || j.hint)) || t || "No se pudo cambiar el envío");
+  return j;
+}
+const fmtFechaCambioEnvio = (d) => { try { return new Date(d).toLocaleString("es-PA", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }); } catch (_e) { return ""; } };
+const sinTildes = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
+function InsigniaEnvioCambiado({ cambios }) {
+  if (!cambios || cambios.length === 0) return null;
+  const u = cambios[0];
+  const tip = `${cambios.length === 1 ? "Envío cambiado" : cambios.length + " cambios de envío"}. Último: ${fmtFechaCambioEnvio(u.created_at)}${u.hecho_por_nombre ? " por " + u.hecho_por_nombre : ""} — de ${u.de_sucursal || "?"} a ${u.a_sucursal || "?"}. Motivo: ${u.motivo || ""}`;
+  return <span title={tip} style={{ display: "inline-flex", alignItems: "center", gap: 3, marginTop: 3, background: "#FFF3CD", color: "#856404", fontSize: 10, fontWeight: 800, padding: "2px 6px", borderRadius: 6 }}><MapPin size={10} /> ENVÍO CAMBIADO{cambios.length > 1 ? ` ×${cambios.length}` : ""}</span>;
+}
+
+function CambiarEnvioModal({ pedido, empresas, sucursales, esAdmin, cambiosPrevios, onClose, onHecho, onGuia, onAvisar }) {
+  const [paso, setPaso] = useState(1); // 1 elegir destino · 2 revisar y confirmar · 3 listo
+  const [empresaId, setEmpresaId] = useState(pedido.empresa_envio_id || null);
+  const [busqueda, setBusqueda] = useState("");
+  const [sucId, setSucId] = useState(null);
+  const [motivoSel, setMotivoSel] = useState(MOTIVOS_CAMBIO_ENVIO[0]);
+  const [motivoOtro, setMotivoOtro] = useState("");
+  const [okCliente, setOkCliente] = useState(false);
+  const [okTransp, setOkTransp] = useState(false);
+  const [codigoTxt, setCodigoTxt] = useState("");
+  const [trabajando, setTrabajando] = useState(false);
+  const [error, setError] = useState("");
+  const [hecho, setHecho] = useState(null);
+  const enCurso = useRef(false);
+  useLockBodyScroll(true);
+
+  const usd = (n) => "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const empresasActivas = (empresas || []).filter(e => e.activa !== false);
+  const lista = (sucursales || []).filter(s => s.empresa_id === empresaId && s.activa !== false && s.id !== pedido.sucursal_id && (!busqueda.trim() || sinTildes(s.nombre).includes(sinTildes(busqueda.trim()))));
+  const destino = (sucursales || []).find(s => s.id === sucId) || null;
+  const empresaDestino = destino ? (empresas || []).find(e => e.id === destino.empresa_id) : null;
+  const cambiaEmpresa = !!destino && destino.empresa_id !== pedido.empresa_envio_id;
+  const costoActual = Number(pedido.costo_envio) || 0;
+  const costoNuevo = destino && destino.costo_envio != null ? Number(destino.costo_envio) : null;
+  const costoDistinto = costoNuevo !== null && Math.abs(costoNuevo - costoActual) > 0.004;
+  const paqueteYaSalio = pedido.estado === 3;
+  const topeAlcanzado = (cambiosPrevios || []).length >= 2 && !esAdmin;
+  const motivoFinal = motivoSel === "Otro" ? motivoOtro.trim() : motivoSel;
+  const codigoOk = codigoTxt.trim().toUpperCase() === String(pedido.codigo || "").trim().toUpperCase();
+  const puedeConfirmar = !!destino && motivoFinal.length >= 5 && okCliente && (!paqueteYaSalio || okTransp) && codigoOk && !trabajando && !topeAlcanzado;
+
+  const avisos = [];
+  if (topeAlcanzado) avisos.push({ nivel: "rojo", texto: "Este pedido ya tuvo 2 cambios de envío. Para hacer otro, pídelo al administrador." });
+  if (paqueteYaSalio) avisos.push({ nivel: "rojo", texto: "Este pedido ya figura como ENVIADO. El paquete puede estar en camino o en la sucursal anterior. Antes de cambiarlo, habla con la transportadora y confirma que pueden redirigirlo." });
+  else if (pedido.estado === 2) avisos.push({ nivel: "ambar", texto: "El pedido está «Listo para envío». Si ya se lo entregaste a la transportadora, avísales del cambio." });
+  if (pedido.guia_impresa) avisos.push({ nivel: "ambar", texto: "La guía ya está impresa con el destino anterior. Al confirmar, quedará como «sin imprimir»: tendrás que imprimir la nueva y reemplazar la vieja." });
+  if (cambiaEmpresa) avisos.push({ nivel: "ambar", texto: `Cambia de transportadora (${pedido.empresa_envio_nombre || "—"} → ${empresaDestino?.nombre || "—"}). La guía será de la nueva empresa. En Odoo la venta puede seguir mostrando el envío de la anterior: eso no se cambia solo.` });
+  if (costoDistinto) avisos.push({ nivel: "ambar", texto: `La nueva sucursal tiene otro costo de envío (${usd(costoNuevo)} en vez de ${usd(costoActual)}). El total del pedido NO cambia; si hay una diferencia que cobrar, coordínala con el cliente.` });
+  if ((cambiosPrevios || []).length > 0 && !topeAlcanzado) avisos.push({ nivel: "info", texto: `Este pedido ya tuvo ${cambiosPrevios.length} cambio(s) de envío.` });
+
+  const colorAviso = { rojo: ["#FDE8E8", "#B71C1C"], ambar: ["#FFF3CD", "#856404"], info: [GRAY, GRAY3] };
+
+  const confirmar = async () => {
+    if (!puedeConfirmar || enCurso.current) return;
+    enCurso.current = true; setTrabajando(true); setError("");
+    try {
+      const res = await cambiarSucursalPedido({ p_pedido_id: pedido.id, p_sucursal_id: destino.id, p_sucursal_actual_id: pedido.sucursal_id, p_motivo: motivoFinal, p_codigo_confirmacion: codigoTxt.trim() });
+      const actualizado = { ...pedido, empresa_envio_id: res.empresa_envio_id, empresa_envio_nombre: res.empresa_envio_nombre, sucursal_id: res.sucursal_id, sucursal_nombre: res.sucursal_nombre, ...(res.guia_reimprimir ? { guia_impresa: false, guia_impresa_at: null } : {}) };
+      const fila = { id: res.log_id, pedido_id: pedido.id, created_at: new Date().toISOString(), de_empresa: pedido.empresa_envio_nombre, de_sucursal: pedido.sucursal_nombre, a_empresa: res.empresa_envio_nombre, a_sucursal: res.sucursal_nombre, motivo: motivoFinal, hecho_por_nombre: null };
+      setHecho({ res, actualizado });
+      setPaso(3);
+      onHecho(actualizado, fila);
+    } catch (e) {
+      setError(String(e.message || e));
+    } finally { enCurso.current = false; setTrabajando(false); }
+  };
+
+  const tarjetaDestino = (titulo, empresa, sucursal, costo, resaltado) => (
+    <div style={{ flex: 1, minWidth: 0, border: `1.5px solid ${resaltado ? "#155724" : GRAY2}`, background: resaltado ? "#F1FAF3" : GRAY, borderRadius: 10, padding: "9px 11px" }}>
+      <div style={{ fontSize: 11, fontWeight: 800, color: resaltado ? "#155724" : GRAY3, marginBottom: 3 }}>{titulo}</div>
+      <div style={{ fontSize: 13, fontWeight: 800, lineHeight: 1.3 }}>{sucursal || "—"}</div>
+      <div style={{ fontSize: 12, color: GRAY3 }}>{empresa || "—"}{costo != null ? ` · envío ${usd(costo)}` : ""}</div>
+    </div>
+  );
+
+  return createPortal(
+    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && paso !== 2 && onClose()}>
+      <div className="oft-qv-pop" role="dialog" aria-label="Cambiar sucursal de envío" style={{ background: WHITE, borderRadius: 16, maxWidth: 560, width: "100%", margin: "0 auto", padding: 22 }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <div style={{ fontWeight: 900, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><MapPin size={18} color={RED} /> <span>Cambiar envío de <span style={{ whiteSpace: "nowrap" }}>{pedido.codigo}</span></span></div>
+          <button onClick={() => !trabajando && onClose()} aria-label="Cerrar" style={{ background: "none", border: "none", cursor: "pointer", display: "flex" }}><X size={22} /></button>
+        </div>
+        <div style={{ fontSize: 13, color: GRAY3, marginBottom: 14 }}>{pedido.nombre_cliente} · {pedido.telefono || "sin teléfono"}</div>
+
+        {paso !== 3 && (
+          <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, marginBottom: 14 }}>
+            <span style={{ color: paso === 1 ? RED : GRAY3 }}>1. Elegir destino</span><ChevronRight size={13} color={GRAY3} /><span style={{ color: paso === 2 ? RED : GRAY3 }}>2. Revisar y confirmar</span>
+          </div>
+        )}
+
+        {paso === 1 && (
+          <>
+            {tarjetaDestino("Envío actual", pedido.empresa_envio_nombre, pedido.sucursal_nombre, costoActual, false)}
+            {(cambiosPrevios || []).length > 0 && (
+              <div style={{ marginTop: 10, fontSize: 12, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "8px 10px" }}>
+                <b>Cambios anteriores en este pedido:</b>
+                {cambiosPrevios.map((c, i) => <div key={c.id || i} style={{ marginTop: 3 }}>• {fmtFechaCambioEnvio(c.created_at)}: {c.de_sucursal} → {c.a_sucursal}{c.hecho_por_nombre ? ` (${c.hecho_por_nombre})` : ""} — {c.motivo}</div>)}
+              </div>
+            )}
+            <label style={{ ...S.label, marginTop: 14 }}>Transportadora</label>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+              {empresasActivas.map(e => (
+                <button key={e.id} onClick={() => { setEmpresaId(e.id); setSucId(null); setBusqueda(""); }} className="oft-btn-press"
+                  style={{ border: `1.5px solid ${empresaId === e.id ? RED : GRAY2}`, background: empresaId === e.id ? "#FFF5F5" : WHITE, color: empresaId === e.id ? RED : BLACK, borderRadius: 999, padding: "7px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
+                  {e.nombre}{e.id === pedido.empresa_envio_id ? " (actual)" : ""}
+                </button>
+              ))}
+            </div>
+            <label style={S.label}>Nueva sucursal</label>
+            <input style={S.input} placeholder="Buscar sucursal…" value={busqueda} onChange={e => setBusqueda(e.target.value)} />
+            <div role="listbox" aria-label="Sucursales" style={{ border: `1px solid ${GRAY2}`, borderRadius: 10, maxHeight: 230, overflowY: "auto", marginBottom: 14 }}>
+              {lista.length === 0 && <div style={{ padding: 14, fontSize: 13, color: GRAY3 }}>No hay sucursales que coincidan.</div>}
+              {lista.map(s => (
+                <button key={s.id} role="option" aria-selected={sucId === s.id} onClick={() => setSucId(s.id)}
+                  style={{ display: "flex", width: "100%", alignItems: "center", gap: 10, textAlign: "left", padding: "10px 12px", border: "none", borderBottom: `1px solid ${GRAY}`, background: sucId === s.id ? "#FFF5F5" : WHITE, cursor: "pointer", fontFamily: "inherit", fontSize: 13, fontWeight: sucId === s.id ? 800 : 600, color: BLACK }}>
+                  <span style={{ width: 16, height: 16, borderRadius: "50%", border: `2px solid ${sucId === s.id ? RED : GRAY2}`, background: sucId === s.id ? RED : "transparent", boxShadow: sucId === s.id ? "inset 0 0 0 3px #fff" : "none", flexShrink: 0 }} />
+                  <span style={{ flex: 1 }}>{s.nombre}</span>
+                  {s.costo_envio != null && <span style={{ color: GRAY3, fontSize: 12 }}>{usd(s.costo_envio)}</span>}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: "flex", gap: 10 }}>
+              <button onClick={onClose} className="oft-btn-press" style={{ ...S.btnOutline, flex: 1, justifyContent: "center" }}>Cancelar</button>
+              <button onClick={() => { setError(""); setPaso(2); }} disabled={!destino} className="oft-btn-press" style={{ ...S.btnRed, flex: 1, justifyContent: "center", opacity: destino ? 1 : 0.5 }}>Revisar cambio</button>
+            </div>
+          </>
+        )}
+
+        {paso === 2 && destino && (
+          <>
+            <div style={{ display: "flex", gap: 8, alignItems: "stretch", marginBottom: 12 }}>
+              {tarjetaDestino("Antes", pedido.empresa_envio_nombre, pedido.sucursal_nombre, costoActual, false)}
+              <div style={{ display: "flex", alignItems: "center" }}><ChevronRight size={18} color={GRAY3} /></div>
+              {tarjetaDestino("Después", empresaDestino?.nombre, destino.nombre, costoNuevo, true)}
+            </div>
+
+            {avisos.map((a, i) => (
+              <div key={i} role={a.nivel === "rojo" ? "alert" : undefined} style={{ display: "flex", gap: 8, fontSize: 12.5, lineHeight: 1.5, background: colorAviso[a.nivel][0], color: colorAviso[a.nivel][1], borderRadius: 8, padding: "9px 11px", marginBottom: 8 }}>
+                {a.nivel !== "info" && <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />}<span>{a.texto}</span>
+              </div>
+            ))}
+
+            <label style={{ ...S.label, marginTop: 8 }}>Motivo del cambio *</label>
+            <select style={S.input} value={motivoSel} onChange={e => setMotivoSel(e.target.value)} disabled={trabajando}>{MOTIVOS_CAMBIO_ENVIO.map(m => <option key={m}>{m}</option>)}</select>
+            {motivoSel === "Otro" && <input style={S.input} placeholder="Escribe el motivo" value={motivoOtro} onChange={e => setMotivoOtro(e.target.value)} disabled={trabajando} maxLength={300} />}
+
+            <label style={{ display: "flex", gap: 9, alignItems: "flex-start", fontSize: 13, margin: "12px 0 6px", cursor: "pointer" }}>
+              <input type="checkbox" checked={okCliente} onChange={e => setOkCliente(e.target.checked)} disabled={trabajando} style={{ marginTop: 3, width: 16, height: 16, accentColor: RED }} />
+              <span>Confirmo que <b>{pedido.nombre_cliente || "el cliente"}</b> pidió este cambio de destino.</span>
+            </label>
+            {paqueteYaSalio && (
+              <label style={{ display: "flex", gap: 9, alignItems: "flex-start", fontSize: 13, margin: "6px 0", cursor: "pointer" }}>
+                <input type="checkbox" checked={okTransp} onChange={e => setOkTransp(e.target.checked)} disabled={trabajando} style={{ marginTop: 3, width: 16, height: 16, accentColor: RED }} />
+                <span>Ya hablé con la transportadora y <b>pueden redirigir el paquete</b> a la nueva sucursal.</span>
+              </label>
+            )}
+
+            <label style={{ ...S.label, marginTop: 10 }}>Para confirmar, escribe el código del pedido: <b style={{ color: RED, whiteSpace: "nowrap" }}>{pedido.codigo}</b></label>
+            <input style={{ ...S.input, borderColor: codigoTxt && !codigoOk ? RED : undefined }} value={codigoTxt} onChange={e => setCodigoTxt(e.target.value)} disabled={trabajando} placeholder={pedido.codigo} autoComplete="off" autoCapitalize="characters" />
+
+            <div style={{ fontSize: 12, color: GRAY3, background: GRAY, borderRadius: 10, padding: "9px 11px", margin: "6px 0 14px", lineHeight: 1.55 }}>
+              Solo cambia el destino y la guía. <b style={{ color: BLACK }}>No</b> cambia el total, el costo de envío cobrado, el pago ni nada en Odoo. Queda registrado quién lo hizo, cuándo y por qué.
+            </div>
+
+            {error && <div role="alert" style={{ fontSize: 13, color: "#B71C1C", background: "#FDE8E8", borderRadius: 8, padding: "8px 10px", marginBottom: 12 }}>{error}</div>}
+            <div style={{ display: "flex", gap: 10 }}>
+              <button onClick={() => { setError(""); setPaso(1); }} disabled={trabajando} className="oft-btn-press" style={{ ...S.btnOutline, flex: 1, justifyContent: "center" }}>Atrás</button>
+              <button onClick={confirmar} disabled={!puedeConfirmar} className="oft-btn-press" style={{ ...S.btnRed, flex: 1.4, justifyContent: "center", opacity: puedeConfirmar ? 1 : 0.45, cursor: puedeConfirmar ? "pointer" : "not-allowed" }}>
+                {trabajando ? "Cambiando…" : "Confirmar cambio de envío"}
+              </button>
+            </div>
+          </>
+        )}
+
+        {paso === 3 && hecho && (
+          <>
+            <div style={{ background: "#F1FAF3", border: "1.5px solid #155724", borderRadius: 10, padding: "12px 14px", marginBottom: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 900, color: "#155724", marginBottom: 4 }}><CheckCircle2 size={18} /> Envío cambiado</div>
+              <div style={{ fontSize: 13 }}>Ahora va a <b>{hecho.res.sucursal_nombre}</b> ({hecho.res.empresa_envio_nombre}).</div>
+            </div>
+            {hecho.res.guia_reimprimir && <div style={{ fontSize: 12.5, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "9px 11px", marginBottom: 12 }}>La guía anterior ya no sirve: imprime la nueva y reemplaza la vieja.</div>}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button onClick={() => onGuia(hecho.actualizado)} className="oft-btn-press" style={{ ...S.btnRed, flex: 1, justifyContent: "center", minWidth: 160 }}><Printer size={16} /> {hecho.res.guia_reimprimir ? "Imprimir guía nueva" : "Ver guía"}</button>
+              <button onClick={() => onAvisar(hecho.actualizado)} className="oft-btn-press" style={{ ...S.btnWA, flex: 1, justifyContent: "center", minWidth: 160 }}><MessageCircle size={16} /> Avisar al cliente</button>
+            </div>
+            <button onClick={onClose} className="oft-btn-press" style={{ ...S.btnOutline, width: "100%", justifyContent: "center", marginTop: 10 }}>Listo</button>
+          </>
+        )}
+      </div>
+    </div>, document.body);
+}
+
 function AdminView() {
   const { products, setProducts, categories, setCategories, gruposCategorias, setGruposCategorias, banners, setBanners, popups, setPopups, empresas, setEmpresas, sucursales, setSucursales, localesRetiro, setLocalesRetiro, retiroLocalHabilitado, setRetiroLocalHabilitado, showToast, setView, setUser, user } = useApp();
   // Rol del usuario actual: 'admin' = módulo completo, 'operador' = acceso limitado.
@@ -9552,6 +9760,19 @@ function AdminView() {
   useEffect(() => { cargarRiesgos(); }, []);
   useRefrescoPeriodico(cargarRiesgos, 60000);
   const fraudePend = Object.values(riesgosPedidos).filter(r => r.revision_estado === "pendiente").length;
+  // Cambios de sucursal de envío (bitácora): para marcar los pedidos cuyo envío se cambió y para el modal de cambio
+  const [cambiarEnvio, setCambiarEnvio] = useState(null); // pedido al que se le va a cambiar el envío
+  const [cambiosEnvio, setCambiosEnvio] = useState([]);
+  const cargarCambiosEnvio = async () => {
+    try {
+      const rs = await sb.get("pedido_cambios_envio", "?select=id,pedido_id,created_at,de_empresa,de_sucursal,a_empresa,a_sucursal,motivo,hecho_por_nombre&order=created_at.desc&limit=1000");
+      setCambiosEnvio(rs || []);
+    } catch (e) { /* si falla, solo no se ven las insignias */ }
+  };
+  useEffect(() => { cargarCambiosEnvio(); }, []);
+  useRefrescoPeriodico(cargarCambiosEnvio, 120000);
+  const cambiosDe = (pedidoId) => cambiosEnvio.filter(c => c.pedido_id === pedidoId);
+  const puedeCambiarEnvio = (o) => o.tipo !== "cotizacion" && !o.retiro_local && !!o.sucursal_id; // solo pedidos que van a una sucursal
   const [soloSinImprimir, setSoloSinImprimir] = useState(false); // filtro rápido: solo pedidos con la guía pendiente de imprimir
   const [fechaPersonalizada, setFechaPersonalizada] = useState(null); // Date seleccionada en el calendario
   const [mostrarCalendario, setMostrarCalendario] = useState(false);
@@ -11995,7 +12216,7 @@ function AdminView() {
                           {o.retiro_local
                             ? <span style={{ fontSize: 12, fontWeight: 700, color: "#856404", display: "inline-flex", alignItems: "center", gap: 4 }}><Home size={13} /> Retiro local</span>
                             : o.empresa_envio_nombre
-                            ? <span style={{ fontSize: 12 }}>{o.empresa_envio_nombre}{o.sucursal_nombre ? <><br /><span style={{ color: GRAY3 }}>{o.sucursal_nombre}</span></> : ""}</span>
+                            ? <><span style={{ fontSize: 12 }}>{o.empresa_envio_nombre}{o.sucursal_nombre ? <><br /><span style={{ color: GRAY3 }}>{o.sucursal_nombre}</span></> : ""}</span><div><InsigniaEnvioCambiado cambios={cambiosDe(o.id)} /></div></>
                             : <span style={{ color: GRAY3 }}>—</span>}
                         </td>
                         <td style={{ ...S.td, fontWeight: 700 }}>{money(o.total)}</td>
@@ -12014,6 +12235,11 @@ function AdminView() {
                               style={{ background: o.guia_impresa ? "#E6F4EA" : "#FFF8E1", border: `1.5px solid ${o.guia_impresa ? "#155724" : "#856404"}`, color: o.guia_impresa ? "#155724" : "#856404", borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                               {o.guia_impresa ? <CheckCircle2 size={14} /> : <Truck size={14} />} Guía
                             </button>
+                            {puedeCambiarEnvio(o) && (
+                              <button onClick={() => setCambiarEnvio(o)} title="Cambiar la sucursal de envío (pide confirmación)" style={{ background: "none", border: `1.5px solid ${GRAY2}`, color: BLACK, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                <MapPin size={14} /> Cambiar envío
+                              </button>
+                            )}
                             <button onClick={() => setFacturaImagen(o)} title="Descargar imagen/PDF de la factura" style={{ background: "none", border: `1.5px solid ${RED}`, color: RED, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                               <ImageIcon size={14} /> Factura
                             </button>
@@ -12073,6 +12299,7 @@ function AdminView() {
                     ) : o.empresa_envio_nombre && (
                       <div style={{ fontSize: 12, color: GRAY3, background: GRAY, borderRadius: 8, padding: "8px 10px", marginBottom: 12, display: "flex", alignItems: "center", gap: 6 }}>
                         <Truck size={14} color={RED} /> {o.empresa_envio_nombre}{o.sucursal_nombre ? ` · ${o.sucursal_nombre}` : ""}
+                        <span style={{ marginLeft: "auto" }}><InsigniaEnvioCambiado cambios={cambiosDe(o.id)} /></span>
                       </div>
                     )}
 
@@ -12090,6 +12317,11 @@ function AdminView() {
                       <button onClick={() => setShippingLabel(o)} style={{ background: o.guia_impresa ? "#155724" : "#856404", color: WHITE, border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
                         {o.guia_impresa ? <CheckCircle2 size={16} /> : <Truck size={16} />} Guía
                       </button>
+                      {puedeCambiarEnvio(o) && (
+                        <button onClick={() => setCambiarEnvio(o)} style={{ background: "none", color: BLACK, border: `1.5px solid ${GRAY2}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <MapPin size={16} /> Cambiar envío
+                        </button>
+                      )}
                       <button onClick={() => setFacturaImagen(o)} style={{ background: "none", color: RED, border: `1.5px solid ${RED}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
                         <ImageIcon size={16} /> Factura
                       </button>
@@ -12113,6 +12345,25 @@ function AdminView() {
                 order={shippingLabel}
                 onClose={() => setShippingLabel(null)}
                 onGuiaImpresa={(id, valor) => setOrders(prev => prev.map(o => o.id === id ? { ...o, guia_impresa: valor } : o))}
+              />
+            )}
+            {/* MODAL CAMBIAR SUCURSAL DE ENVÍO */}
+            {cambiarEnvio && (
+              <CambiarEnvioModal
+                pedido={cambiarEnvio}
+                empresas={empresas}
+                sucursales={sucursales}
+                esAdmin={esAdminCompleto}
+                cambiosPrevios={cambiosDe(cambiarEnvio.id)}
+                onClose={() => setCambiarEnvio(null)}
+                onHecho={(act, fila) => {
+                  setOrders(prev => prev.map(o => o.id === act.id ? { ...o, empresa_envio_id: act.empresa_envio_id, empresa_envio_nombre: act.empresa_envio_nombre, sucursal_id: act.sucursal_id, sucursal_nombre: act.sucursal_nombre, guia_impresa: act.guia_impresa, guia_impresa_at: act.guia_impresa_at } : o));
+                  setCambiosEnvio(prev => [{ ...fila, hecho_por_nombre: user?.nombre || null }, ...prev]);
+                  cargarCambiosEnvio();
+                  showToast(`Envío de ${act.codigo} cambiado a ${act.sucursal_nombre}`);
+                }}
+                onGuia={(act) => { setCambiarEnvio(null); setShippingLabel(act); }}
+                onAvisar={(act) => notifyWhatsApp(act, act.estado)}
               />
             )}
             {/* MODAL IMAGEN/PDF DE FACTURA */}
