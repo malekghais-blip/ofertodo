@@ -1205,8 +1205,22 @@ function EditCotizacionModal({ cotizacion, empresas, sucursales, onClose, onSave
         throw errItems;
       }
       for (const v of viejos) { try { if (v.id) await sb.delete("pedido_items", v.id); } catch(e) {} }
-      showToast("Cotización actualizada");
-      onSaved({ ...cotizacion, reservada, reserva_vence: reservada && reservaVence ? reservaVence : null, metodo_pago: metodoPago || null, nombre_cliente: cliente.nombre, telefono: cliente.telefono, direccion: cliente.direccion, notas, total, costo_envio: costoEnvio, empresa_envio_id: empresaId, empresa_envio_nombre: empresaSel?.nombre || "", sucursal_id: sucursalId, sucursal_nombre: sucursalSel?.nombre || "", items: nuevosItems });
+      // Verificación final: se vuelve a leer lo guardado. Si alguna línea vieja no se alcanzó a borrar (internet lento, sesión vencida),
+      // se borra ahora, para que NUNCA queden juntas la cotización original y la editada.
+      let itemsFinales = nuevosItems, avisoRestos = false;
+      try {
+        const idsNuevos = new Set(nuevosItems.map(n => n.id));
+        let guardados = (await sb.get("pedido_items", `?pedido_id=eq.${cotizacion.id}&order=id.asc`)) || [];
+        const restos = guardados.filter(g => !idsNuevos.has(g.id));
+        if (restos.length) {
+          for (const r of restos) { try { await sb.delete("pedido_items", r.id); } catch(e) {} }
+          guardados = (await sb.get("pedido_items", `?pedido_id=eq.${cotizacion.id}&order=id.asc`)) || [];
+          avisoRestos = guardados.some(g => !idsNuevos.has(g.id));
+        }
+        if (!avisoRestos && guardados.length === nuevosItems.length) itemsFinales = guardados;
+      } catch(e) { /* si no se pudo verificar, se queda lo guardado arriba */ }
+      showToast(avisoRestos ? "Cotización guardada, pero quedaron productos viejos: ábrela con Editar y revisa la lista" : "Cotización actualizada");
+      onSaved({ ...cotizacion, reservada, reserva_vence: reservada && reservaVence ? reservaVence : null, metodo_pago: metodoPago || null, nombre_cliente: cliente.nombre, telefono: cliente.telefono, direccion: cliente.direccion, notas, total, costo_envio: costoEnvio, empresa_envio_id: empresaId, empresa_envio_nombre: empresaSel?.nombre || "", sucursal_id: sucursalId, sucursal_nombre: sucursalSel?.nombre || "", items: itemsFinales });
     } catch(e) { showToast("Error al guardar: " + (e.message || "intenta de nuevo")); }
     setGuardando(false);
   };
@@ -10836,6 +10850,25 @@ function AdminView() {
   };
   useEffect(() => () => { clearTimeout(timerItemsRef.current); }, []);
 
+  // Antes de abrir una guía, una imagen de factura/cotización, la edición de una cotización o de convertirla en pedido,
+  // se vuelve a leer ESE pedido (datos + productos) directo de la base de datos. Así nunca se imprime ni se envía a Odoo
+  // una copia vieja que haya quedado en pantalla (por ejemplo, la cotización original antes de editarla).
+  // Si no se puede leer, se sigue con lo que ya estaba en pantalla.
+  const pedidoFresco = async (o) => {
+    if (!o?.id) return o;
+    try {
+      const [filas, items] = await Promise.all([
+        sb.get("pedidos", `?id=eq.${o.id}`),
+        sb.get("pedido_items", `?pedido_id=eq.${o.id}&order=id.asc`),
+      ]);
+      const fila = Array.isArray(filas) ? filas[0] : null;
+      if (!fila || !Array.isArray(items) || (items.length === 0 && (o.items || []).length > 0)) return o;
+      setOrders(prev => prev.map(x => x.id === o.id ? { ...x, ...fila, items } : x));
+      return { ...o, ...fila, items };
+    } catch (_) { return o; }
+  };
+  const abrirConDatosFrescos = async (setter, o) => { setter(await pedidoFresco(o)); };
+
   const traerPedidoConItems = async (fila) => {
     const items = await sb.get("pedido_items", `?pedido_id=eq.${fila.id}`).catch(() => []);
     return { ...fila, items: items || [] };
@@ -11406,6 +11439,8 @@ function AdminView() {
     if (convirtiendoRef.current.has(cot.id)) return;
     convirtiendoRef.current.add(cot.id);
     try {
+      // Lo que se manda a Odoo y lo que se imprime sale de la versión MÁS RECIENTE guardada (con las ediciones), no de la copia en pantalla
+      cot = await pedidoFresco(cot);
       // Si el cliente ya abonó algo, el aviso lo dice (cuánto pagó y cuánto debe todavía)
       let avisoAbonos = "";
       try {
@@ -12977,10 +13012,10 @@ function AdminView() {
                           <InsigniaCotizacion o={o} />
                         </div>
                         <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-                          <button onClick={() => setCotizacionAEditar(o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: BLACK, border: `1.5px solid ${BLACK}`, borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
+                          <button onClick={() => abrirConDatosFrescos(setCotizacionAEditar, o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: BLACK, border: `1.5px solid ${BLACK}`, borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
                             <PencilIcon size={15} /> Editar
                           </button>
-                          <button onClick={() => setCotizacionImagen(o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: "#856404", border: "1.5px solid #856404", borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
+                          <button onClick={() => abrirConDatosFrescos(setCotizacionImagen, o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: "#856404", border: "1.5px solid #856404", borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
                             <ImageIcon size={15} /> Imagen
                           </button>
                           <button onClick={() => convertirAPedido(o)} disabled={convirtiendoId === o.id} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: convirtiendoId === o.id ? GRAY2 : RED, color: convirtiendoId === o.id ? GRAY3 : WHITE, border: "none", borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: convirtiendoId === o.id ? "not-allowed" : "pointer", display: "flex", alignItems: "center", gap: 6 }}>
@@ -13094,10 +13129,10 @@ function AdminView() {
                             <InsigniaCotizacion o={o} />
                           </div>
                           <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-                            <button onClick={() => setCotizacionAEditar(o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: BLACK, border: `1.5px solid ${BLACK}`, borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
+                            <button onClick={() => abrirConDatosFrescos(setCotizacionAEditar, o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: BLACK, border: `1.5px solid ${BLACK}`, borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
                               <PencilIcon size={15} /> Editar
                             </button>
-                            <button onClick={() => setCotizacionImagen(o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: "#856404", border: "1.5px solid #856404", borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
+                            <button onClick={() => abrirConDatosFrescos(setCotizacionImagen, o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: "#856404", border: "1.5px solid #856404", borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
                               <ImageIcon size={15} /> Imagen
                             </button>
                             <button onClick={() => convertirAPedido(o)} disabled={convirtiendoId === o.id} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: convirtiendoId === o.id ? GRAY2 : RED, color: convirtiendoId === o.id ? GRAY3 : WHITE, border: "none", borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: convirtiendoId === o.id ? "not-allowed" : "pointer", display: "flex", alignItems: "center", gap: 6 }}>
@@ -13204,7 +13239,7 @@ function AdminView() {
                             <button onClick={() => notifyWhatsApp(o, o.estado)} title="Enviar notificación por WhatsApp" style={{ ...S.btnWA, padding: "6px 10px", fontSize: 12 }}>
                               <MessageCircle size={14} /> Avisar
                             </button>
-                            <button onClick={() => setShippingLabel(o)} title={o.guia_impresa ? "Guía ya impresa — clic para ver de nuevo" : "Guía sin imprimir todavía"}
+                            <button onClick={() => abrirConDatosFrescos(setShippingLabel, o)} title={o.guia_impresa ? "Guía ya impresa — clic para ver de nuevo" : "Guía sin imprimir todavía"}
                               style={{ background: o.guia_impresa ? "#E6F4EA" : "#FFF8E1", border: `1.5px solid ${o.guia_impresa ? "#155724" : "#856404"}`, color: o.guia_impresa ? "#155724" : "#856404", borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                               {o.guia_impresa ? <CheckCircle2 size={14} /> : <Truck size={14} />} Guía
                             </button>
@@ -13213,7 +13248,7 @@ function AdminView() {
                                 <MapPin size={14} /> Cambiar envío
                               </button>
                             )}
-                            <button onClick={() => setFacturaImagen(o)} title="Descargar imagen/PDF de la factura" style={{ background: "none", border: `1.5px solid ${RED}`, color: RED, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            <button onClick={() => abrirConDatosFrescos(setFacturaImagen, o)} title="Descargar imagen/PDF de la factura" style={{ background: "none", border: `1.5px solid ${RED}`, color: RED, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                               <ImageIcon size={14} /> Factura
                             </button>
                             {o.tipo !== "cotizacion" && !retornosDePedido(retornos, o).some(r => r.tipo_retorno === "total") && (
@@ -13287,7 +13322,7 @@ function AdminView() {
                       <button onClick={() => notifyWhatsApp(o, o.estado)} style={{ ...S.btnWA, flex: 1, justifyContent: "center", padding: 12 }}>
                         <MessageCircle size={16} /> Avisar
                       </button>
-                      <button onClick={() => setShippingLabel(o)} style={{ background: o.guia_impresa ? "#155724" : "#856404", color: WHITE, border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <button onClick={() => abrirConDatosFrescos(setShippingLabel, o)} style={{ background: o.guia_impresa ? "#155724" : "#856404", color: WHITE, border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
                         {o.guia_impresa ? <CheckCircle2 size={16} /> : <Truck size={16} />} Guía
                       </button>
                       {puedeCambiarEnvio(o) && (
@@ -13295,7 +13330,7 @@ function AdminView() {
                           <MapPin size={16} /> Cambiar envío
                         </button>
                       )}
-                      <button onClick={() => setFacturaImagen(o)} style={{ background: "none", color: RED, border: `1.5px solid ${RED}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <button onClick={() => abrirConDatosFrescos(setFacturaImagen, o)} style={{ background: "none", color: RED, border: `1.5px solid ${RED}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
                         <ImageIcon size={16} /> Factura
                       </button>
                       {o.tipo !== "cotizacion" && !retornosDePedido(retornos, o).some(r => r.tipo_retorno === "total") && (
