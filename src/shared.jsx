@@ -3437,6 +3437,7 @@ export function ClienteFormModal({ cliente, onClose, onSaved, showToast }) {
       if (esEdicion) {
         const telefonoNuevo = form.telefono.trim();
         const telefonoCambio = telefonoNuevo !== (cliente.telefono || "").trim();
+        const nombreCambio = form.nombre.trim() !== (cliente.nombre || "").trim(); // el nombre se corrige solo en sus pedidos (lo hace la base de datos)
         const payload = {
           nombre: form.nombre.trim(),
           telefono: telefonoNuevo,
@@ -3463,7 +3464,7 @@ export function ClienteFormModal({ cliente, onClose, onSaved, showToast }) {
           } catch (e) { /* el cliente ya se guardó bien -- esto es un extra, no se bloquea si falla */ }
         }
         onSaved({ ...cliente, ...(Array.isArray(fila) && fila[0] ? fila[0] : payload) });
-        showToast(telefonoCambio ? "Cliente actualizado — también en sus pedidos y cotizaciones" : "Cliente actualizado");
+        showToast(telefonoCambio || nombreCambio ? "Cliente actualizado — también en sus pedidos y cotizaciones" : "Cliente actualizado");
       } else {
         // Email opcional: si no ponen, generamos uno interno para identificarlo
         const email = form.email.trim() || `cliente_${Date.now()}@ofertodo.local`;
