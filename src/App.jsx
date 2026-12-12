@@ -683,7 +683,8 @@ function PromoCarousel({ banners }) {
 }
 
 function HomeView() {
-  const { setView, setCatalogCat, categories, gruposCategorias, products, addToCart, banners } = useApp();
+  const { setView, setCatalogCat, categories: categoriasConRevision, gruposCategorias, products, addToCart, banners } = useApp();
+  const categories = categoriasConRevision.filter(c => !c.solo_admin); // la categoría "Nuevos de Odoo" es solo del admin
   // Ordena los destacados según el orden de categorías que configuraste en el
   // admin (Categorías > Orden de las categorías) -- se ve igual que antes, una
   // sola cuadrícula, solo que la SECUENCIA respeta ese orden. Los productos del
@@ -1499,7 +1500,8 @@ function ProductCard({ product }) {
 //  CATÁLOGO
 // ═══════════════════════════════════════════════════════════════
 function CatalogoView() {
-  const { products, categories, gruposCategorias, loading, catalogCat } = useApp();
+  const { products, categories: categoriasConRevision, gruposCategorias, loading, catalogCat } = useApp();
+  const categories = categoriasConRevision.filter(c => !c.solo_admin); // la categoría "Nuevos de Odoo" es solo del admin
   const [catFilter, setCatFilter] = useState(catalogCat || 0);
   const [search, setSearch] = useState("");
   const [catSheetAbierto, setCatSheetAbierto] = useState(false);
