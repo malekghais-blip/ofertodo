@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, Fragment } from "react";
+import { useState, useEffect, useRef, useMemo, Fragment } from "react";
 import { createPortal } from "react-dom";
 import {
   ShoppingCart, Search, Trash2, MessageCircle, X, Package, CheckCircle2,
@@ -10596,7 +10596,11 @@ function AdminView() {
   const [tab, setTab] = useState("dashboard");
   const [, setCostosVer] = useState(0); // fuerza redibujar cuando cambian los costos privados (Finanzas)
   useEffect(() => { if (esAdminCompleto) finCargarCostos().then(() => setCostosVer(v => v + 1)).catch(() => {}); }, [esAdminCompleto]);
-  const [orders, setOrders] = useState([]);
+  // "created_at" de los pedidos se guarda en la base como UTC pero SIN la "Z" al final, y el navegador lo leía
+  // como hora local de Panamá (5 horas más tarde de lo real). Resultado: un pedido hecho a las 9:15 pm del lunes
+  // se contaba en el Dashboard como del martes. Aquí se le agrega la "Z" UNA sola vez, para todo el panel.
+  const [ordersCrudo, setOrders] = useState([]);
+  const orders = useMemo(() => ordersCrudo.map(o => (typeof o.created_at === "string" && !/Z$|[+-]\d\d:\d\d$/.test(o.created_at)) ? { ...o, created_at: o.created_at.replace(" ", "T") + "Z" } : o), [ordersCrudo]);
   const [users, setUsers] = useState([]);
   const [loadingData, setLoadingData] = useState(true);
   const [showProdForm, setShowProdForm] = useState(false);
