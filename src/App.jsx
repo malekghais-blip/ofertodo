@@ -3766,18 +3766,18 @@ export default function App() {
         /* Tarjeta de producto: misma cara que las ofertas (borde rojo + elevación al pasar el mouse o tocar) */
         .oft-pcard { background: #fff; border: 1px solid ${GRAY2}; border-radius: 18px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,0.05); transition: transform .25s, box-shadow .25s, border-color .25s; }
         .oft-pcard [data-prod-img] img { transition: transform .5s; }
-        /* Aviso de oferta en el catálogo: tarjeta oscura con botón "Ver oferta" bien visible para que se entienda que se toca */
-        .oft-pcard-oferta { display: flex; flex-direction: column; width: 100%; margin: 0 0 10px; padding: 0; border: 1px solid #26262A; border-radius: 12px; background: #0E0E10; text-align: left; cursor: pointer; font-family: inherit; color: #fff; overflow: hidden; -webkit-tap-highlight-color: transparent; transition: border-color .18s ease, box-shadow .18s ease; }
-        .oft-pcard-oferta:hover { border-color: #ED1C24; box-shadow: 0 0 0 3px rgba(237,28,36,0.14); }
+        /* Aviso de oferta en el catálogo: tarjeta clara con botón "Ver oferta" bien visible para que se entienda que se toca */
+        .oft-pcard-oferta { display: flex; flex-direction: column; width: 100%; margin: 0 0 10px; padding: 0; border: 1px solid #F4CDCF; border-radius: 12px; background: #FFF6F6; text-align: left; cursor: pointer; font-family: inherit; color: #1A1A1A; overflow: hidden; -webkit-tap-highlight-color: transparent; transition: border-color .18s ease, box-shadow .18s ease, background .18s ease; }
+        .oft-pcard-oferta:hover { border-color: #ED1C24; background: #FFF0F0; box-shadow: 0 0 0 3px rgba(237,28,36,0.10); }
         .oft-pcard-oferta:focus-visible { outline: 2px solid #ED1C24; outline-offset: 2px; }
         .oft-pcard-oferta .oft-pco-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px 0; }
-        .oft-pcard-oferta .oft-pco-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 700; letter-spacing: 0.02em; color: #FF6A70; line-height: 1; }
-        .oft-pcard-oferta .oft-pco-dot { width: 6px; height: 6px; border-radius: 50%; background: #ED1C24; box-shadow: 0 0 8px rgba(237,28,36,0.9); flex-shrink: 0; }
-        .oft-pcard-oferta .oft-pco-pct { flex-shrink: 0; border: 1px solid rgba(237,28,36,0.7); color: #FF6A70; font-size: 10.5px; font-weight: 800; padding: 2px 7px; border-radius: 7px; line-height: 1.2; }
+        .oft-pcard-oferta .oft-pco-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 700; letter-spacing: 0.02em; color: #ED1C24; line-height: 1; }
+        .oft-pcard-oferta .oft-pco-dot { width: 6px; height: 6px; border-radius: 50%; background: #ED1C24; flex-shrink: 0; }
+        .oft-pcard-oferta .oft-pco-pct { flex-shrink: 0; background: #fff; border: 1px solid #F4CDCF; color: #ED1C24; font-size: 10.5px; font-weight: 800; padding: 2px 7px; border-radius: 7px; line-height: 1.2; }
         .oft-pcard-oferta .oft-pco-precio { display: flex; align-items: baseline; gap: 6px; padding: 7px 11px 9px; flex-wrap: wrap; }
-        .oft-pcard-oferta .oft-pco-precio small { font-size: 11.5px; font-weight: 600; color: #9A9AA2; line-height: 1.2; }
-        .oft-pcard-oferta .oft-pco-precio b { font-size: 19px; font-weight: 800; letter-spacing: -0.01em; color: #fff; line-height: 1.1; }
-        .oft-pcard-oferta .oft-pco-cta { display: flex; align-items: center; justify-content: space-between; padding: 8px 11px; border-top: 1px solid #26262A; font-size: 12px; font-weight: 700; color: #fff; }
+        .oft-pcard-oferta .oft-pco-precio small { font-size: 11.5px; font-weight: 600; color: #7A7A82; line-height: 1.2; }
+        .oft-pcard-oferta .oft-pco-precio b { font-size: 19px; font-weight: 800; letter-spacing: -0.01em; color: #1A1A1A; line-height: 1.1; }
+        .oft-pcard-oferta .oft-pco-cta { display: flex; align-items: center; justify-content: space-between; padding: 8px 11px; border-top: 1px solid #F4CDCF; font-size: 12px; font-weight: 700; color: #ED1C24; }
         .oft-pcard-oferta .oft-pco-flecha { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; background: #ED1C24; color: #fff; font-style: normal; transition: transform .18s ease; }
         .oft-pcard-oferta:hover .oft-pco-flecha { transform: translateX(3px); }
         @media (prefers-reduced-motion: no-preference) { .oft-pcard-oferta .oft-pco-flecha { animation: oftPcoNudge 2.6s ease-in-out infinite; } }
