@@ -2233,13 +2233,24 @@ function OfertasView() {
     const d = destinoOferta; destinoOferta = null;
     if (d) {
       let intentos = 0;
-      const ir = () => {
+      // Deja la oferta elegida en el CENTRO de la pantalla (si es más alta que la pantalla, la deja justo debajo de la barra superior)
+      const centrar = (suave) => {
         const el = document.querySelector(`[data-of-id="${d.id}"]`);
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        const alto = window.innerHeight || 800;
+        const y = r.height >= alto - 120 ? r.top + window.scrollY - 84 : r.top + window.scrollY - (alto - r.height) / 2;
+        const destino = Math.max(0, y);
+        if (suave !== "solo-si-hace-falta" || Math.abs(destino - window.scrollY) > 24) window.scrollTo({ top: destino, behavior: "smooth" });
+        return el;
+      };
+      const ir = () => {
+        const el = centrar(true);
         if (!el) { if (++intentos < 14) setTimeout(ir, 150); return; }
-        const y = el.getBoundingClientRect().top + window.scrollY - 84;
-        window.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
         el.classList.add("oft-of-flash");
-        setTimeout(() => el.classList.remove("oft-of-flash"), 2400);
+        setTimeout(() => el.classList.remove("oft-of-flash"), 3000);
+        // La tarjeta aparece con una pequeña animación: se vuelve a centrar cuando termina para que quede exacta
+        setTimeout(() => centrar("solo-si-hace-falta"), 1100);
       };
       setTimeout(ir, 300);
     }
@@ -2395,7 +2406,7 @@ function OfertasView() {
         .oft-of-sec-head em { margin-left: auto; font-style: normal; font-size: 12px; font-weight: 800; color: ${GRAY3}; }
         .oft-of-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 18px; }
         .oft-of-card { background: #fff; border: 1px solid ${GRAY2}; border-radius: 18px; overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 2px 10px rgba(0,0,0,0.05); animation: ofIn .55s cubic-bezier(.16,1,.3,1) both; transition: transform .25s, box-shadow .25s, border-color .25s; }
-        .oft-of-card.oft-of-flash { border-color: #F59E0B; box-shadow: 0 0 0 3px #F59E0B, 0 10px 30px rgba(245,158,11,0.35) !important; }
+        .oft-of-card.oft-of-flash { border-color: #ED1C24; box-shadow: 0 0 0 3px #ED1C24, 0 10px 30px rgba(237,28,36,0.35) !important; }
         .oft-of-card:hover { transform: translateY(-6px); box-shadow: 0 14px 30px rgba(0,0,0,0.13); border-color: var(--oa); }
         .oft-of-img { position: relative; aspect-ratio: 1 / 1; background: ${GRAY}; overflow: hidden; }
         .oft-of-img > img { width: 100%; height: 100%; object-fit: cover; transition: transform .5s; }
