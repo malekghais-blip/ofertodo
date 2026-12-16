@@ -1353,6 +1353,8 @@ function ProductCard({ product }) {
       return conPct[0];
     } catch (e) { return null; }
   })();
+  // Tipo de oferta (al detal / al mayor), igual que se clasifica en la página de Ofertas
+  const ofertaCatSeccion = ofertaCat ? (((campanaActiva?.items || []).find(x => x.id === ofertaCat.id) || {}).seccion === "mayor" ? "al mayor" : "al detal") : "";
   const esPerf = product.modalidad_presentacion === "perfumeria";
   const nombrePresOferta = (k) => k === "pieza" ? "1 pieza" : k === "media" ? (esPerf ? "3 piezas" : "½ docena") : (esPerf ? "6 piezas" : "docena");
 
@@ -1429,12 +1431,11 @@ function ProductCard({ product }) {
         <div style={{ fontSize: 11, color: GRAY3, fontWeight: 600, marginBottom: 4 }}>REF: {product.referencia || "—"}</div>
         <div className="oft-pcard-name" onClick={() => setQuickView(product)} style={{ marginBottom: 6, cursor: "pointer", overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{product.nombre}</div>
         {ofertaCat && (
-          <button type="button" className="oft-pcard-oferta oft-btn-press" onClick={() => { registrarEvento("clic_oferta_catalogo", product.id, "Aviso de oferta en catálogo"); const it = (campanaActiva?.items || []).find(x => x.id === ofertaCat.id); destinoOferta = { id: ofertaCat.id, campanaId: it ? it.campana_id : null }; setView("ofertas"); }} title="Ver esta oferta" aria-label={`Ver oferta: ${nombrePresOferta(ofertaCat.pres)} a $${Number(ofertaCat.precio) % 1 === 0 ? Number(ofertaCat.precio) : Number(ofertaCat.precio).toFixed(2)}`}>
+          <button type="button" className="oft-pcard-oferta oft-btn-press" onClick={() => { registrarEvento("clic_oferta_catalogo", product.id, "Aviso de oferta en catálogo"); const it = (campanaActiva?.items || []).find(x => x.id === ofertaCat.id); destinoOferta = { id: ofertaCat.id, campanaId: it ? it.campana_id : null }; setView("ofertas"); }} title="Ver esta oferta" aria-label={`Ver oferta ${ofertaCatSeccion}: ${nombrePresOferta(ofertaCat.pres)} a $${Number(ofertaCat.precio) % 1 === 0 ? Number(ofertaCat.precio) : Number(ofertaCat.precio).toFixed(2)}`}>
             <span className="oft-pco-top">
-              <span className="oft-pco-tag"><i className="oft-pco-dot" />Oferta</span>
-              {ofertaCat.pct > 0 && <span className="oft-pco-pct">-{ofertaCat.pct}%</span>}
+              <span className="oft-pco-tag"><i className="oft-pco-dot" />Oferta <span className="oft-pco-sec">{ofertaCatSeccion}</span></span>
             </span>
-            <span className="oft-pco-precio"><small>{nombrePresOferta(ofertaCat.pres)}</small><b>${Number(ofertaCat.precio) % 1 === 0 ? Number(ofertaCat.precio) : Number(ofertaCat.precio).toFixed(2)}</b></span>
+            <span className="oft-pco-precio"><small>{nombrePresOferta(ofertaCat.pres)}</small><span className="oft-pco-linea"><b>${Number(ofertaCat.precio) % 1 === 0 ? Number(ofertaCat.precio) : Number(ofertaCat.precio).toFixed(2)}</b>{ofertaCat.pct > 0 && <span className="oft-pco-pct">-{ofertaCat.pct}%</span>}</span></span>
             <span className="oft-pco-cta"><span>Ver oferta</span><em className="oft-pco-flecha"><ChevronRight size={14} strokeWidth={2.8} /></em></span>
           </button>
         )}
@@ -3771,10 +3772,12 @@ export default function App() {
         .oft-pcard-oferta:hover { border-color: #ED1C24; background: #FFF0F0; box-shadow: 0 0 0 3px rgba(237,28,36,0.10); }
         .oft-pcard-oferta:focus-visible { outline: 2px solid #ED1C24; outline-offset: 2px; }
         .oft-pcard-oferta .oft-pco-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px 0; }
-        .oft-pcard-oferta .oft-pco-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 700; letter-spacing: 0.02em; color: #ED1C24; line-height: 1; }
+        .oft-pcard-oferta .oft-pco-tag { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 11.5px; font-weight: 700; letter-spacing: 0.02em; color: #ED1C24; line-height: 1; }
+        .oft-pcard-oferta .oft-pco-sec { color: #1A1A1A; font-weight: 700; }
         .oft-pcard-oferta .oft-pco-dot { width: 6px; height: 6px; border-radius: 50%; background: #ED1C24; flex-shrink: 0; }
         .oft-pcard-oferta .oft-pco-pct { flex-shrink: 0; background: #fff; border: 1px solid #F4CDCF; color: #ED1C24; font-size: 10.5px; font-weight: 800; padding: 2px 7px; border-radius: 7px; line-height: 1.2; }
-        .oft-pcard-oferta .oft-pco-precio { display: flex; align-items: baseline; gap: 6px; padding: 7px 11px 9px; flex-wrap: wrap; }
+        .oft-pcard-oferta .oft-pco-precio { display: flex; flex-direction: column; gap: 3px; padding: 6px 11px 9px; }
+        .oft-pcard-oferta .oft-pco-linea { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
         .oft-pcard-oferta .oft-pco-precio small { font-size: 11.5px; font-weight: 600; color: #7A7A82; line-height: 1.2; }
         .oft-pcard-oferta .oft-pco-precio b { font-size: 19px; font-weight: 800; letter-spacing: -0.01em; color: #1A1A1A; line-height: 1.1; }
         .oft-pcard-oferta .oft-pco-cta { display: flex; align-items: center; justify-content: space-between; padding: 8px 11px; border-top: 1px solid #F4CDCF; font-size: 12px; font-weight: 700; color: #ED1C24; }
