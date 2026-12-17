@@ -1830,7 +1830,7 @@ export function CrearPedidoView({ onCreado } = {}) {
 
   const resetForm = () => {
     muestrasAceptadas.current = new Set(); setItems([]); setFlexPacks([]); setFlexActiveId(null); setCliente({ nombre: "", telefono: "", direccion: "" }); setNotas("");
-    setEmpresaId(null); setSucursalId(null); setModoEnvio(null); setBusquedaSuc(""); setEnvioManual(false); setRetiroNombreAutorizado(""); setLocalRetiroId(null); setTipo("pedido"); setReservar(false); setReservaVence(""); setMetodoPago(""); setDescuento(""); setEnvio(""); setRedondeo("arriba"); setInvoice(null);
+    setEmpresaId(null); setSucursalId(null); setModoEnvio(null); setBusquedaSuc(""); setEnvioManual(false); setOtraPersona(false); setRecibe(personaVacia()); setLocalRetiroId(null); setTipo("pedido"); setReservar(false); setReservaVence(""); setMetodoPago(""); setDescuento(""); setEnvio(""); setRedondeo("arriba"); setInvoice(null);
   };
 
   return (
