@@ -19,6 +19,7 @@ import {
   imagenOptimizada, resolverAreaVenta, sb, useApp, useLockBodyScroll, useRefrescoPeriodico,
   agregarCanvasComoPaginasPdf, ofertaInfo, precioNormalPiezas, piezasDePresentacion, presUnitPrice, idVisitante,
   normalizarEnvioPerfumes, METODOS_PAGO, BadgeMetodoPago, stockWeb, stockParaReservar, asegurarLibsPdf, LetraChicaEnvio, ModalElegirPresentacion, EtiquetaReservadas, ofertasVigentesDeProducto,
+  OtraPersonaBloque, PersonaRecibeCampos, personaVacia, validarPersonaRecibe, destinatarioDe, useEnvioPerfumes, envioPerfumesAplica,
 } from "./shared.jsx";
 import { useCambiosEnVivo } from "./clienteEnVivo.jsx";
 
@@ -9621,6 +9622,378 @@ function CambiarEnvioModal({ pedido, empresas, sucursales, esAdmin, cambiosPrevi
     </div>, document.body);
 }
 
+// ── CAMBIAR ENTREGA (retiro en el local → envío) Y "QUIÉN RECIBE" — SOLO PEDIDOS MANUALES ───────────────────────
+// Seguridad: todo pasa por una función del servidor que revisa permisos, bloquea el pedido mientras se cambia,
+// valida los datos, guarda en bitácora quién/cuándo/qué y no deja nada a medias. Aquí además: pantalla de
+// revisión con "antes / después", casillas de confirmación y el código del pedido escrito a mano.
+async function llamarRpcEntrega(nombreFuncion, args, textoError) {
+  // Sin reintentos automáticos a propósito: es un cambio, no una consulta
+  await sb.ensureFreshToken();
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${nombreFuncion}`, { method: "POST", headers: sb.dataHeaders(), body: JSON.stringify(args) });
+  const t = await r.text();
+  let j = null; try { j = JSON.parse(t); } catch (_e) { /* texto plano */ }
+  if (!r.ok) throw new Error((j && (j.message || j.hint)) || t || textoError);
+  return j;
+}
+const METODOS_COBRO_ENVIO = [["efectivo", "Efectivo"], ["yappy", "Yappy"], ["transferencia", "Transferencia"], ["tarjeta", "Tarjeta"]];
+const txtPersona = (n, t, c) => [n, t, c ? `Céd. ${c}` : null].filter(Boolean).join(" · ");
+
+function CambiarEntregaModal({ pedido, empresas, sucursales, onClose, onHecho, onGuia, onAvisar }) {
+  const { products, categories } = useApp();
+  const cfgPerf = useEnvioPerfumes();
+  const [paso, setPaso] = useState(1); // 1 elegir · 2 revisar y confirmar · 3 listo
+  const [modo, setModo] = useState(null); // "sucursal" | "puerta"
+  const [empresaId, setEmpresaId] = useState(null);
+  const [busqueda, setBusqueda] = useState("");
+  const [sucId, setSucId] = useState(null);
+  const [direccion, setDireccion] = useState(pedido.direccion || "");
+  const [cobro, setCobro] = useState("ya_cobrado"); // "ya_cobrado" | "contra_entrega"
+  const [costoTxt, setCostoTxt] = useState("");
+  const [costoEditado, setCostoEditado] = useState(false);
+  const [metodo, setMetodo] = useState("");
+  const [otra, setOtra] = useState(false);
+  const [persona, setPersona] = useState(personaVacia());
+  const [okCliente, setOkCliente] = useState(false);
+  const [okCobro, setOkCobro] = useState(false);
+  const [codigoTxt, setCodigoTxt] = useState("");
+  const [trabajando, setTrabajando] = useState(false);
+  const [error, setError] = useState("");
+  const [hecho, setHecho] = useState(null);
+  const [costoPuertaCfg, setCostoPuertaCfg] = useState(0);
+  const enCurso = useRef(false);
+  useLockBodyScroll(true);
+  useEffect(() => { sb.get("configuracion", "?clave=eq.costo_envio_puerta_a_puerta&limit=1").then(d => { if (d?.[0]?.valor != null) setCostoPuertaCfg(Number(d[0].valor) || 0); }).catch(() => {}); }, []);
+
+  const usd = (n) => "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const pagado = !!pedido.pagado;
+  const servientrega = (empresas || []).find(e => e.activa !== false && (e.nombre || "").toLowerCase().includes("servientrega"));
+  const empresasActivas = (empresas || []).filter(e => e.activa !== false);
+  const lista = (sucursales || []).filter(s => s.empresa_id === empresaId && s.activa !== false && (!busqueda.trim() || sinTildes(s.nombre).includes(sinTildes(busqueda.trim()))));
+  const destino = modo === "sucursal" ? ((sucursales || []).find(s => s.id === sucId) || null) : null;
+  const empresaDestino = modo === "puerta" ? servientrega : (destino ? (empresas || []).find(e => e.id === destino.empresa_id) : null);
+  const nombreDestino = modo === "puerta" ? "Puerta a puerta" : (destino?.nombre || "");
+
+  // Envío especial de perfumes (solo sucursal): se SUGIERE igual que en el pedido manual; el monto siempre se puede corregir
+  const lineasPerfume = (pedido.items || pedido.pedido_items || []).map(it => {
+    const prod = (products || []).find(p => p.id === it.producto_id);
+    return { product: prod, piezas: (Number(it.cantidad) || 0) * piezasDePresentacion(prod, it.presentacion) };
+  });
+  const perfumesOk = modo === "sucursal" && !!destino && envioPerfumesAplica(cfgPerf, lineasPerfume, categories);
+  const sugerido = modo === "puerta" ? costoPuertaCfg : (destino ? (perfumesOk ? Number(cfgPerf.precio) : (Number(destino.costo_envio) || 0)) : null);
+  useEffect(() => { if (!costoEditado && sugerido !== null) setCostoTxt(sugerido > 0 ? String(sugerido) : ""); }, [sugerido, costoEditado]);
+
+  const costo = cobro === "ya_cobrado" ? (Number(String(costoTxt).replace(",", ".")) || 0) : 0;
+  const totalNuevo = Math.round((Number(pedido.total || 0) + costo) * 100) / 100;
+  const errPersona = otra ? validarPersonaRecibe(persona, { esRetiroLocal: false, nombreCliente: pedido.nombre_cliente }) : "";
+  const errPaso1 =
+    !modo ? "Elige si el envío es a una sucursal o puerta a puerta." :
+    (modo === "sucursal" && !destino) ? "Elige la sucursal." :
+    (modo === "puerta" && !servientrega) ? "No se encontró la empresa Servientrega para puerta a puerta." :
+    (modo === "puerta" && direccion.trim().length < 10) ? "Escribe la dirección completa de entrega." :
+    (cobro === "ya_cobrado" && !(costo > 0)) ? "Escribe el monto de envío que se le cobra al cliente." :
+    (cobro === "ya_cobrado" && costo > 200) ? "Ese monto de envío parece demasiado alto (máximo $200)." :
+    (cobro === "ya_cobrado" && pagado && !metodo) ? "Elige cómo pagó el cliente el envío." :
+    errPersona;
+  const codigoOk = codigoTxt.trim().toUpperCase() === String(pedido.codigo || "").trim().toUpperCase();
+  const requiereOkCobro = cobro === "ya_cobrado" && costo > 0;
+  const puedeConfirmar = !errPaso1 && okCliente && (!requiereOkCobro || okCobro) && codigoOk && !trabajando;
+
+  const confirmar = async () => {
+    if (!puedeConfirmar || enCurso.current) return;
+    enCurso.current = true; setTrabajando(true); setError("");
+    try {
+      const res = await llamarRpcEntrega("pedido_pasar_a_envio", {
+        p_pedido_id: pedido.id, p_modo: modo, p_sucursal_id: destino ? destino.id : null, p_direccion: modo === "puerta" ? direccion.trim() : null,
+        p_cobro: cobro, p_costo: cobro === "ya_cobrado" ? costo : 0, p_metodo: (cobro === "ya_cobrado" && pagado) ? metodo : null,
+        p_recibe_nombre: otra ? persona.nombre : null, p_recibe_telefono: otra ? persona.telefono : null, p_recibe_cedula: otra ? persona.cedula : null,
+        p_codigo_confirmacion: codigoTxt.trim(),
+      }, "No se pudo cambiar la entrega");
+      const actualizado = { ...pedido, retiro_local: false, local_retiro_id: null, local_retiro_nombre: null, retiro_nombre_autorizado: null,
+        empresa_envio_id: res.empresa_envio_id, empresa_envio_nombre: res.empresa_envio_nombre, sucursal_id: res.sucursal_id, sucursal_nombre: res.sucursal_nombre,
+        direccion: res.direccion, costo_envio: res.costo_envio, total: res.total, recibe_nombre: res.recibe_nombre, recibe_telefono: res.recibe_telefono, recibe_cedula: res.recibe_cedula,
+        guia_impresa: false, guia_impresa_at: null };
+      setHecho({ res, actualizado });
+      setPaso(3);
+      onHecho(actualizado);
+    } catch (e) { setError(String(e.message || e)); }
+    finally { enCurso.current = false; setTrabajando(false); }
+  };
+
+  const tarjeta = (titulo, linea1, linea2, resaltado) => (
+    <div style={{ flex: 1, minWidth: 0, border: `1.5px solid ${resaltado ? "#155724" : GRAY2}`, background: resaltado ? "#F1FAF3" : GRAY, borderRadius: 10, padding: "9px 11px" }}>
+      <div style={{ fontSize: 11, fontWeight: 800, color: resaltado ? "#155724" : GRAY3, marginBottom: 3 }}>{titulo}</div>
+      <div style={{ fontSize: 13, fontWeight: 800, lineHeight: 1.3 }}>{linea1 || "—"}</div>
+      <div style={{ fontSize: 12, color: GRAY3 }}>{linea2 || ""}</div>
+    </div>
+  );
+  const chip = (activo, onClick, texto, icono) => (
+    <button type="button" onClick={onClick} className="oft-btn-press" style={{ flex: 1, minWidth: 120, border: `1.5px solid ${activo ? RED : GRAY2}`, background: activo ? "#FFF5F5" : WHITE, color: activo ? RED : BLACK, borderRadius: 10, padding: "10px 12px", fontSize: 13, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6 }}>{icono}{texto}</button>
+  );
+
+  return createPortal(
+    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && paso !== 2 && onClose()}>
+      <div className="oft-qv-pop" role="dialog" aria-label="Cambiar de retiro en el local a envío" style={{ background: WHITE, borderRadius: 16, maxWidth: 580, width: "100%", margin: "0 auto", padding: 22 }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <div style={{ fontWeight: 900, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><Truck size={18} color={RED} /> <span>Pasar a envío · <span style={{ whiteSpace: "nowrap" }}>{pedido.codigo}</span></span></div>
+          <button onClick={() => !trabajando && onClose()} aria-label="Cerrar" style={{ background: "none", border: "none", cursor: "pointer", display: "flex" }}><X size={22} /></button>
+        </div>
+        <div style={{ fontSize: 13, color: GRAY3, marginBottom: 14 }}>{pedido.nombre_cliente} · {pedido.telefono || "sin teléfono"} · total actual {usd(pedido.total)}{pagado ? " (pagado)" : " (sin pagar)"}</div>
+
+        {paso !== 3 && (
+          <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, marginBottom: 14 }}>
+            <span style={{ color: paso === 1 ? RED : GRAY3 }}>1. Datos del envío</span><ChevronRight size={13} color={GRAY3} /><span style={{ color: paso === 2 ? RED : GRAY3 }}>2. Revisar y confirmar</span>
+          </div>
+        )}
+
+        {paso === 1 && (
+          <>
+            {tarjeta("Ahora", "Retiro en el local", pedido.local_retiro_nombre || "", false)}
+            <label style={{ ...S.label, marginTop: 14 }}>¿Cómo se envía?</label>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+              {chip(modo === "sucursal", () => { setModo("sucursal"); setCostoEditado(false); }, "A una sucursal", <Building2 size={15} />)}
+              {chip(modo === "puerta", () => { setModo("puerta"); setSucId(null); setCostoEditado(false); }, "Puerta a puerta", <Home size={15} />)}
+            </div>
+
+            {modo === "sucursal" && (
+              <>
+                <label style={S.label}>Transportadora</label>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+                  {empresasActivas.map(e => (
+                    <button key={e.id} type="button" onClick={() => { setEmpresaId(e.id); setSucId(null); setBusqueda(""); setCostoEditado(false); }} className="oft-btn-press"
+                      style={{ border: `1.5px solid ${empresaId === e.id ? RED : GRAY2}`, background: empresaId === e.id ? "#FFF5F5" : WHITE, color: empresaId === e.id ? RED : BLACK, borderRadius: 999, padding: "7px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>{e.nombre}</button>
+                  ))}
+                </div>
+                {empresaId && (
+                  <>
+                    <label style={S.label}>Sucursal</label>
+                    <input style={S.input} placeholder="Buscar sucursal…" value={busqueda} onChange={e => setBusqueda(e.target.value)} />
+                    <div role="listbox" aria-label="Sucursales" style={{ border: `1px solid ${GRAY2}`, borderRadius: 10, maxHeight: 200, overflowY: "auto", marginBottom: 12 }}>
+                      {lista.length === 0 && <div style={{ padding: 14, fontSize: 13, color: GRAY3 }}>No hay sucursales que coincidan.</div>}
+                      {lista.map(sc => (
+                        <button key={sc.id} type="button" role="option" aria-selected={sucId === sc.id} onClick={() => { setSucId(sc.id); setCostoEditado(false); }}
+                          style={{ display: "flex", width: "100%", alignItems: "center", gap: 10, textAlign: "left", padding: "10px 12px", border: "none", borderBottom: `1px solid ${GRAY}`, background: sucId === sc.id ? "#FFF5F5" : WHITE, cursor: "pointer", fontFamily: "inherit", fontSize: 13.5 }}>
+                          <span style={{ width: 16, height: 16, borderRadius: "50%", border: `2px solid ${sucId === sc.id ? RED : GRAY2}`, background: sucId === sc.id ? RED : "transparent", boxShadow: sucId === sc.id ? "inset 0 0 0 3px #fff" : "none", flexShrink: 0 }} />
+                          <span style={{ flex: 1 }}>{sc.nombre}</span>
+                          {sc.costo_envio != null && <span style={{ color: GRAY3, fontSize: 12 }}>{usd(sc.costo_envio)}</span>}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+            {modo === "puerta" && (
+              <>
+                <label style={S.label}>Dirección de entrega *</label>
+                <textarea style={{ ...S.input, minHeight: 64, resize: "vertical" }} maxLength={300} placeholder="Provincia — corregimiento, calle, edificio/casa, referencias…" value={direccion} onChange={e => setDireccion(e.target.value)} />
+                <div style={{ fontSize: 11.5, color: GRAY3, marginTop: -4, marginBottom: 10 }}>Va por Servientrega ({servientrega ? servientrega.nombre : "no encontrada"}).</div>
+              </>
+            )}
+
+            {modo && (
+              <div style={{ border: `1.5px solid ${GRAY2}`, borderRadius: 12, padding: "10px 12px", marginBottom: 6 }}>
+                <label style={{ ...S.label, marginBottom: 8 }}>Cobro del envío</label>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+                  {chip(cobro === "ya_cobrado", () => setCobro("ya_cobrado"), pagado ? "Ya se lo cobré" : "Sumarlo al total", <DollarSign size={15} />)}
+                  {chip(cobro === "contra_entrega", () => setCobro("contra_entrega"), "Se cobra al entregar", <Package size={15} />)}
+                </div>
+                {cobro === "ya_cobrado" ? (
+                  <>
+                    <label style={{ ...S.label, fontSize: 11 }}>Monto del envío que se le cobra al cliente ($) *</label>
+                    <input style={{ ...S.input, marginBottom: 4 }} type="number" min="0" step="0.01" inputMode="decimal" value={costoTxt} onChange={e => { setCostoTxt(e.target.value); setCostoEditado(true); }} placeholder="0.00" />
+                    <div style={{ fontSize: 11.5, color: GRAY3, marginBottom: 8 }}>
+                      {sugerido !== null ? `Precio sugerido: ${usd(sugerido)}${perfumesOk ? " (envío especial de perfumes)" : modo === "puerta" ? " (puerta a puerta)" : " (esta sucursal)"}. ` : ""}Puedes corregirlo si cobraste otro monto.
+                    </div>
+                    {pagado && (
+                      <>
+                        <label style={{ ...S.label, fontSize: 11 }}>¿Cómo pagó el cliente el envío? *</label>
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          {METODOS_COBRO_ENVIO.map(([k, t]) => (
+                            <button key={k} type="button" onClick={() => setMetodo(k)} className="oft-btn-press" style={{ border: `1.5px solid ${metodo === k ? RED : GRAY2}`, background: metodo === k ? "#FFF5F5" : WHITE, color: metodo === k ? RED : BLACK, borderRadius: 999, padding: "6px 13px", fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>{t}</button>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <div style={{ fontSize: 12.5, color: "#856404", background: "#FFF8E1", borderRadius: 8, padding: "8px 10px" }}>El total del pedido no cambia. La guía dirá <b>«cobrar envío al entregar»</b>.</div>
+                )}
+              </div>
+            )}
+
+            {modo && <OtraPersonaBloque activo={otra} setActivo={setOtra} valor={persona} onChange={setPersona} esRetiroLocal={false} nombreCliente={pedido.nombre_cliente} />}
+
+            {error && <div role="alert" style={{ fontSize: 13, color: "#B71C1C", background: "#FDE8E8", borderRadius: 8, padding: "8px 10px", margin: "12px 0 0" }}>{error}</div>}
+            <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
+              <button onClick={onClose} className="oft-btn-press" style={{ ...S.btnOutline, flex: 1, justifyContent: "center" }}>Cancelar</button>
+              <button onClick={() => { setError(""); setPaso(2); }} disabled={!!errPaso1} className="oft-btn-press" style={{ ...S.btnRed, flex: 1, justifyContent: "center", opacity: errPaso1 ? 0.5 : 1 }}>Revisar cambio</button>
+            </div>
+            {errPaso1 && modo && <div style={{ fontSize: 12, color: GRAY3, marginTop: 8, textAlign: "center" }}>{errPaso1}</div>}
+          </>
+        )}
+
+        {paso === 2 && (
+          <>
+            <div style={{ display: "flex", gap: 8, alignItems: "stretch", marginBottom: 12 }}>
+              {tarjeta("Antes", "Retiro en el local", `Total ${usd(pedido.total)}`, false)}
+              <div style={{ display: "flex", alignItems: "center" }}><ChevronRight size={18} color={GRAY3} /></div>
+              {tarjeta("Después", `${empresaDestino?.nombre || "Envío"} · ${nombreDestino}`, `Total ${usd(totalNuevo)}${costo > 0 ? ` (envío +${usd(costo)})` : ""}`, true)}
+            </div>
+            <div style={{ fontSize: 13, lineHeight: 1.7, background: GRAY, borderRadius: 10, padding: "10px 12px", marginBottom: 10 }}>
+              {modo === "puerta" && <div>📍 <b>Dirección:</b> {direccion.trim()}</div>}
+              <div>💵 <b>Envío:</b> {cobro === "ya_cobrado" ? `${usd(costo)} cobrados${pagado ? ` (${(METODOS_COBRO_ENVIO.find(m => m[0] === metodo) || [])[1] || ""})` : " — se suma al total pendiente de pago"}` : "se cobra al entregar (no se suma al total)"}</div>
+              <div>👤 <b>La guía irá a nombre de:</b> {otra ? txtPersona(persona.nombre.trim(), persona.telefono.trim(), persona.cedula.replace(/\s+/g, "").toUpperCase()) : `${pedido.nombre_cliente} (el cliente)`}</div>
+            </div>
+            {pedido.guia_impresa && <div style={{ fontSize: 12.5, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "9px 11px", marginBottom: 8 }}>La guía que ya imprimiste decía «retiro en el local». Al confirmar queda como «sin imprimir»: imprime la nueva y descarta la vieja.</div>}
+            {pagado && costo > 0 && <div style={{ fontSize: 12.5, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "9px 11px", marginBottom: 8 }}>En <b>Odoo</b> la venta no cambia sola. Agrega allá el envío de {usd(costo)}; mientras tanto, el cuadre de ventas lo mostrará como «monto distinto».</div>}
+
+            <label style={{ display: "flex", gap: 9, alignItems: "flex-start", fontSize: 13, margin: "10px 0 6px", cursor: "pointer" }}>
+              <input type="checkbox" checked={okCliente} onChange={e => setOkCliente(e.target.checked)} disabled={trabajando} style={{ marginTop: 3, width: 16, height: 16, accentColor: RED }} />
+              <span>Confirmo que <b>{pedido.nombre_cliente || "el cliente"}</b> pidió pasar este pedido a envío{otra ? <> y que los datos de <b>{persona.nombre.trim()}</b> están bien escritos</> : ""}.</span>
+            </label>
+            {requiereOkCobro && (
+              <label style={{ display: "flex", gap: 9, alignItems: "flex-start", fontSize: 13, margin: "6px 0", cursor: "pointer" }}>
+                <input type="checkbox" checked={okCobro} onChange={e => setOkCobro(e.target.checked)} disabled={trabajando} style={{ marginTop: 3, width: 16, height: 16, accentColor: RED }} />
+                <span>Confirmo que el monto de envío es <b>{usd(costo)}</b>{pagado ? <> y que <b>ya lo cobré</b> al cliente</> : ""}.</span>
+              </label>
+            )}
+            <label style={{ ...S.label, marginTop: 10 }}>Para confirmar, escribe el código del pedido: <b style={{ color: RED, whiteSpace: "nowrap" }}>{pedido.codigo}</b></label>
+            <input style={{ ...S.input, borderColor: codigoTxt && !codigoOk ? RED : undefined }} value={codigoTxt} onChange={e => setCodigoTxt(e.target.value)} disabled={trabajando} placeholder={pedido.codigo} autoComplete="off" autoCapitalize="characters" />
+            <div style={{ fontSize: 12, color: GRAY3, background: GRAY, borderRadius: 10, padding: "9px 11px", margin: "6px 0 14px", lineHeight: 1.55 }}>
+              Queda registrado quién lo hizo, cuándo y qué cambió. El cliente, la factura y los productos <b style={{ color: BLACK }}>no</b> se tocan, y nada se modifica en Odoo.
+            </div>
+            {error && <div role="alert" style={{ fontSize: 13, color: "#B71C1C", background: "#FDE8E8", borderRadius: 8, padding: "8px 10px", marginBottom: 12 }}>{error}</div>}
+            <div style={{ display: "flex", gap: 10 }}>
+              <button onClick={() => { setError(""); setPaso(1); }} disabled={trabajando} className="oft-btn-press" style={{ ...S.btnOutline, flex: 1, justifyContent: "center" }}>Atrás</button>
+              <button onClick={confirmar} disabled={!puedeConfirmar} className="oft-btn-press" style={{ ...S.btnRed, flex: 1.4, justifyContent: "center", opacity: puedeConfirmar ? 1 : 0.45, cursor: puedeConfirmar ? "pointer" : "not-allowed" }}>{trabajando ? "Cambiando…" : "Confirmar y pasar a envío"}</button>
+            </div>
+          </>
+        )}
+
+        {paso === 3 && hecho && (
+          <>
+            <div style={{ background: "#F1FAF3", border: "1.5px solid #155724", borderRadius: 10, padding: "12px 14px", marginBottom: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 900, color: "#155724", marginBottom: 4 }}><CheckCircle2 size={18} /> Pedido pasado a envío</div>
+              <div style={{ fontSize: 13 }}>Ahora va por <b>{hecho.res.empresa_envio_nombre}</b> · {hecho.res.sucursal_nombre}. Total: <b>{usd(hecho.res.total)}</b>.</div>
+            </div>
+            <div style={{ fontSize: 12.5, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "9px 11px", marginBottom: 12 }}>Imprime la guía nueva: la anterior decía «retiro en el local».{hecho.res.pagado && hecho.res.costo_envio > 0 ? ` Y recuerda agregar el envío de ${usd(hecho.res.costo_envio)} en Odoo.` : ""}</div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button onClick={() => onGuia(hecho.actualizado)} className="oft-btn-press" style={{ ...S.btnRed, flex: 1, justifyContent: "center", minWidth: 160 }}><Printer size={16} /> Imprimir guía nueva</button>
+              <button onClick={() => onAvisar(hecho.actualizado)} className="oft-btn-press" style={{ ...S.btnWA, flex: 1, justifyContent: "center", minWidth: 160 }}><MessageCircle size={16} /> Avisar al cliente</button>
+            </div>
+            <button onClick={onClose} className="oft-btn-press" style={{ ...S.btnOutline, width: "100%", justifyContent: "center", marginTop: 10 }}>Listo</button>
+          </>
+        )}
+      </div>
+    </div>, document.body);
+}
+
+function EditarDestinatarioModal({ pedido, onClose, onHecho, onGuia }) {
+  const esRetiro = !!pedido.retiro_local;
+  const nombreInicial = pedido.recibe_nombre || (esRetiro ? (pedido.retiro_nombre_autorizado || "") : "");
+  const [otra, setOtra] = useState(!!nombreInicial);
+  const [persona, setPersona] = useState({ nombre: nombreInicial, telefono: pedido.recibe_telefono || "", cedula: pedido.recibe_cedula || "" });
+  const [paso, setPaso] = useState(1);
+  const [okVerifique, setOkVerifique] = useState(false);
+  const [codigoTxt, setCodigoTxt] = useState("");
+  const [trabajando, setTrabajando] = useState(false);
+  const [error, setError] = useState("");
+  const [hecho, setHecho] = useState(null);
+  const [previos, setPrevios] = useState([]);
+  const enCurso = useRef(false);
+  useLockBodyScroll(true);
+  useEffect(() => { sb.get("pedido_cambios_entrega", `?pedido_id=eq.${pedido.id}&tipo=eq.destinatario&select=id,created_at,recibe_antes,recibe_despues,hecho_por_nombre&order=created_at.desc&limit=3`).then(r => setPrevios(r || [])).catch(() => {}); }, [pedido.id]);
+
+  const errPersona = otra ? validarPersonaRecibe(persona, { esRetiroLocal: esRetiro, nombreCliente: pedido.nombre_cliente }) : "";
+  const actual = txtPersona(nombreInicial, pedido.recibe_telefono, pedido.recibe_cedula);
+  const nuevo = otra ? txtPersona(persona.nombre.replace(/\s+/g, " ").trim(), persona.telefono.trim(), persona.cedula.replace(/\s+/g, "").toUpperCase()) : "";
+  const sinCambios = (actual || "") === (nuevo || "");
+  const codigoOk = codigoTxt.trim().toUpperCase() === String(pedido.codigo || "").trim().toUpperCase();
+  const puedeConfirmar = !errPersona && !sinCambios && okVerifique && codigoOk && !trabajando;
+
+  const confirmar = async () => {
+    if (!puedeConfirmar || enCurso.current) return;
+    enCurso.current = true; setTrabajando(true); setError("");
+    try {
+      const res = await llamarRpcEntrega("pedido_cambiar_destinatario", {
+        p_pedido_id: pedido.id, p_nombre: otra ? persona.nombre : null, p_telefono: otra ? persona.telefono : null, p_cedula: otra ? persona.cedula : null, p_codigo_confirmacion: codigoTxt.trim(),
+      }, "No se pudo guardar");
+      const actualizado = { ...pedido, recibe_nombre: res.recibe_nombre, recibe_telefono: res.recibe_telefono, recibe_cedula: res.recibe_cedula, retiro_nombre_autorizado: res.retiro_nombre_autorizado, ...(res.guia_reimprimir ? { guia_impresa: false, guia_impresa_at: null } : {}) };
+      setHecho({ res, actualizado }); setPaso(3); onHecho(actualizado);
+    } catch (e) { setError(String(e.message || e)); }
+    finally { enCurso.current = false; setTrabajando(false); }
+  };
+
+  return createPortal(
+    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && paso !== 2 && onClose()}>
+      <div className="oft-qv-pop" role="dialog" aria-label={esRetiro ? "Quién retira el pedido" : "A nombre de quién va la guía"} style={{ background: WHITE, borderRadius: 16, maxWidth: 520, width: "100%", margin: "0 auto", padding: 22 }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <div style={{ fontWeight: 900, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><User size={18} color={RED} /> <span>{esRetiro ? "Quién retira" : "A nombre de quién va la guía"} · <span style={{ whiteSpace: "nowrap" }}>{pedido.codigo}</span></span></div>
+          <button onClick={() => !trabajando && onClose()} aria-label="Cerrar" style={{ background: "none", border: "none", cursor: "pointer", display: "flex" }}><X size={22} /></button>
+        </div>
+        <div style={{ fontSize: 13, color: GRAY3, marginBottom: 12 }}>Cliente: <b style={{ color: BLACK }}>{pedido.nombre_cliente}</b> · {pedido.telefono || "sin teléfono"}</div>
+
+        {paso === 1 && (
+          <>
+            <div style={{ fontSize: 12.5, color: GRAY3, background: GRAY, borderRadius: 10, padding: "9px 11px", marginBottom: 6, lineHeight: 1.5 }}>
+              Ahora: <b style={{ color: BLACK }}>{actual || `a nombre del cliente (${pedido.nombre_cliente})`}</b>
+            </div>
+            {previos.length > 0 && <div style={{ fontSize: 11.5, color: "#856404", background: "#FFF8E1", borderRadius: 8, padding: "7px 10px", marginBottom: 6 }}>Cambios anteriores: {previos.map(c => `${fmtFechaCambioEnvio(c.created_at)}${c.hecho_por_nombre ? " (" + c.hecho_por_nombre + ")" : ""}`).join(" · ")}</div>}
+            <OtraPersonaBloque activo={otra} setActivo={setOtra} valor={persona} onChange={setPersona} esRetiroLocal={esRetiro} nombreCliente={pedido.nombre_cliente} />
+            {sinCambios && <div style={{ fontSize: 12, color: GRAY3, marginTop: 10 }}>No hay cambios todavía.</div>}
+            <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
+              <button onClick={onClose} className="oft-btn-press" style={{ ...S.btnOutline, flex: 1, justifyContent: "center" }}>Cancelar</button>
+              <button onClick={() => { setError(""); setPaso(2); }} disabled={!!errPersona || sinCambios} className="oft-btn-press" style={{ ...S.btnRed, flex: 1, justifyContent: "center", opacity: (errPersona || sinCambios) ? 0.5 : 1 }}>Revisar cambio</button>
+            </div>
+          </>
+        )}
+
+        {paso === 2 && (
+          <>
+            <div style={{ display: "flex", gap: 8, alignItems: "stretch", marginBottom: 12 }}>
+              <div style={{ flex: 1, minWidth: 0, border: `1.5px solid ${GRAY2}`, background: GRAY, borderRadius: 10, padding: "9px 11px" }}>
+                <div style={{ fontSize: 11, fontWeight: 800, color: GRAY3, marginBottom: 3 }}>Antes</div>
+                <div style={{ fontSize: 13, fontWeight: 800, lineHeight: 1.35, wordBreak: "break-word" }}>{actual || pedido.nombre_cliente}</div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center" }}><ChevronRight size={18} color={GRAY3} /></div>
+              <div style={{ flex: 1, minWidth: 0, border: "1.5px solid #155724", background: "#F1FAF3", borderRadius: 10, padding: "9px 11px" }}>
+                <div style={{ fontSize: 11, fontWeight: 800, color: "#155724", marginBottom: 3 }}>Después</div>
+                <div style={{ fontSize: 13, fontWeight: 800, lineHeight: 1.35, wordBreak: "break-word" }}>{nuevo || pedido.nombre_cliente}</div>
+              </div>
+            </div>
+            {pedido.guia_impresa && <div style={{ fontSize: 12.5, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "9px 11px", marginBottom: 8 }}>La guía ya está impresa con el nombre anterior. Al confirmar queda como «sin imprimir»: imprime la nueva y descarta la vieja.</div>}
+            {pedido.estado === 2 && <div style={{ fontSize: 12.5, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "9px 11px", marginBottom: 8 }}>El pedido está «listo». Si ya le entregaste el paquete a la transportadora, avísales del cambio de nombre.</div>}
+            <label style={{ display: "flex", gap: 9, alignItems: "flex-start", fontSize: 13, margin: "10px 0 6px", cursor: "pointer" }}>
+              <input type="checkbox" checked={okVerifique} onChange={e => setOkVerifique(e.target.checked)} disabled={trabajando} style={{ marginTop: 3, width: 16, height: 16, accentColor: RED }} />
+              <span>Verifiqué con <b>{pedido.nombre_cliente || "el cliente"}</b> que {otra ? <>el nombre{persona.cedula.trim() ? ", la cédula" : ""} y el teléfono de <b>{persona.nombre.trim()}</b> están bien escritos</> : "la guía debe ir a nombre del cliente"}.</span>
+            </label>
+            <label style={{ ...S.label, marginTop: 10 }}>Para confirmar, escribe el código del pedido: <b style={{ color: RED, whiteSpace: "nowrap" }}>{pedido.codigo}</b></label>
+            <input style={{ ...S.input, borderColor: codigoTxt && !codigoOk ? RED : undefined }} value={codigoTxt} onChange={e => setCodigoTxt(e.target.value)} disabled={trabajando} placeholder={pedido.codigo} autoComplete="off" autoCapitalize="characters" />
+            <div style={{ fontSize: 12, color: GRAY3, background: GRAY, borderRadius: 10, padding: "9px 11px", margin: "6px 0 14px", lineHeight: 1.55 }}>
+              Solo cambia a quién va la guía. El cliente, la factura, el total y el pago <b style={{ color: BLACK }}>no</b> se tocan. Queda registrado quién lo hizo y cuándo.
+            </div>
+            {error && <div role="alert" style={{ fontSize: 13, color: "#B71C1C", background: "#FDE8E8", borderRadius: 8, padding: "8px 10px", marginBottom: 12 }}>{error}</div>}
+            <div style={{ display: "flex", gap: 10 }}>
+              <button onClick={() => { setError(""); setPaso(1); }} disabled={trabajando} className="oft-btn-press" style={{ ...S.btnOutline, flex: 1, justifyContent: "center" }}>Atrás</button>
+              <button onClick={confirmar} disabled={!puedeConfirmar} className="oft-btn-press" style={{ ...S.btnRed, flex: 1.4, justifyContent: "center", opacity: puedeConfirmar ? 1 : 0.45, cursor: puedeConfirmar ? "pointer" : "not-allowed" }}>{trabajando ? "Guardando…" : "Confirmar cambio"}</button>
+            </div>
+          </>
+        )}
+
+        {paso === 3 && hecho && (
+          <>
+            <div style={{ background: "#F1FAF3", border: "1.5px solid #155724", borderRadius: 10, padding: "12px 14px", marginBottom: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 900, color: "#155724", marginBottom: 4 }}><CheckCircle2 size={18} /> Guardado</div>
+              <div style={{ fontSize: 13 }}>{hecho.res.recibe_nombre ? <>{esRetiro ? "Lo retira" : "La guía va a nombre de"} <b>{hecho.res.recibe_nombre}</b>.</> : <>La guía vuelve a ir a nombre del cliente.</>}</div>
+            </div>
+            {!esRetiro && <button onClick={() => onGuia(hecho.actualizado)} className="oft-btn-press" style={{ ...S.btnRed, width: "100%", justifyContent: "center", marginBottom: 8 }}><Printer size={16} /> {hecho.res.guia_reimprimir ? "Imprimir guía nueva" : "Ver guía"}</button>}
+            <button onClick={onClose} className="oft-btn-press" style={{ ...S.btnOutline, width: "100%", justifyContent: "center" }}>Listo</button>
+          </>
+        )}
+      </div>
+    </div>, document.body);
+}
+
 // ── MUESTRAS ABIERTAS ──────────────────────────────────────────────────────────
 // El vendedor "pistolea" el código de barras del perfume y el sistema anota que hay una pieza abierta de muestra.
 // Esa pieza sigue contando en Odoo (Odoo NO se toca), pero la web deja de venderla -- igual que el campo
@@ -10758,6 +11131,13 @@ function AdminView() {
   useRefrescoPeriodico(cargarCambiosEnvio, 120000);
   const cambiosDe = (pedidoId) => cambiosEnvio.filter(c => c.pedido_id === pedidoId);
   const puedeCambiarEnvio = (o) => o.tipo !== "cotizacion" && !o.retiro_local && !!o.sucursal_id; // solo pedidos que van a una sucursal
+  // Pedidos MANUALES (los crea el equipo): se puede pasar de retiro en el local a envío y cambiar quién recibe/retira
+  const [pasarAEnvio, setPasarAEnvio] = useState(null);
+  const [cambiarDest, setCambiarDest] = useState(null);
+  const esManualEditable = (o) => !!o.creado_por_admin && o.tipo !== "cotizacion" && Number(o.estado) < 3;
+  const puedePasarAEnvio = (o) => esManualEditable(o) && !!o.retiro_local;
+  const puedeCambiarDest = (o) => esManualEditable(o);
+  const fusionarPedido = (act) => setOrders(prev => prev.map(o => o.id === act.id ? { ...o, ...act } : o));
   const [soloSinImprimir, setSoloSinImprimir] = useState(false); // filtro rápido: solo pedidos con la guía pendiente de imprimir
   const [fechaPersonalizada, setFechaPersonalizada] = useState(null); // Date seleccionada en el calendario
   const [mostrarCalendario, setMostrarCalendario] = useState(false);
@@ -13230,6 +13610,7 @@ function AdminView() {
                             : o.empresa_envio_nombre
                             ? <><span style={{ fontSize: 12 }}>{o.empresa_envio_nombre}{o.sucursal_nombre ? <><br /><span style={{ color: GRAY3 }}>{o.sucursal_nombre}</span></> : ""}</span><div><InsigniaEnvioCambiado cambios={cambiosDe(o.id)} /></div></>
                             : <span style={{ color: GRAY3 }}>—</span>}
+                          {o.recibe_nombre && <div style={{ fontSize: 11.5, fontWeight: 700, color: "#1D4ED8", marginTop: 3 }}>👤 {o.retiro_local ? "Retira" : "Recibe"}: {o.recibe_nombre}</div>}
                         </td>
                         <td style={{ ...S.td, fontWeight: 700 }}>{money(o.total)}</td>
                         <td style={S.td}><StatusBadge index={o.estado} retiro={o.retiro_local} /></td>
@@ -13250,6 +13631,16 @@ function AdminView() {
                             {puedeCambiarEnvio(o) && (
                               <button onClick={() => setCambiarEnvio(o)} title="Cambiar la sucursal de envío (pide confirmación)" style={{ background: "none", border: `1.5px solid ${GRAY2}`, color: BLACK, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                                 <MapPin size={14} /> Cambiar envío
+                              </button>
+                            )}
+                            {puedePasarAEnvio(o) && (
+                              <button onClick={() => setPasarAEnvio(o)} title="El cliente quiere que se lo enviemos (pide confirmación)" style={{ background: "none", border: `1.5px solid ${GRAY2}`, color: BLACK, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                <Truck size={14} /> Pasar a envío
+                              </button>
+                            )}
+                            {puedeCambiarDest(o) && (
+                              <button onClick={() => setCambiarDest(o)} title={o.retiro_local ? "Cambiar quién retira el pedido" : "Cambiar a nombre de quién va la guía"} style={{ background: o.recibe_nombre ? "#EFF6FF" : "none", border: `1.5px solid ${o.recibe_nombre ? "#1D4ED8" : GRAY2}`, color: o.recibe_nombre ? "#1D4ED8" : BLACK, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                <User size={14} /> {o.retiro_local ? "Quién retira" : "Quién recibe"}
                               </button>
                             )}
                             <button onClick={() => abrirConDatosFrescos(setFacturaImagen, o)} title="Descargar imagen/PDF de la factura" style={{ background: "none", border: `1.5px solid ${RED}`, color: RED, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
@@ -13306,13 +13697,18 @@ function AdminView() {
                         <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700 }}>
                           <Home size={14} /> Retiro en el local
                         </div>
-                        <CampoQuienRecoge order={o} onGuardar={handleGuardarQuienRecoge} />
+                        {o.creado_por_admin && o.tipo !== "cotizacion"
+                          ? <div style={{ marginTop: 6, fontWeight: 600 }}>{(o.recibe_nombre || o.retiro_nombre_autorizado) ? <>👤 Lo retira: <b>{o.recibe_nombre || o.retiro_nombre_autorizado}</b>{o.recibe_cedula ? ` · Céd. ${o.recibe_cedula}` : ""}</> : "Lo retira el cliente"}</div>
+                          : <CampoQuienRecoge order={o} onGuardar={handleGuardarQuienRecoge} />}
                       </div>
                     ) : o.empresa_envio_nombre && (
                       <div style={{ fontSize: 12, color: GRAY3, background: GRAY, borderRadius: 8, padding: "8px 10px", marginBottom: 12, display: "flex", alignItems: "center", gap: 6 }}>
                         <Truck size={14} color={RED} /> {o.empresa_envio_nombre}{o.sucursal_nombre ? ` · ${o.sucursal_nombre}` : ""}
                         <span style={{ marginLeft: "auto" }}><InsigniaEnvioCambiado cambios={cambiosDe(o.id)} /></span>
                       </div>
+                    )}
+                    {!o.retiro_local && o.recibe_nombre && (
+                      <div style={{ fontSize: 12.5, fontWeight: 700, color: "#1D4ED8", background: "#EFF6FF", borderRadius: 8, padding: "7px 10px", marginBottom: 12 }}>👤 Recibe: {o.recibe_nombre}{o.recibe_cedula ? ` · Céd. ${o.recibe_cedula}` : ""}</div>
                     )}
 
                     {/* Cambiar estado */}
@@ -13332,6 +13728,16 @@ function AdminView() {
                       {puedeCambiarEnvio(o) && (
                         <button onClick={() => setCambiarEnvio(o)} style={{ background: "none", color: BLACK, border: `1.5px solid ${GRAY2}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
                           <MapPin size={16} /> Cambiar envío
+                        </button>
+                      )}
+                      {puedePasarAEnvio(o) && (
+                        <button onClick={() => setPasarAEnvio(o)} style={{ background: "none", color: BLACK, border: `1.5px solid ${GRAY2}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <Truck size={16} /> Pasar a envío
+                        </button>
+                      )}
+                      {puedeCambiarDest(o) && (
+                        <button onClick={() => setCambiarDest(o)} style={{ background: o.recibe_nombre ? "#EFF6FF" : "none", color: o.recibe_nombre ? "#1D4ED8" : BLACK, border: `1.5px solid ${o.recibe_nombre ? "#1D4ED8" : GRAY2}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <User size={16} /> {o.retiro_local ? "Quién retira" : "Quién recibe"}
                         </button>
                       )}
                       <button onClick={() => abrirConDatosFrescos(setFacturaImagen, o)} style={{ background: "none", color: RED, border: `1.5px solid ${RED}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
@@ -13376,6 +13782,27 @@ function AdminView() {
                 }}
                 onGuia={(act) => { setCambiarEnvio(null); setShippingLabel(act); }}
                 onAvisar={(act) => notifyWhatsApp(act, act.estado)}
+              />
+            )}
+            {/* MODAL PASAR DE RETIRO EN EL LOCAL A ENVÍO (pedidos manuales) */}
+            {pasarAEnvio && (
+              <CambiarEntregaModal
+                pedido={pasarAEnvio}
+                empresas={empresas}
+                sucursales={sucursales}
+                onClose={() => setPasarAEnvio(null)}
+                onHecho={(act) => { fusionarPedido(act); showToast(`${act.codigo} pasado a envío${act.costo_envio > 0 ? ` (+$${Number(act.costo_envio).toFixed(2)})` : ""}`); }}
+                onGuia={(act) => { setPasarAEnvio(null); setShippingLabel(act); }}
+                onAvisar={(act) => notifyWhatsApp(act, act.estado)}
+              />
+            )}
+            {/* MODAL QUIÉN RECIBE / RETIRA (pedidos manuales) */}
+            {cambiarDest && (
+              <EditarDestinatarioModal
+                pedido={cambiarDest}
+                onClose={() => setCambiarDest(null)}
+                onHecho={(act) => { fusionarPedido(act); showToast(act.recibe_nombre ? `${act.codigo}: ${act.retiro_local ? "lo retira" : "recibe"} ${act.recibe_nombre}` : `${act.codigo}: vuelve a nombre del cliente`); }}
+                onGuia={(act) => { setCambiarDest(null); setShippingLabel(act); }}
               />
             )}
             {/* MODAL IMAGEN/PDF DE FACTURA */}
