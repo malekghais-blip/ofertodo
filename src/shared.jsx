@@ -907,6 +907,94 @@ function ModalAvisoStock({ aviso, onConfirmar, onCancelar }) {
 // Popup para elegir con qué presentación se agrega un producto al pedido manual --
 // aparece justo al seleccionarlo en la búsqueda, en vez de agregarlo directo con
 // una presentación por defecto que luego hay que cambiar.
+// ═══ PERSONA QUE RECIBE / RETIRA (distinta al cliente) ═══
+// Se guarda APARTE del cliente: el pedido, la factura y el cobro siguen a nombre del cliente;
+// solo la guía y las etiquetas llevan a la otra persona. Las reglas de validación son las mismas
+// que revisa la base de datos al guardar (si algo se escapa aquí, allá se corta).
+const normPersona = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+export const personaVacia = () => ({ nombre: "", telefono: "", cedula: "" });
+export function validarPersonaRecibe(p, { esRetiroLocal = false, nombreCliente = "" } = {}) {
+  const n = String(p?.nombre || "").replace(/\s+/g, " ").trim();
+  const t = String(p?.telefono || "").trim();
+  const c = String(p?.cedula || "").replace(/\s+/g, "").toUpperCase();
+  if (!n) return "Escribe el nombre completo de quien recibe.";
+  if (n.length < 5 || n.length > 80) return "El nombre debe tener entre 5 y 80 letras.";
+  if (!/^[\p{L}][\p{L} .'’-]*$/u.test(n)) return "El nombre solo puede llevar letras (sin números ni símbolos).";
+  if (!/\p{L}{2,}\s+\p{L}{2,}/u.test(n)) return "Escribe nombre y apellido (ejemplo: Juan Pérez).";
+  if (["n/a", "no aplica", "ninguno", "ninguna", "el mismo", "la misma", "mismo cliente", "igual al cliente"].includes(normPersona(n))) return "Ese nombre no es válido. Escribe el nombre real de quien recibe.";
+  if (nombreCliente && normPersona(n) === normPersona(nombreCliente)) return "Tiene el mismo nombre que el cliente: no hace falta agregarlo.";
+  if (t) {
+    const d = t.replace(/\D/g, "");
+    if (!/^[0-9+()\- ]+$/.test(t) || d.length < 7 || d.length > 15) return "El teléfono no es válido (entre 7 y 15 números).";
+  } else if (!esRetiroLocal) return "Escribe el teléfono de quien recibe: la empresa de envío lo necesita.";
+  if (c && !/^[A-Z0-9-]{5,20}$/.test(c)) return "La cédula no es válida (5 a 20 letras, números o guiones, sin espacios).";
+  return "";
+}
+// A quién va la guía de un pedido: la otra persona si la hay; si no, el cliente
+export const destinatarioDe = (o) => {
+  const esOtro = !!(o && o.recibe_nombre);
+  return {
+    esOtro,
+    nombre: esOtro ? o.recibe_nombre : (o?.nombre_cliente || ""),
+    telefono: esOtro ? (o.recibe_telefono || "") : (o?.telefono || ""),
+    cedula: esOtro ? (o.recibe_cedula || "") : "",
+    cliente: o?.nombre_cliente || "", telefonoCliente: o?.telefono || "",
+  };
+};
+export function PersonaRecibeCampos({ valor, onChange, esRetiroLocal = false, nombreCliente = "", deshabilitado = false }) {
+  const [tocado, setTocado] = useState(false);
+  const err = validarPersonaRecibe(valor, { esRetiroLocal, nombreCliente });
+  const set = (k, v) => onChange({ ...valor, [k]: v });
+  const campo = { ...S.input, marginBottom: 8 };
+  const mostrarError = !!err && (tocado || (valor.nombre || "").length > 3);
+  return (
+    <div style={{ marginTop: 10 }}>
+      <label style={{ ...S.label, fontSize: 11 }}>Nombre y apellido de quien {esRetiroLocal ? "retira" : "recibe"} *</label>
+      <input style={campo} value={valor.nombre} disabled={deshabilitado} maxLength={80} autoComplete="off" placeholder="Ej.: Juan Pérez"
+        onChange={e => set("nombre", e.target.value)} onBlur={() => setTocado(true)} />
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ flex: "1 1 140px", minWidth: 0 }}>
+          <label style={{ ...S.label, fontSize: 11 }}>Teléfono {esRetiroLocal ? "(opcional)" : "*"}</label>
+          <input style={campo} value={valor.telefono} disabled={deshabilitado} maxLength={20} inputMode="tel" autoComplete="off" placeholder="Ej.: 6123-4567"
+            onChange={e => set("telefono", e.target.value)} onBlur={() => setTocado(true)} />
+        </div>
+        <div style={{ flex: "1 1 140px", minWidth: 0 }}>
+          <label style={{ ...S.label, fontSize: 11 }}>Cédula {esRetiroLocal ? "(opcional)" : "(recomendado)"}</label>
+          <input style={campo} value={valor.cedula} disabled={deshabilitado} maxLength={20} autoComplete="off" autoCapitalize="characters" placeholder="Ej.: 8-123-456"
+            onChange={e => set("cedula", e.target.value)} onBlur={() => setTocado(true)} />
+        </div>
+      </div>
+      {!esRetiroLocal && !String(valor.cedula || "").trim() && !err && (
+        <div style={{ fontSize: 11.5, color: "#856404", marginBottom: 6 }}>La sucursal casi siempre pide la cédula para entregar el paquete. Si la tienes, agrégala.</div>
+      )}
+      {mostrarError && <div role="alert" style={{ fontSize: 12.5, color: "#B71C1C", background: "#FDE8E8", borderRadius: 8, padding: "7px 10px", marginBottom: 6 }}>{err}</div>}
+      {!err && (
+        <div style={{ fontSize: 12.5, background: "#F1FAF3", border: "1.5px solid #155724", color: "#155724", borderRadius: 8, padding: "8px 10px" }}>
+          <b>{esRetiroLocal ? "Quien retira:" : "La guía dirá:"}</b> {String(valor.nombre).replace(/\s+/g, " ").trim()}
+          {valor.telefono ? ` · ${String(valor.telefono).trim()}` : ""}{valor.cedula ? ` · Céd. ${String(valor.cedula).replace(/\s+/g, "").toUpperCase()}` : ""}
+          {nombreCliente ? <span style={{ color: GRAY3 }}> — el pedido sigue a nombre de {nombreCliente}</span> : null}
+        </div>
+      )}
+    </div>
+  );
+}
+export function OtraPersonaBloque({ activo, setActivo, valor, onChange, esRetiroLocal = false, nombreCliente = "", deshabilitado = false }) {
+  return (
+    <div style={{ marginTop: 12, border: `1.5px solid ${activo ? RED : GRAY2}`, background: activo ? "#FFF8F8" : WHITE, borderRadius: 12, padding: "10px 12px" }}>
+      <label style={{ display: "flex", gap: 9, alignItems: "flex-start", cursor: deshabilitado ? "default" : "pointer", fontSize: 13, fontWeight: 700 }}>
+        <input type="checkbox" checked={!!activo} disabled={deshabilitado} onChange={e => { setActivo(e.target.checked); if (!e.target.checked) onChange(personaVacia()); }} style={{ marginTop: 3, width: 16, height: 16, accentColor: RED }} />
+        <span>
+          {esRetiroLocal ? "Lo retira otra persona" : "La guía va a nombre de otra persona"}
+          <span style={{ display: "block", fontSize: 11.5, fontWeight: 500, color: GRAY3, marginTop: 2 }}>
+            {esRetiroLocal ? "Solo para saber a quién entregarle el pedido en el local." : "Quien va a recoger o recibir el paquete. El pedido, la factura y el cobro siguen a nombre del cliente."}
+          </span>
+        </span>
+      </label>
+      {activo && <PersonaRecibeCampos valor={valor} onChange={onChange} esRetiroLocal={esRetiroLocal} nombreCliente={nombreCliente} deshabilitado={deshabilitado} />}
+    </div>
+  );
+}
+
 // Convierte los pedidos anteriores de un cliente en destinos de envío distintos (máx. 3),
 // del más reciente al más viejo. Descarta sucursales que ya no existen o están desactivadas.
 export function destinosDeEnvio(pedidos, empresas, sucursales, localesRetiro) {
@@ -1054,7 +1142,9 @@ export function CrearPedidoView({ onCreado } = {}) {
       .then(d => { if (d?.[0]?.valor != null) setCostoPuertaCfg(Number(d[0].valor) || 0); })
       .catch(() => {});
   }, []);
-  const [retiroNombreAutorizado, setRetiroNombreAutorizado] = useState(""); // opcional -- quién recoge, si no es el mismo cliente
+  // Otra persona que recibe/retira (opcional). Se guarda aparte del cliente y se valida igual que en la base de datos.
+  const [otraPersona, setOtraPersona] = useState(false);
+  const [recibe, setRecibe] = useState(personaVacia());
   const [localRetiroId, setLocalRetiroId] = useState(null); // en cuál local específico (si hay más de uno)
   const [redondeo, setRedondeo] = useState("arriba"); // "arriba" | "abajo" | "no"
   const [saving, setSaving] = useState(false);
@@ -1082,12 +1172,14 @@ export function CrearPedidoView({ onCreado } = {}) {
     setEnvioManual(false); setBusquedaSuc(""); setModoEnvio(d.modo);
     if (d.modo === "sucursal") { setEmpresaId(d.empresaId); setSucursalId(d.sucursalId); }
     else if (d.modo === "puerta") { setEmpresaId(servientregaEmp?.id || null); setSucursalId(null); }
-    else { setEmpresaId(null); setSucursalId(null); setEnvio(""); setLocalRetiroId(d.localId || null); setRetiroNombreAutorizado(d.nombreAutorizado || ""); }
+    else { setEmpresaId(null); setSucursalId(null); setEnvio(""); setLocalRetiroId(d.localId || null); }
     if (d.direccion) setCliente(c => (!forzarDireccion && c.direccion && c.direccion.trim()) ? c : { ...c, direccion: d.direccion });
   };
   const quitarEnvio = () => {
     setModoEnvio(null); setEmpresaId(null); setSucursalId(null); setEnvio(""); setEnvioManual(false); setBusquedaSuc("");
   };
+  // Al cambiar de cliente, la "otra persona" del cliente anterior NUNCA se arrastra al nuevo (evita mandar la guía a nombre equivocado)
+  useEffect(() => { setOtraPersona(false); setRecibe(personaVacia()); }, [cliente.id]);
   useEffect(() => {
     // Si el envío que había lo cargó el sistema para el cliente anterior y nadie lo tocó, se limpia
     if (envioPrecargado && coincideDestino(envioPrecargado)) quitarEnvio();
@@ -1386,6 +1478,10 @@ export function CrearPedidoView({ onCreado } = {}) {
     } else if (modoEnvio === "local") {
       if (localesRetiro.length > 1 && !localRetiroId) { alert("Elige en cuál local retira el cliente."); return; }
     }
+    if (otraPersona && modoEnvio !== null) {
+      const errPersona = validarPersonaRecibe(recibe, { esRetiroLocal: modoEnvio === "local", nombreCliente: cliente.nombre });
+      if (errPersona) { alert("Revisa quién " + (modoEnvio === "local" ? "retira" : "recibe") + " el pedido:\n\n" + errPersona); return; }
+    }
     if (!metodoPago && !reservar) { alert(tipo === "cotizacion" ? "Elige cómo va a pagar el cliente: Yappy, Tarjeta o Transferencia." : "Elige cómo pagó el cliente: Yappy, Tarjeta o Transferencia."); return; }
     // Pedido o reserva: no se pueden llevar piezas que otro cliente tiene reservadas
     // (la pantalla ya avisa al agregar, pero el tipo pudo cambiarse después de armar la lista)
@@ -1493,7 +1589,10 @@ export function CrearPedidoView({ onCreado } = {}) {
         empresa_envio_id: empresaId, empresa_envio_nombre: empresaSel?.nombre || "",
         sucursal_id: sucursalId, sucursal_nombre: modoEnvio === "puerta" ? "Puerta a puerta" : (sucursalSel?.nombre || ""),
         retiro_local: retiroLocal,
-        retiro_nombre_autorizado: retiroLocal ? (retiroNombreAutorizado.trim() || null) : null,
+        retiro_nombre_autorizado: retiroLocal && otraPersona ? (recibe.nombre.replace(/\s+/g, " ").trim() || null) : null,
+        recibe_nombre: otraPersona && modoEnvio !== null ? (recibe.nombre.replace(/\s+/g, " ").trim() || null) : null,
+        recibe_telefono: otraPersona && modoEnvio !== null ? (recibe.telefono.trim() || null) : null,
+        recibe_cedula: otraPersona && modoEnvio !== null ? (recibe.cedula.replace(/\s+/g, "").toUpperCase() || null) : null,
         local_retiro_id: localElegidoAdmin?.id || null, local_retiro_nombre: localElegidoAdmin?.nombre || null,
         tipo, num_factura: numFactura, creado_por_admin: true, costo_envio: costoEnvio,
         creado_por_usuario_id: user?.id || null,
@@ -2511,9 +2610,10 @@ export function CrearPedidoView({ onCreado } = {}) {
                     {localesRetiro.map(loc => <option key={loc.id} value={loc.id}>{loc.nombre}</option>)}
                   </select>
                 )}
-                <label style={{ ...S.label, fontSize: 11 }}>¿Quién lo retira? (opcional, si no es el mismo cliente)</label>
-                <input style={{ ...S.input, marginBottom: 0 }} placeholder="Nombre de la persona que retira..." value={retiroNombreAutorizado} onChange={e => setRetiroNombreAutorizado(e.target.value)} />
               </div>
+            )}
+            {modoEnvio !== null && (
+              <OtraPersonaBloque activo={otraPersona} setActivo={setOtraPersona} valor={recibe} onChange={setRecibe} esRetiroLocal={modoEnvio === "local"} nombreCliente={cliente.nombre} />
             )}
             {modoEnvio === null && <div style={{ fontSize: 12, color: GRAY3 }}>Elige cómo se entrega el pedido, o déjalo sin envío.</div>}
           </div>
@@ -2942,7 +3042,8 @@ export function ShippingLabelModal({ order, onClose, onGuiaImpresa }) {
       for (const [max, tam] of umbrales) if (largo <= max) return tam;
       return umbrales[umbrales.length - 1][1];
     };
-    const tamNombre = tamanoPor(order.nombre_cliente, [[16, 30], [26, 24], [38, 19], [55, 15], [999, 12]]);
+    const dest = destinatarioDe(order);
+    const tamNombre = tamanoPor(dest.nombre, [[16, 30], [26, 24], [38, 19], [55, 15], [999, 12]]);
     const tamDireccion = tamanoPor(direccionCompleta, [[35, 18], [65, 15], [100, 13], [140, 11], [999, 9.5]]);
     const tamEmpresa = tamanoPor(order.empresa_envio_nombre || (order.retiro_local ? "RETIRO EN LOCAL" : ""), [[14, 16], [22, 13], [999, 10.5]]);
     const contenido = `
@@ -2963,12 +3064,14 @@ export function ShippingLabelModal({ order, onClose, onGuiaImpresa }) {
           <span style="font-size:11.5pt;font-weight:900;letter-spacing:0.5px;">${envioPagado ? "✓ ENVÍO PAGADO" : "⚠ COBRAR ENVÍO AL ENTREGAR"}</span>
         </div>` : `<div style="margin-bottom:0.08in;flex-shrink:0;"></div>`}
         <div style="font-size:10.5pt;font-weight:800;color:#999;letter-spacing:1px;margin-bottom:0.06in;flex-shrink:0;">ENVIAR A:</div>
-        <div style="font-size:${tamNombre}pt;font-weight:900;color:#111;line-height:1.15;margin-bottom:0.18in;word-break:break-word;flex-shrink:0;">${escHtml(order.nombre_cliente || "—")}</div>
+        <div style="font-size:${tamNombre}pt;font-weight:900;color:#111;line-height:1.15;margin-bottom:0.18in;word-break:break-word;flex-shrink:0;">${escHtml(dest.nombre || "—")}</div>
         <div style="font-size:10.5pt;font-weight:800;color:#999;letter-spacing:1px;margin-bottom:0.06in;flex-shrink:0;">TELÉFONO:</div>
-        <div style="font-size:22pt;font-weight:900;color:#111;margin-bottom:0.18in;flex-shrink:0;">${escHtml(order.telefono || "—")}</div>
+        <div style="font-size:22pt;font-weight:900;color:#111;margin-bottom:${dest.cedula ? "0.1in" : "0.18in"};flex-shrink:0;">${escHtml(dest.telefono || "—")}</div>
+        ${dest.cedula ? `<div style="font-size:10.5pt;font-weight:800;color:#999;letter-spacing:1px;margin-bottom:0.04in;flex-shrink:0;">CÉDULA:</div>
+        <div style="font-size:16pt;font-weight:900;color:#111;margin-bottom:0.14in;flex-shrink:0;">${escHtml(dest.cedula)}</div>` : ""}
         <div style="font-size:10.5pt;font-weight:800;color:#999;letter-spacing:1px;margin-bottom:0.06in;flex-shrink:0;">DIRECCIÓN:</div>
         <div style="font-size:${tamDireccion}pt;font-weight:700;color:#111;line-height:1.32;flex:1;overflow:hidden;word-break:break-word;">${escHtml(direccionCompleta || "Retiro en local")}</div>
-        <div style="border-top:2px solid #ccc;padding-top:0.1in;font-size:9pt;color:#999;text-align:center;flex-shrink:0;">ofertodo.com.pa</div>
+        <div style="border-top:2px solid #ccc;padding-top:0.1in;font-size:9pt;color:#999;text-align:center;flex-shrink:0;">${dest.esOtro ? `Pedido de ${escHtml(dest.cliente)} · ` : ""}ofertodo.com.pa</div>
       </div>`;
     const estilos = `
       <style>
@@ -3012,7 +3115,8 @@ export function ShippingLabelModal({ order, onClose, onGuiaImpresa }) {
       else { destinoGrande = order.direccion || "—"; }
     }
     const empresa = empresaCaja.trim() || (order.retiro_local ? "RETIRO EN LOCAL" : (order.empresa_envio_nombre || "—"));
-    const tamNombre = tamanoPor(order.nombre_cliente, [[14, 34], [22, 28], [32, 22], [48, 17], [999, 13]]);
+    const dest = destinatarioDe(order);
+    const tamNombre = tamanoPor(dest.nombre, [[14, 34], [22, 28], [32, 22], [48, 17], [999, 13]]);
     const tamDestino = tamanoPor(destinoGrande, [[14, 30], [24, 24], [36, 19], [60, 15], [999, 12]]);
     const tamEmpresa = tamanoPor(empresa, [[12, 30], [20, 24], [999, 16]]);
     const una = (i) => `
@@ -3024,8 +3128,9 @@ export function ShippingLabelModal({ order, onClose, onGuiaImpresa }) {
             ${n > 1 ? `<div style="font-size:14pt;font-weight:900;color:#111;margin-top:2px;">CAJA ${i} de ${n}</div>` : ""}
           </div>
         </div>
-        <div style="font-size:10.5pt;font-weight:800;color:#999;letter-spacing:1px;margin-bottom:0.05in;flex-shrink:0;">CLIENTE</div>
-        <div style="font-size:${tamNombre}pt;font-weight:900;color:#111;line-height:1.12;margin-bottom:0.24in;word-break:break-word;flex-shrink:0;">${escHtml(order.nombre_cliente || "—")}</div>
+        <div style="font-size:10.5pt;font-weight:800;color:#999;letter-spacing:1px;margin-bottom:0.05in;flex-shrink:0;">${dest.esOtro ? "RECIBE" : "CLIENTE"}</div>
+        <div style="font-size:${tamNombre}pt;font-weight:900;color:#111;line-height:1.12;margin-bottom:${dest.esOtro ? "0.06in" : "0.24in"};word-break:break-word;flex-shrink:0;">${escHtml(dest.nombre || "—")}</div>
+        ${dest.esOtro ? `<div style="font-size:10pt;font-weight:600;color:#666;margin-bottom:0.2in;flex-shrink:0;">Pedido de: ${escHtml(dest.cliente)}</div>` : ""}
         <div style="font-size:10.5pt;font-weight:800;color:#999;letter-spacing:1px;margin-bottom:0.05in;flex-shrink:0;">DESTINO</div>
         <div style="font-size:${tamDestino}pt;font-weight:900;color:#111;line-height:1.15;word-break:break-word;flex-shrink:0;">${escHtml(destinoGrande)}</div>
         ${destinoChico ? `<div style="font-size:11pt;font-weight:600;color:#444;line-height:1.3;margin-top:0.07in;overflow:hidden;word-break:break-word;flex:1;">${escHtml(destinoChico)}</div>` : `<div style="flex:1;"></div>`}
@@ -3131,7 +3236,7 @@ export function ShippingLabelModal({ order, onClose, onGuiaImpresa }) {
               <div style={{ background: "#856404", color: WHITE, borderRadius: 10, padding: "14px 18px", marginBottom: 12 }}>
                 <div style={{ fontSize: 11, fontWeight: 700, opacity: 0.85, letterSpacing: 1 }}>ENTREGA</div>
                 <div style={{ fontSize: 24, fontWeight: 900, lineHeight: 1.1, marginTop: 2 }}>🏠 Retiro en el local</div>
-                {order.retiro_nombre_autorizado && <div style={{ fontSize: 15, fontWeight: 700, marginTop: 4 }}>👤 Autorizado a recoger: {order.retiro_nombre_autorizado}</div>}
+                {(order.recibe_nombre || order.retiro_nombre_autorizado) && <div style={{ fontSize: 15, fontWeight: 700, marginTop: 4 }}>👤 Autorizado a recoger: {order.recibe_nombre || order.retiro_nombre_autorizado}{order.recibe_cedula ? ` · Céd. ${order.recibe_cedula}` : ""}{order.recibe_telefono ? ` · ${order.recibe_telefono}` : ""}</div>}
               </div>
             ) : (
               <div style={{ background: RED, color: WHITE, borderRadius: 10, padding: "14px 18px", marginBottom: 12 }}>
@@ -3163,10 +3268,14 @@ export function ShippingLabelModal({ order, onClose, onGuiaImpresa }) {
 
             {/* DATOS DEL DESTINATARIO */}
             <div style={{ border: `2px solid ${BLACK}`, borderRadius: 10, padding: 16, marginBottom: 16 }}>
-              <div style={{ fontSize: 11, fontWeight: 700, color: GRAY3, letterSpacing: 1, marginBottom: 8 }}>DESTINATARIO</div>
-              <div style={{ fontSize: 20, fontWeight: 900 }}>{order.nombre_cliente || "—"}</div>
-              {order.telefono && <div style={{ fontSize: 16, fontWeight: 700, marginTop: 4 }}>📱 {order.telefono}</div>}
-              {order.direccion && <div style={{ fontSize: 14, marginTop: 6, lineHeight: 1.4 }}>📍 {order.direccion}</div>}
+              {(() => { const dest = destinatarioDe(order); return (<>
+                <div style={{ fontSize: 11, fontWeight: 700, color: GRAY3, letterSpacing: 1, marginBottom: 8 }}>{dest.esOtro ? "DESTINATARIO · OTRA PERSONA" : "DESTINATARIO"}</div>
+                <div style={{ fontSize: 20, fontWeight: 900 }}>{dest.nombre || "—"}</div>
+                {dest.telefono && <div style={{ fontSize: 16, fontWeight: 700, marginTop: 4 }}>📱 {dest.telefono}</div>}
+                {dest.cedula && <div style={{ fontSize: 16, fontWeight: 700, marginTop: 4 }}>🪪 Cédula: {dest.cedula}</div>}
+                {order.direccion && <div style={{ fontSize: 14, marginTop: 6, lineHeight: 1.4 }}>📍 {order.direccion}</div>}
+                {dest.esOtro && <div style={{ fontSize: 12.5, color: GRAY3, marginTop: 8, paddingTop: 8, borderTop: `1px dashed ${GRAY2}` }}>Pedido de: <b style={{ color: BLACK }}>{dest.cliente}</b>{dest.telefonoCliente ? ` · 📱 ${dest.telefonoCliente}` : ""}</div>}
+              </>); })()}
             </div>
 
             {/* RESUMEN DE EMPAQUE */}
@@ -3713,4 +3822,5 @@ export {
   PANAMA_ZONAS, mediaDocenaDesdeDistribucion, COLOR_HEX, colorToHex,
   InvoiceModal, SUPABASE_KEY,
   precioNormalPiezas, piezasDePresentacion, METODOS_PAGO, BadgeMetodoPago, ENVIO_PERFUMES_DEFAULT, normalizarEnvioPerfumes, envioPerfumesAplica, esProductoPerfume, piezasDeLineasPerfume, useEnvioPerfumes, ofertaInfo, ofertaALineaCarrito, prorratearLinea, tiempoRestante,
+  normPersona,
 };
