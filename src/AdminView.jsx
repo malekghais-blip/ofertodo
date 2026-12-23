@@ -5265,6 +5265,8 @@ function MetricasPanel({ desde, hasta, filtro }) {
 
           <div style={{ marginTop: 8 }}><TiendaFisicaPanel desde={desde} hasta={hasta} /></div>
 
+          <RendimientoTiendaPanel desde={desde} hasta={hasta} />
+
           <div style={{ marginTop: 22, fontSize: 12, color: MT.suave, lineHeight: 1.6, maxWidth: 780 }}>
             <b style={{ color: MT.texto2 }}>Cómo leer estas métricas.</b> Se cuentan pedidos pagados (web y los que crean tus vendedores); no se cuentan cotizaciones, pedidos sin pagar ni compras del equipo. “Cliente nuevo” es quien hace su primera compra pagada dentro del periodo, según tu historial desde el 16 de junio de 2026. Los pedidos sin cliente asignado suman a las ventas pero no al CAC ni al LTV. Las ventas del punto de venta de Odoo (tienda física) no entran en estas cifras: se muestran aparte, en la sección “Ventas de tienda física”. Fechas con hora de Panamá.
           </div>
@@ -8922,6 +8924,229 @@ function haceCuanto(iso) {
   if (min < 1440) return `hace ${Math.round(min / 60)} h`;
   return `hace ${Math.round(min / 1440)} días`;
 }
+// ── Rendimiento de la tienda física: ventas y ganancia por metro cuadrado + análisis por producto ──
+const TIPO_ESPACIO = { showroom: "Showroom (sala de ventas)", deposito: "Depósito", bodega: "Bodega", otro: "Otro" };
+const DIAS_SEM = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+const num2 = (v) => (v === null || v === undefined || v === "" || Number.isNaN(Number(v))) ? null : Number(v);
+
+function EspacioFila({ e, onGuardar, onBorrar, ocupado }) {
+  const [f, setF] = useState({ nombre: e.nombre || "", tipo: e.tipo || "showroom", m2: e.m2 === null || e.m2 === undefined ? "" : String(e.m2), cuenta_para_venta: !!e.cuenta_para_venta, nota: e.nota || "" });
+  const cambio = f.nombre !== (e.nombre || "") || f.tipo !== e.tipo || f.m2 !== (e.m2 === null || e.m2 === undefined ? "" : String(e.m2)) || f.cuenta_para_venta !== !!e.cuenta_para_venta;
+  const inp = { padding: "7px 9px", border: `1px solid ${MT.borde}`, borderRadius: 8, fontSize: 13, background: "#fff", color: MT.texto };
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(140px,1.4fr) minmax(130px,1fr) 90px auto auto", gap: 8, alignItems: "center", padding: "8px 0", borderBottom: `1px solid ${MT.rejilla}` }}>
+      <input style={inp} value={f.nombre} onChange={ev => setF({ ...f, nombre: ev.target.value })} aria-label="Nombre del espacio" />
+      <select style={inp} value={f.tipo} onChange={ev => setF({ ...f, tipo: ev.target.value, cuenta_para_venta: ev.target.value === "showroom" ? true : f.cuenta_para_venta })} aria-label="Tipo de espacio">
+        {Object.entries(TIPO_ESPACIO).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+      </select>
+      <input style={inp} inputMode="decimal" placeholder="m²" value={f.m2} onChange={ev => setF({ ...f, m2: ev.target.value })} aria-label="Metros cuadrados" />
+      <label style={{ fontSize: 12, color: MT.texto2, display: "inline-flex", gap: 6, alignItems: "center", whiteSpace: "nowrap" }}>
+        <input type="checkbox" checked={f.cuenta_para_venta} onChange={ev => setF({ ...f, cuenta_para_venta: ev.target.checked })} /> Es área de venta
+      </label>
+      <div style={{ display: "flex", gap: 6 }}>
+        <button className="met-chip on" disabled={ocupado || !cambio} style={{ opacity: cambio ? 1 : .45 }} onClick={() => onGuardar({ id: e.id, ...f })}>Guardar</button>
+        <button className="met-chip" disabled={ocupado} onClick={() => onBorrar(e)} aria-label={`Quitar ${e.nombre}`}>Quitar</button>
+      </div>
+    </div>
+  );
+}
+
+function RendimientoTiendaPanel({ desde, hasta }) {
+  const { showToast } = useApp();
+  const { datos: r, error, cargando, recargar } = useFinDatos("tienda_rendimiento", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const { datos: esp, recargar: recEsp } = useFinDatos("tienda_espacios_listar", {}, []);
+  const [verEsp, setVerEsp] = useState(false);
+  const [ocupado, setOcupado] = useState(false);
+  const [tab, setTab] = useState("ganancia");
+  const [nuevo, setNuevo] = useState({ nombre: "", tipo: "otro", m2: "" });
+
+  const guardarEsp = async (p) => {
+    const m2 = String(p.m2 ?? "").trim().replace(",", ".");
+    const n = m2 === "" ? null : Number(m2);
+    if (!String(p.nombre || "").trim()) { alert("Escribe un nombre para el espacio."); return; }
+    if (n !== null && (!Number.isFinite(n) || n <= 0 || n > 100000)) { alert("Los metros cuadrados deben ser un número mayor que 0 (o déjalo vacío si aún no lo sabes)."); return; }
+    setOcupado(true);
+    try {
+      await finRpc("tienda_espacio_guardar", { p: { id: p.id, nombre: String(p.nombre).trim(), tipo: p.tipo, m2: n, cuenta_para_venta: !!p.cuenta_para_venta, nota: p.nota || null } });
+      showToast("Metros guardados");
+      await recEsp(); await recargar();
+      return true;
+    } catch (e) { alert("No se pudo guardar: " + String(e.message || e).slice(0, 200)); }
+    finally { setOcupado(false); }
+  };
+  const borrarEsp = async (e) => {
+    if (!window.confirm(`¿Quitar "${e.nombre}" de la lista de espacios?`)) return;
+    setOcupado(true);
+    try { await finRpc("tienda_espacio_borrar", { p_id: e.id }); showToast("Espacio quitado"); await recEsp(); await recargar(); }
+    catch (er) { alert("No se pudo quitar: " + String(er.message || er).slice(0, 200)); }
+    setOcupado(false);
+  };
+
+  let cuerpo;
+  if (error) cuerpo = <AvisoFin malo>No se pudo calcular el rendimiento de la tienda: {error}</AvisoFin>;
+  else if (!r) cuerpo = <div style={{ padding: "30px 0", textAlign: "center", color: MT.texto2 }}>Calculando el rendimiento de la tienda…</div>;
+  else {
+    const m2v = num2(r.m2_venta) || 0;
+    const m2t = num2(r.m2_total) || 0;
+    const dias = Number(r.dias) || 0;
+    const hayVentas = Number(r.tickets) > 0;
+    const diasNeto = r.neto_desde ? Math.max(1, Math.round((new Date(r.hasta + "T12:00:00Z") - new Date(String(r.neto_desde).slice(0, 10) + "T12:00:00Z")) / 86400000) + 1) : 0;
+    const netoTiene = r.neto_ganancia_bruta !== null && r.neto_ganancia_bruta !== undefined && r.neto_gastos !== null && r.neto_gastos !== undefined && m2v > 0 && diasNeto > 0;
+    const netoM2Mes = netoTiene ? (Number(r.neto_ganancia_bruta) - Number(r.neto_gastos)) / m2v / (diasNeto / 30.4375) : null;
+    const netoTotal = netoTiene ? Number(r.neto_ganancia_bruta) - Number(r.neto_gastos) : null;
+    const cob = num2(r.cobertura_costo_pct);
+    const serie = r.serie_mensual || [];
+    const norm = (v, d) => (v === null || v === undefined || !d) ? 0 : Number(v) * 30.4375 / Number(d);
+    const fam = r.por_familia || [];
+    const maxFam = Math.max(1, ...fam.map(x => Number(x.ventas) || 0));
+
+    const listas = {
+      ganancia: { txt: "Más ganancia", datos: r.top_ganancia || [], cols: ["Producto", "Ganancia", "Margen", "Ventas", "Unidades", "Stock", "Dura (días)"] },
+      unidades: { txt: "Más unidades", datos: r.top_unidades || [], cols: ["Producto", "Unidades", "Ventas", "Ganancia", "Margen", "Stock", "Dura (días)"] },
+      bajo: { txt: "Margen bajo", datos: r.margen_bajo || [], cols: ["Producto", "Margen", "Ganancia", "Ventas", "Unidades"] },
+      sincosto: { txt: "Sin costo en Odoo", datos: r.sin_costo || [], cols: ["Producto", "Ventas", "Unidades"] },
+      parado: { txt: "Sin ventas en tienda", datos: r.sin_movimiento || [], cols: ["Producto", "Stock", "Dinero parado", "Familia"] },
+    };
+    const L = listas[tab];
+    const fila = (p, i) => {
+      const nombre = <td title={p.ref ? `Ref. ${p.ref}` : undefined} style={{ maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.nombre}</td>;
+      const stock = p.stock === null || p.stock === undefined ? "—" : numM(Math.round(Number(p.stock)));
+      const dura = p.dias_stock === null || p.dias_stock === undefined ? "—" : numM(p.dias_stock);
+      const mg = p.margen_pct === null || p.margen_pct === undefined ? "—" : pctM(p.margen_pct, 0);
+      if (tab === "ganancia") return <tr key={i}>{nombre}<td><b style={{ color: Number(p.ganancia) < 0 ? MT.malo : MT.texto }}>{usdM(p.ganancia, 0)}</b></td><td>{mg}</td><td>{usdM(p.ventas, 0)}</td><td>{numM(Math.round(p.unidades))}</td><td style={{ color: Number(p.stock) < 0 ? MT.malo : undefined }}>{stock}</td><td>{dura}</td></tr>;
+      if (tab === "unidades") return <tr key={i}>{nombre}<td><b>{numM(Math.round(p.unidades))}</b></td><td>{usdM(p.ventas, 0)}</td><td>{p.costeado ? usdM(p.ganancia, 0) : "—"}</td><td>{p.costeado ? mg : "—"}</td><td style={{ color: Number(p.stock) < 0 ? MT.malo : undefined }}>{stock}</td><td>{dura}</td></tr>;
+      if (tab === "bajo") return <tr key={i}>{nombre}<td><b style={{ color: Number(p.margen_pct) < 0 ? MT.malo : MT.texto }}>{mg}</b></td><td>{usdM(p.ganancia, 0)}</td><td>{usdM(p.ventas, 0)}</td><td>{numM(Math.round(p.unidades))}</td></tr>;
+      if (tab === "sincosto") return <tr key={i}>{nombre}<td>{usdM(p.ventas, 0)}</td><td>{numM(Math.round(p.unidades))}</td></tr>;
+      return <tr key={i}>{nombre}<td>{numM(Math.round(Number(p.stock)))}</td><td><b>{usdM(p.capital, 0)}</b></td><td style={{ textAlign: "left" }}>{p.familia}</td></tr>;
+    };
+    const notaTab = {
+      ganancia: "Ganancia bruta (ventas − costo de Odoo) por modelo; las tallas y colores de un mismo modelo se suman. “Dura” = días que alcanza el stock al ritmo de venta de este periodo.",
+      unidades: "Modelos que más piezas mueven. Si venden mucho pero dejan poca ganancia, no son los que más conviene exhibir en los mejores metros.",
+      bajo: "Modelos con margen menor a 20% y al menos $50 vendidos. Las ofertas tipo “remate” a propósito dejan poco margen: sirven para atraer gente.",
+      sincosto: "Se vendieron pero Odoo no tiene su costo, así que no entran al cálculo de ganancia. Ponerles costo en Odoo mejora la precisión.",
+      parado: `Hay ${numM(r.sin_movimiento_n)} referencias con existencia en Odoo que no se vendieron en la tienda en este periodo; suman ${usdM(r.sin_movimiento_capital, 0)} a costo. Pueden estar vendiéndose por la web: confirma antes de liquidarlas.`,
+    }[tab];
+
+    cuerpo = (
+      <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
+        {Number(r.espacios_pendientes) > 0 && <AvisoFin>Faltan por confirmar los metros de {Number(r.espacios_pendientes)} espacio{Number(r.espacios_pendientes) === 1 ? "" : "s"} (por ahora la bodega). Los cálculos por m² usan solo el área de venta; cuando confirmes la bodega, entra al total. <button className="met-chip" style={{ marginLeft: 8 }} onClick={() => setVerEsp(true)}>Editar metros</button></AvisoFin>}
+        {!m2v && <AvisoFin malo>No hay metros cuadrados de venta registrados. Agrégalos en “Editar metros” para calcular ventas y ganancia por m².</AvisoFin>}
+        {cob !== null && cob < 97 && <AvisoFin>Solo el <b>{pctM(cob, 0)}</b> de lo vendido tiene costo en Odoo; la ganancia por m² es una estimación (se aplica el margen de lo costeado al resto).</AvisoFin>}
+
+        {!hayVentas ? <div className="met-card" style={{ textAlign: "center", color: MT.texto2, padding: 28 }}>No hubo ventas en la tienda en este periodo.</div> : <>
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))" }}>
+            <Kpi acento retraso={0} etiqueta="Ventas por m² al mes" formula={`Ventas de la tienda sin impuesto (${usdM(r.ventas, 0)}) ÷ ${numM(m2v)} m² de área de venta ÷ meses del periodo (${(dias / 30.4375).toFixed(1)}). Así se puede comparar un periodo corto con uno largo.`}
+              pie={<div style={{ fontSize: 12, color: MT.suave }}>{usdM(r.ventas_m2, 0)} por m² en {numM(dias)} días · {numM(m2v)} m² de venta</div>}>
+              {r.ventas_m2_mes === null || r.ventas_m2_mes === undefined ? <span style={{ fontSize: 15, color: MT.suave }}>Faltan los m²</span> : <Cifra valor={Number(r.ventas_m2_mes)} f={(v) => usdM(v, 0)} />}
+            </Kpi>
+            <Kpi retraso={60} etiqueta="Ganancia bruta por m² al mes" formula={`Ganancia bruta (ventas − costo de lo vendido: ${usdM(r.ganancia_bruta, 0)}) ÷ m² de venta ÷ meses del periodo. No descuenta alquiler, sueldos ni otros gastos.`}
+              pie={<div style={{ fontSize: 12, color: MT.suave }}>Margen {pctM(r.margen_pct)}</div>}>
+              {r.ganancia_bruta_m2_mes === null || r.ganancia_bruta_m2_mes === undefined ? <span style={{ fontSize: 15, color: MT.suave }}>Faltan costos o m²</span> : <Cifra valor={Number(r.ganancia_bruta_m2_mes)} f={(v) => usdM(v, 0)} />}
+            </Kpi>
+            <Kpi retraso={120} etiqueta="Ganancia neta por m² al mes" formula={`Ganancia bruta − gastos de la tienda registrados (alquiler, planilla, comisiones, etc.; sin compras de mercancía), ÷ m² de venta ÷ meses. Solo se calcula desde ${r.neto_desde ? fechaCortaM(String(r.neto_desde).slice(0, 10)) : "—"}, que es cuando empezaron a registrarse los gastos de la tienda en Finanzas; antes saldría inflada.`}
+              pie={<div style={{ fontSize: 12, color: MT.suave }}>{netoTiene ? `Desde ${fechaCortaM(String(r.neto_desde).slice(0, 10))}: ${signoUsd(netoTotal, 0)} netos` : "Sin gastos registrados en este periodo"}</div>}>
+              {netoM2Mes === null ? <span style={{ fontSize: 15, color: MT.suave }}>No disponible</span> : <span style={{ color: netoM2Mes < 0 ? MT.malo : undefined }}><Cifra valor={netoM2Mes} f={(v) => signoUsd(v, 0)} /></span>}
+            </Kpi>
+            <Kpi retraso={180} etiqueta="Alquiler por m² al mes" formula={`Alquiler pagado en el periodo (${usdM(r.alquiler, 0)}) ÷ m² totales (${numM(m2t)} m², incluye depósito) ÷ meses. Es lo que te cuesta cada metro; tu ganancia bruta por m² debe estar muy por encima.`}
+              pie={<div style={{ fontSize: 12, color: MT.suave }}>{r.alquiler_m2_mes ? `Cubierto ${(Number(r.ganancia_bruta_m2_mes) / Number(r.alquiler_m2_mes)).toFixed(0)}× por la ganancia bruta` : "Sin alquiler registrado en el periodo"}</div>}>
+              {r.alquiler_m2_mes === null || r.alquiler_m2_mes === undefined ? <span style={{ fontSize: 15, color: MT.suave }}>—</span> : <Cifra valor={Number(r.alquiler_m2_mes)} f={(v) => usdM(v)} />}
+            </Kpi>
+          </div>
+
+          {serie.length > 0 && (
+            <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,430px),1fr))", marginTop: 14 }}>
+              <div className="met-card met-in" style={{ "--d": "100ms" }}>
+                <div className="met-lbl" style={{ marginBottom: 8 }}>Por m² cada mes (equivalente a un mes completo)</div>
+                <GraficaBarras etiquetas={serie.map(s => s.mes)} etiquetaX={mesCortoM} descripcion="Ventas y ganancia bruta por metro cuadrado de cada mes" alto={230}
+                  series={[
+                    { nombre: "Ventas por m²", color: MT.rojo, valores: serie.map(s => Math.round(norm(s.ventas_m2, s.dias))), formato: (v) => usdM(v, 0) },
+                    { nombre: "Ganancia bruta por m²", color: MT.tinta, valores: serie.map(s => Math.round(norm(s.ganancia_m2, s.dias))), formato: (v) => usdM(v, 0) },
+                  ]} />
+              </div>
+              <div className="met-card met-in" style={{ "--d": "160ms", overflowX: "auto", padding: 0 }}>
+                <table className="met-tabla" style={{ minWidth: 520 }}>
+                  <thead><tr>{["Mes", "Días", "Ventas", "Ganancia bruta", "Gastos tienda", "Ventas/m²", "Gan./m²"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                  <tbody>{serie.map(s => <tr key={s.mes}><td>{s.mes}</td><td>{numM(s.dias)}</td><td>{usdM(s.ventas, 0)}</td><td>{s.ganancia_bruta === null ? "—" : usdM(s.ganancia_bruta, 0)}</td><td>{Number(s.gastos) > 0 ? usdM(s.gastos, 0) : "—"}</td><td>{s.ventas_m2 === null ? "—" : usdM(s.ventas_m2, 0)}</td><td><b>{s.ganancia_m2 === null ? "—" : usdM(s.ganancia_m2, 0)}</b></td></tr>)}</tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {fam.length > 0 && (
+            <div className="met-card met-in" style={{ marginTop: 14, "--d": "120ms", overflowX: "auto" }}>
+              <div className="met-lbl" style={{ marginBottom: 4 }}>Qué familia de producto rinde más</div>
+              <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8 }}>Agrupado por el nombre del producto (calzado, jeans, perfumería…). Cuando me digas las secciones de la tienda y sus metros, lo pasamos a ventas por m² de cada sección.</div>
+              <table className="met-tabla" style={{ minWidth: 560 }}>
+                <thead><tr>{["Familia", "% de ventas", "Ventas", "Ganancia bruta", "Margen", "Unidades", "Modelos"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                <tbody>{fam.map(x => (
+                  <tr key={x.familia}>
+                    <td>{x.familia}</td>
+                    <td style={{ minWidth: 130 }}><div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}><div style={{ width: 70, height: 6, background: MT.rejilla, borderRadius: 4, overflow: "hidden" }}><div style={{ width: ((Number(x.ventas) / maxFam) * 100) + "%", height: "100%", background: MT.rojo }} /></div>{pctM(x.pct_ventas, 0)}</div></td>
+                    <td>{usdM(x.ventas, 0)}</td><td><b>{usdM(x.ganancia, 0)}</b></td><td>{x.margen_pct === null || x.margen_pct === undefined ? "—" : pctM(x.margen_pct, 0)}</td><td>{numM(Math.round(x.unidades))}</td><td>{numM(x.modelos)}</td>
+                  </tr>))}</tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="met-card met-in" style={{ marginTop: 14, "--d": "140ms" }}>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+              {Object.entries(listas).map(([k, v]) => <button key={k} className={"met-chip" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>{v.txt}</button>)}
+            </div>
+            <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>{notaTab}</div>
+            {L.datos.length === 0 ? <div style={{ color: MT.texto2, padding: 14, textAlign: "center" }}>Nada que mostrar en esta lista para este periodo.</div> : (
+              <div style={{ overflowX: "auto" }}>
+                <table className="met-tabla" style={{ minWidth: 560 }}>
+                  <thead><tr>{L.cols.map(h => <th key={h}>{h}</th>)}</tr></thead>
+                  <tbody>{L.datos.map(fila)}</tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,430px),1fr))", marginTop: 14 }}>
+            <div className="met-card met-in" style={{ "--d": "100ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>Venta promedio por día de la semana</div>
+              <GraficaBarras etiquetas={(r.por_dia_semana || []).map(x => DIAS_SEM[x.dow])} descripcion="Venta promedio de la tienda por día de la semana" alto={200}
+                series={[{ nombre: "Promedio por día", color: MT.rojo, valores: (r.por_dia_semana || []).map(x => Math.round(Number(x.promedio) || 0)), formato: (v) => usdM(v, 0) }]} />
+            </div>
+            <div className="met-card met-in" style={{ "--d": "160ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>Ventas por hora del día</div>
+              <GraficaBarras etiquetas={(r.por_hora || []).map(x => String(x.hora))} etiquetaX={(h) => h + "h"} descripcion="Ventas de la tienda por hora" alto={200}
+                series={[{ nombre: "Ventas", color: MT.tinta, valores: (r.por_hora || []).map(x => Math.round(Number(x.ventas) || 0)), formato: (v) => usdM(v, 0) }]} />
+            </div>
+          </div>
+        </>}
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ marginTop: 22 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 10, flexWrap: "wrap" }}>
+        <SecT sub="Cuánto vende y cuánto gana cada metro cuadrado de la tienda, y qué productos lo explican. Usa las ventas del punto de venta de Odoo y los gastos de la tienda registrados en Finanzas.">Rendimiento de la tienda por metro cuadrado</SecT>
+        <button className="met-chip" onClick={() => setVerEsp(v => !v)} aria-expanded={verEsp}>{verEsp ? "Cerrar metros" : "Editar metros de la tienda"}</button>
+      </div>
+      {verEsp && (
+        <div className="met-card" style={{ marginBottom: 12 }}>
+          <div className="met-lbl" style={{ marginBottom: 4 }}>Metros cuadrados de la tienda</div>
+          <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>Marca “Es área de venta” solo en los espacios donde el cliente compra (el showroom). El depósito y la bodega cuentan para el costo del alquiler por m², pero no para vender. Si aún no sabes los metros, déjalos vacíos.</div>
+          {(esp || []).map(e => <EspacioFila key={e.id + ":" + (e.updated_at || "") + ":" + e.m2} e={e} ocupado={ocupado} onGuardar={guardarEsp} onBorrar={borrarEsp} />)}
+          <div style={{ marginTop: 12, fontSize: 12.5, fontWeight: 700, color: MT.texto2 }}>Agregar un espacio</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6, alignItems: "center" }}>
+            <input style={{ padding: "7px 9px", border: `1px solid ${MT.borde}`, borderRadius: 8, fontSize: 13, minWidth: 180 }} placeholder="Nombre (ej. Mezanine)" value={nuevo.nombre} onChange={ev => setNuevo({ ...nuevo, nombre: ev.target.value })} />
+            <select style={{ padding: "7px 9px", border: `1px solid ${MT.borde}`, borderRadius: 8, fontSize: 13 }} value={nuevo.tipo} onChange={ev => setNuevo({ ...nuevo, tipo: ev.target.value })}>
+              {Object.entries(TIPO_ESPACIO).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+            <input style={{ padding: "7px 9px", border: `1px solid ${MT.borde}`, borderRadius: 8, fontSize: 13, width: 90 }} inputMode="decimal" placeholder="m²" value={nuevo.m2} onChange={ev => setNuevo({ ...nuevo, m2: ev.target.value })} />
+            <button className="met-chip on" disabled={ocupado} onClick={async () => { const ok = await guardarEsp({ ...nuevo, cuenta_para_venta: nuevo.tipo === "showroom" }); if (ok) setNuevo({ nombre: "", tipo: "otro", m2: "" }); }}>Agregar</button>
+          </div>
+        </div>
+      )}
+      {cuerpo}
+    </div>
+  );
+}
+
 function TiendaFisicaPanel({ desde, hasta, ventasWeb = null, envolver = false, titulo = "Ventas de tienda física" }) {
   const { showToast } = useApp();
   const { datos: r, error, cargando, recargar } = useFinDatos("pos_resumen", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
