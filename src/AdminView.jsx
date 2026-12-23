@@ -9137,15 +9137,21 @@ function RendimientoTiendaPanel({ desde, hasta }) {
     const cob = num2(r.cobertura_costo_pct);
     const serie = r.serie_mensual || [];
     const norm = (v, d) => (v === null || v === undefined || !d) ? 0 : Number(v) * 30.4375 / Number(d);
-    const catsAll = (r.por_categoria || []).filter(c => c.grupo !== "No son productos");
+    const webMapCat = new Map((r.web_por_categoria || []).map(w => [w.categoria_id, w]));
+    const mezcla = new Map();
+    (r.por_categoria || []).filter(c => c.grupo !== "No son productos").forEach(c => mezcla.set(c.categoria_id, { ...c, web: Number((webMapCat.get(c.categoria_id) || {}).ventas) || 0 }));
+    (r.web_por_categoria || []).forEach(w => { if (!mezcla.has(w.categoria_id) && w.grupo !== "No son productos") mezcla.set(w.categoria_id, { categoria_id: w.categoria_id, categoria: w.categoria, grupo: w.grupo, modelos: 0, unidades: 0, ventas: 0, ganancia: 0, pct_ventas: 0, margen_pct: null, web: Number(w.ventas) || 0 }); });
+    const catsAll = [...mezcla.values()];
     const gm = new Map();
     catsAll.forEach(c => {
-      const g = gm.get(c.grupo) || { grupo: c.grupo, filas: [], ventas: 0, ganancia: 0, unidades: 0, modelos: 0, vcost: 0 };
-      g.filas.push(c); g.ventas += Number(c.ventas) || 0; g.ganancia += Number(c.ganancia) || 0; g.unidades += Number(c.unidades) || 0; g.modelos += Number(c.modelos) || 0;
+      const g = gm.get(c.grupo) || { grupo: c.grupo, filas: [], ventas: 0, web: 0, ganancia: 0, unidades: 0, modelos: 0, vcost: 0 };
+      g.web += c.web; g.filas.push(c); g.ventas += Number(c.ventas) || 0; g.ganancia += Number(c.ganancia) || 0; g.unidades += Number(c.unidades) || 0; g.modelos += Number(c.modelos) || 0;
       const mgc = Number(c.margen_pct); if (mgc > 0) g.vcost += Number(c.ganancia) / (mgc / 100);
       gm.set(c.grupo, g);
     });
-    const gruposCat = [...gm.values()].sort((a, b) => ((a.grupo === "Sin categoría en la web") - (b.grupo === "Sin categoría en la web")) || (b.ventas - a.ventas));
+    const gruposCat = [...gm.values()].sort((a, b) => ((a.grupo === "Sin categoría en la web") - (b.grupo === "Sin categoría en la web")) || ((b.ventas + b.web) - (a.ventas + a.web)));
+    gruposCat.forEach(g => g.filas.sort((a, b) => ((Number(b.ventas) || 0) + b.web) - ((Number(a.ventas) || 0) + a.web)));
+    const totalWeb = Number(r.web_ventas_total) || 0;
     const maxCat = Math.max(1, ...catsAll.map(c => Number(c.ventas) || 0));
     const nPorClasif = Number(r.por_clasificar_n) || 0;
 
@@ -9228,26 +9234,36 @@ function RendimientoTiendaPanel({ desde, hasta }) {
 
           {gruposCat.length > 0 && (
             <div className="met-card met-in" style={{ marginTop: 14, "--d": "120ms", overflowX: "auto" }}>
-              <div className="met-lbl" style={{ marginBottom: 4 }}>Qué categoría de la web rinde más en la tienda</div>
-              <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>Son las mismas categorías de tu página web. Cada producto de Odoo se ubica por su referencia; los que solo existen en la tienda se ubican por su nombre. Si alguno quedó mal, cámbialo en la lista de productos de abajo. Odoo no se modifica.</div>
-              {nPorClasif > 0 && <AvisoFin>Faltan por ubicar {nPorClasif} modelos ({usdM(r.por_clasificar_ventas, 0)}). Termínalos en la pestaña “Por clasificar”.</AvisoFin>}
-              <table className="met-tabla" style={{ minWidth: 600 }}>
-                <thead><tr>{["Categoría", "% de ventas", "Ventas", "Ganancia bruta", "Margen", "Unidades", "Modelos"].map(h => <th key={h}>{h}</th>)}</tr></thead>
-                <tbody>{gruposCat.map(g => (
-                  <Fragment key={g.grupo}>
-                    <tr style={{ background: "rgba(17,17,17,.045)", fontWeight: 800 }}>
-                      <td>{g.grupo}</td>
-                      <td>{pctM(Number(r.ventas) > 0 ? (g.ventas / Number(r.ventas)) * 100 : null, 1)}</td>
-                      <td>{usdM(g.ventas, 0)}</td><td>{usdM(g.ganancia, 0)}</td><td>{g.vcost > 0 ? pctM((g.ganancia / g.vcost) * 100, 0) : "—"}</td><td>{numM(Math.round(g.unidades))}</td><td>{numM(g.modelos)}</td>
-                    </tr>
-                    {g.filas.map(x => (
-                      <tr key={g.grupo + x.categoria_id}>
-                        <td style={{ paddingLeft: 24 }}>{x.categoria}</td>
-                        <td style={{ minWidth: 130 }}><div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}><div style={{ width: 70, height: 6, background: MT.rejilla, borderRadius: 4, overflow: "hidden" }}><div style={{ width: ((Number(x.ventas) / maxCat) * 100) + "%", height: "100%", background: MT.rojo }} /></div>{pctM(x.pct_ventas, 1)}</div></td>
-                        <td>{usdM(x.ventas, 0)}</td><td><b>{usdM(x.ganancia, 0)}</b></td><td>{x.margen_pct === null || x.margen_pct === undefined || Math.abs(Number(x.margen_pct)) > 100 ? "—" : pctM(x.margen_pct, 0)}</td><td>{numM(Math.round(x.unidades))}</td><td>{numM(x.modelos)}</td>
-                      </tr>))}
-                  </Fragment>))}</tbody>
+              <div className="met-lbl" style={{ marginBottom: 4 }}>Ventas por categoría de la web: tienda física y web</div>
+              <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>Son las mismas categorías de tu página web. “Tienda” es lo cobrado en la caja del showroom (sin impuesto) y “Web” son los pedidos pagados de la web y de tus vendedores, sin cotizaciones, en el mismo periodo. La ganancia y el margen son solo de la tienda, porque son los que salen del costo de Odoo. Cada producto de Odoo se ubica por su referencia; los que solo existen en la tienda, por su nombre. Si alguno quedó mal, cámbialo en la lista de productos de abajo. Odoo no se modifica.</div>
+              {nPorClasif > 0 && <AvisoFin>Faltan por ubicar {nPorClasif} modelos de la tienda ({usdM(r.por_clasificar_ventas, 0)}). Termínalos en la pestaña “Por clasificar”.</AvisoFin>}
+              <table className="met-tabla" style={{ minWidth: 760 }}>
+                <thead><tr>{["Categoría", "Ventas tienda", "% de la tienda", "Ganancia bruta tienda", "Margen tienda", "Ventas web", "Total tienda + web", "Unidades tienda"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                <tbody>
+                  {gruposCat.map(g => (
+                    <Fragment key={g.grupo}>
+                      <tr style={{ background: "rgba(17,17,17,.045)", fontWeight: 800 }}>
+                        <td>{g.grupo}</td>
+                        <td>{usdM(g.ventas, 0)}</td>
+                        <td>{pctM(Number(r.ventas) > 0 ? (g.ventas / Number(r.ventas)) * 100 : null, 1)}</td>
+                        <td>{usdM(g.ganancia, 0)}</td><td>{g.vcost > 0 ? pctM((g.ganancia / g.vcost) * 100, 0) : "—"}</td>
+                        <td>{usdM(g.web, 0)}</td><td>{usdM(g.ventas + g.web, 0)}</td><td>{numM(Math.round(g.unidades))}</td>
+                      </tr>
+                      {g.filas.map(x => (
+                        <tr key={g.grupo + x.categoria_id}>
+                          <td style={{ paddingLeft: 24 }}>{x.categoria}</td>
+                          <td>{usdM(x.ventas, 0)}</td>
+                          <td style={{ minWidth: 130 }}><div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}><div style={{ width: 70, height: 6, background: MT.rejilla, borderRadius: 4, overflow: "hidden" }}><div style={{ width: ((Number(x.ventas) / maxCat) * 100) + "%", height: "100%", background: MT.rojo }} /></div>{pctM(x.pct_ventas, 1)}</div></td>
+                          <td><b>{usdM(x.ganancia, 0)}</b></td><td>{x.margen_pct === null || x.margen_pct === undefined || Math.abs(Number(x.margen_pct)) > 100 ? "—" : pctM(x.margen_pct, 0)}</td>
+                          <td>{usdM(x.web, 0)}</td><td><b>{usdM(Number(x.ventas) + x.web, 0)}</b></td><td>{numM(Math.round(x.unidades))}</td>
+                        </tr>))}
+                    </Fragment>))}
+                  <tr style={{ fontWeight: 800, borderTop: `2px solid ${MT.rejilla}` }}>
+                    <td>Total</td><td>{usdM(Number(r.ventas) || 0, 0)}</td><td>—</td><td>{r.ganancia_bruta === null || r.ganancia_bruta === undefined ? "—" : usdM(r.ganancia_bruta, 0)}</td><td>{r.margen_pct === null || r.margen_pct === undefined ? "—" : pctM(r.margen_pct, 0)}</td><td>{usdM(totalWeb, 0)}</td><td>{usdM((Number(r.ventas) || 0) + totalWeb, 0)}</td><td>{numM(Math.round(Number(r.unidades) || 0))}</td>
+                  </tr>
+                </tbody>
               </table>
+              <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.5 }}>La web empezó el 14-jun-2026; antes de esa fecha solo hay ventas de tienda. Las ventas web se miden por producto (precio × cantidad), sin envío ni descuentos del pedido, por eso no coincide exactamente con el total de ventas web de Finanzas.</div>
             </div>
           )}
 
