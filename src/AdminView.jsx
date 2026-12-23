@@ -9014,7 +9014,7 @@ function EstadoResultadosTienda({ r }) {
             {fila("Ventas", c => usdM(c.v, 0), usdM(T.v, 0), 100, { fontWeight: 700 })}
             {fila("(−) Costo de la mercancía vendida", c => c.costo === null ? "—" : usdM(c.costo, 0), usdM(costoT, 0), pc(costoT), { color: MT.texto2 })}
             {fila("Ganancia bruta", c => c.gb === null ? "—" : usdM(c.gb, 0), usdM(T.gb, 0), pc(T.gb), { fontWeight: 700, background: "rgba(17,17,17,.035)" })}
-            {lista.map(c => fila(c.nombre, x => (c.por[x.mes] || 0) > 0 ? usdM(c.por[x.mes], 0) : "—", usdM(c.total, 0), pc(c.total), { color: MT.texto2 }, true))}
+            {lista.map(c => <Fragment key={c.nombre}>{fila(c.nombre, x => (c.por[x.mes] || 0) > 0 ? usdM(c.por[x.mes], 0) : "—", usdM(c.total, 0), pc(c.total), { color: MT.texto2 }, true)}</Fragment>)}
             {fila("Total de gastos", c => usdM(c.g, 0), usdM(T.g, 0), pc(T.g), { fontWeight: 700, background: "rgba(17,17,17,.035)" })}
             {fila("Utilidad neta", c => <span style={{ color: c.neto !== null && c.neto < 0 ? MT.malo : MT.bueno }}>{sg(c.neto)}</span>, <span style={{ color: T.neto < 0 ? MT.malo : MT.bueno }}>{sg(T.neto)}</span>, pc(T.neto), { fontWeight: 800, background: "rgba(11,122,43,.07)" })}
             {fila("Margen neto", c => c.neto === null || c.v <= 0 ? "—" : pctM((c.neto / c.v) * 100, 0), pctM(pc(T.neto), 1), null, { color: MT.texto2 })}
@@ -9056,10 +9056,45 @@ function EstadoResultadosTienda({ r }) {
   );
 }
 
+// Celda de producto con su categoría (la de la web) y la opción de cambiarla
+function CeldaProducto({ p, cats, onAsignar, abierto = false }) {
+  const [ed, setEd] = useState(false);
+  const [val, setVal] = useState("");
+  const [guardando, setGuardando] = useState(false);
+  const clave = p.clave || String(p.nombre || "").toLowerCase().replace(/\s*\([^)]*\)\s*$/, "").trim();
+  const puede = !!(cats && cats.length && onAsignar);
+  const abre = puede && (ed || abierto);
+  const grupos = []; (cats || []).forEach(c => { let g = grupos.find(x => x.nombre === c.grupo); if (!g) { g = { nombre: c.grupo, items: [] }; grupos.push(g); } g.items.push(c); });
+  return (
+    <td title={p.ref ? `Ref. ${p.ref}` : undefined} style={{ maxWidth: 360 }}>
+      <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.nombre}</div>
+      <div style={{ fontSize: 11, color: MT.suave, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        {p.categoria && <span>{p.categoria}</span>}
+        {puede && !abre && <button type="button" onClick={() => setEd(true)} style={{ background: "none", border: "none", color: MT.rojo, cursor: "pointer", fontSize: 11, padding: 0, textDecoration: "underline" }}>cambiar categoría</button>}
+      </div>
+      {abre && (
+        <div style={{ display: "flex", gap: 6, marginTop: 4, flexWrap: "wrap" }}>
+          <select value={val} onChange={ev => setVal(ev.target.value)} aria-label={`Categoría de ${p.nombre}`} style={{ padding: "5px 8px", border: `1px solid ${MT.borde}`, borderRadius: 8, fontSize: 12, background: "#fff", color: MT.texto, maxWidth: 230 }}>
+            <option value="">Elige la categoría…</option>
+            {grupos.map(g => <optgroup key={g.nombre} label={g.nombre}>{g.items.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}</optgroup>)}
+          </select>
+          <button type="button" className="met-chip on" disabled={!val || guardando} style={{ padding: "4px 10px", fontSize: 12 }} onClick={async () => { setGuardando(true); try { await onAsignar(clave, Number(val)); setEd(false); setVal(""); } finally { setGuardando(false); } }}>Asignar</button>
+          {ed && <button type="button" className="met-chip" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => { setEd(false); setVal(""); }}>Cancelar</button>}
+        </div>
+      )}
+    </td>
+  );
+}
+
 function RendimientoTiendaPanel({ desde, hasta }) {
   const { showToast } = useApp();
   const { datos: r, error, cargando, recargar } = useFinDatos("tienda_rendimiento", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
   const { datos: esp, recargar: recEsp } = useFinDatos("tienda_espacios_listar", {}, []);
+  const { datos: cats } = useFinDatos("tienda_categorias_lista", {}, []);
+  const asignarCat = async (clave, id) => {
+    try { await finRpc("tienda_categoria_asignar", { p_clave: clave, p_categoria: id }); showToast("Categoría guardada"); await recargar(); }
+    catch (e) { alert("No se pudo guardar la categoría: " + String(e.message || e).slice(0, 200)); throw e; }
+  };
   const [verEsp, setVerEsp] = useState(false);
   const [ocupado, setOcupado] = useState(false);
   const [tab, setTab] = useState("ganancia");
@@ -9102,29 +9137,41 @@ function RendimientoTiendaPanel({ desde, hasta }) {
     const cob = num2(r.cobertura_costo_pct);
     const serie = r.serie_mensual || [];
     const norm = (v, d) => (v === null || v === undefined || !d) ? 0 : Number(v) * 30.4375 / Number(d);
-    const fam = r.por_familia || [];
-    const maxFam = Math.max(1, ...fam.map(x => Number(x.ventas) || 0));
+    const catsAll = (r.por_categoria || []).filter(c => c.grupo !== "No son productos");
+    const gm = new Map();
+    catsAll.forEach(c => {
+      const g = gm.get(c.grupo) || { grupo: c.grupo, filas: [], ventas: 0, ganancia: 0, unidades: 0, modelos: 0, vcost: 0 };
+      g.filas.push(c); g.ventas += Number(c.ventas) || 0; g.ganancia += Number(c.ganancia) || 0; g.unidades += Number(c.unidades) || 0; g.modelos += Number(c.modelos) || 0;
+      const mgc = Number(c.margen_pct); if (mgc > 0) g.vcost += Number(c.ganancia) / (mgc / 100);
+      gm.set(c.grupo, g);
+    });
+    const gruposCat = [...gm.values()].sort((a, b) => ((a.grupo === "Sin categoría en la web") - (b.grupo === "Sin categoría en la web")) || (b.ventas - a.ventas));
+    const maxCat = Math.max(1, ...catsAll.map(c => Number(c.ventas) || 0));
+    const nPorClasif = Number(r.por_clasificar_n) || 0;
 
     const listas = {
       ganancia: { txt: "Más ganancia", datos: r.top_ganancia || [], cols: ["Producto", "Ganancia", "Margen", "Ventas", "Unidades", "Stock", "Dura (días)"] },
       unidades: { txt: "Más unidades", datos: r.top_unidades || [], cols: ["Producto", "Unidades", "Ventas", "Ganancia", "Margen", "Stock", "Dura (días)"] },
       bajo: { txt: "Margen bajo", datos: r.margen_bajo || [], cols: ["Producto", "Margen", "Ganancia", "Ventas", "Unidades"] },
       sincosto: { txt: "Sin costo en Odoo", datos: r.sin_costo || [], cols: ["Producto", "Ventas", "Unidades"] },
-      parado: { txt: "Sin ventas en tienda", datos: r.sin_movimiento || [], cols: ["Producto", "Stock", "Dinero parado", "Familia"] },
+      parado: { txt: "Sin ventas en tienda", datos: r.sin_movimiento || [], cols: ["Producto", "Stock", "Dinero parado"] },
+      ...(nPorClasif > 0 ? { clasificar: { txt: `Por clasificar (${nPorClasif})`, datos: (r.por_clasificar || []).map(x => ({ ...x, categoria: "Por clasificar" })), cols: ["Producto", "Ventas", "Unidades"] } } : {}),
     };
-    const L = listas[tab];
+    const L = listas[tab] || listas.ganancia;
     const fila = (p, i) => {
-      const nombre = <td title={p.ref ? `Ref. ${p.ref}` : undefined} style={{ maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.nombre}</td>;
+      const nombre = <CeldaProducto p={p} cats={cats} onAsignar={asignarCat} abierto={tab === "clasificar"} />;
       const stock = p.stock === null || p.stock === undefined ? "—" : numM(Math.round(Number(p.stock)));
       const dura = p.dias_stock === null || p.dias_stock === undefined ? "—" : numM(p.dias_stock);
       const mg = p.margen_pct === null || p.margen_pct === undefined ? "—" : pctM(p.margen_pct, 0);
       if (tab === "ganancia") return <tr key={i}>{nombre}<td><b style={{ color: Number(p.ganancia) < 0 ? MT.malo : MT.texto }}>{usdM(p.ganancia, 0)}</b></td><td>{mg}</td><td>{usdM(p.ventas, 0)}</td><td>{numM(Math.round(p.unidades))}</td><td style={{ color: Number(p.stock) < 0 ? MT.malo : undefined }}>{stock}</td><td>{dura}</td></tr>;
       if (tab === "unidades") return <tr key={i}>{nombre}<td><b>{numM(Math.round(p.unidades))}</b></td><td>{usdM(p.ventas, 0)}</td><td>{p.costeado ? usdM(p.ganancia, 0) : "—"}</td><td>{p.costeado ? mg : "—"}</td><td style={{ color: Number(p.stock) < 0 ? MT.malo : undefined }}>{stock}</td><td>{dura}</td></tr>;
       if (tab === "bajo") return <tr key={i}>{nombre}<td><b style={{ color: Number(p.margen_pct) < 0 ? MT.malo : MT.texto }}>{mg}</b></td><td>{usdM(p.ganancia, 0)}</td><td>{usdM(p.ventas, 0)}</td><td>{numM(Math.round(p.unidades))}</td></tr>;
+      if (tab === "clasificar") return <tr key={i}>{nombre}<td>{usdM(p.ventas, 0)}</td><td>{numM(Math.round(p.unidades))}</td></tr>;
       if (tab === "sincosto") return <tr key={i}>{nombre}<td>{usdM(p.ventas, 0)}</td><td>{numM(Math.round(p.unidades))}</td></tr>;
-      return <tr key={i}>{nombre}<td>{numM(Math.round(Number(p.stock)))}</td><td><b>{usdM(p.capital, 0)}</b></td><td style={{ textAlign: "left" }}>{p.familia}</td></tr>;
+      return <tr key={i}>{nombre}<td>{numM(Math.round(Number(p.stock)))}</td><td><b>{usdM(p.capital, 0)}</b></td></tr>;
     };
     const notaTab = {
+      clasificar: `Estos ${nPorClasif} modelos (${usdM(r.por_clasificar_ventas, 0)} vendidos) no se pudieron ubicar solos en una categoría de la web. Elige la categoría de cada uno y queda guardada para siempre en todos los análisis.`,
       ganancia: "Ganancia bruta (ventas − costo de Odoo) por modelo; las tallas y colores de un mismo modelo se suman. “Dura” = días que alcanza el stock al ritmo de venta de este periodo.",
       unidades: "Modelos que más piezas mueven. Si venden mucho pero dejan poca ganancia, no son los que más conviene exhibir en los mejores metros.",
       bajo: "Modelos con margen menor a 20% y al menos $50 vendidos. Las ofertas tipo “remate” a propósito dejan poco margen: sirven para atraer gente.",
@@ -9179,18 +9226,27 @@ function RendimientoTiendaPanel({ desde, hasta }) {
             </div>
           )}
 
-          {fam.length > 0 && (
+          {gruposCat.length > 0 && (
             <div className="met-card met-in" style={{ marginTop: 14, "--d": "120ms", overflowX: "auto" }}>
-              <div className="met-lbl" style={{ marginBottom: 4 }}>Qué familia de producto rinde más</div>
-              <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8 }}>Agrupado por el nombre del producto (calzado, jeans, perfumería…). Cuando me digas las secciones de la tienda y sus metros, lo pasamos a ventas por m² de cada sección.</div>
-              <table className="met-tabla" style={{ minWidth: 560 }}>
-                <thead><tr>{["Familia", "% de ventas", "Ventas", "Ganancia bruta", "Margen", "Unidades", "Modelos"].map(h => <th key={h}>{h}</th>)}</tr></thead>
-                <tbody>{fam.map(x => (
-                  <tr key={x.familia}>
-                    <td>{x.familia}</td>
-                    <td style={{ minWidth: 130 }}><div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}><div style={{ width: 70, height: 6, background: MT.rejilla, borderRadius: 4, overflow: "hidden" }}><div style={{ width: ((Number(x.ventas) / maxFam) * 100) + "%", height: "100%", background: MT.rojo }} /></div>{pctM(x.pct_ventas, 0)}</div></td>
-                    <td>{usdM(x.ventas, 0)}</td><td><b>{usdM(x.ganancia, 0)}</b></td><td>{x.margen_pct === null || x.margen_pct === undefined ? "—" : pctM(x.margen_pct, 0)}</td><td>{numM(Math.round(x.unidades))}</td><td>{numM(x.modelos)}</td>
-                  </tr>))}</tbody>
+              <div className="met-lbl" style={{ marginBottom: 4 }}>Qué categoría de la web rinde más en la tienda</div>
+              <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>Son las mismas categorías de tu página web. Cada producto de Odoo se ubica por su referencia; los que solo existen en la tienda se ubican por su nombre. Si alguno quedó mal, cámbialo en la lista de productos de abajo. Odoo no se modifica.</div>
+              {nPorClasif > 0 && <AvisoFin>Faltan por ubicar {nPorClasif} modelos ({usdM(r.por_clasificar_ventas, 0)}). Termínalos en la pestaña “Por clasificar”.</AvisoFin>}
+              <table className="met-tabla" style={{ minWidth: 600 }}>
+                <thead><tr>{["Categoría", "% de ventas", "Ventas", "Ganancia bruta", "Margen", "Unidades", "Modelos"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                <tbody>{gruposCat.map(g => (
+                  <Fragment key={g.grupo}>
+                    <tr style={{ background: "rgba(17,17,17,.045)", fontWeight: 800 }}>
+                      <td>{g.grupo}</td>
+                      <td>{pctM(Number(r.ventas) > 0 ? (g.ventas / Number(r.ventas)) * 100 : null, 1)}</td>
+                      <td>{usdM(g.ventas, 0)}</td><td>{usdM(g.ganancia, 0)}</td><td>{g.vcost > 0 ? pctM((g.ganancia / g.vcost) * 100, 0) : "—"}</td><td>{numM(Math.round(g.unidades))}</td><td>{numM(g.modelos)}</td>
+                    </tr>
+                    {g.filas.map(x => (
+                      <tr key={g.grupo + x.categoria_id}>
+                        <td style={{ paddingLeft: 24 }}>{x.categoria}</td>
+                        <td style={{ minWidth: 130 }}><div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}><div style={{ width: 70, height: 6, background: MT.rejilla, borderRadius: 4, overflow: "hidden" }}><div style={{ width: ((Number(x.ventas) / maxCat) * 100) + "%", height: "100%", background: MT.rojo }} /></div>{pctM(x.pct_ventas, 1)}</div></td>
+                        <td>{usdM(x.ventas, 0)}</td><td><b>{usdM(x.ganancia, 0)}</b></td><td>{x.margen_pct === null || x.margen_pct === undefined || Math.abs(Number(x.margen_pct)) > 100 ? "—" : pctM(x.margen_pct, 0)}</td><td>{numM(Math.round(x.unidades))}</td><td>{numM(x.modelos)}</td>
+                      </tr>))}
+                  </Fragment>))}</tbody>
               </table>
             </div>
           )}
