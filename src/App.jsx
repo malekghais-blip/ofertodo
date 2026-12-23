@@ -3523,6 +3523,48 @@ export default function App() {
     showToast(`Flex Pack de ${grupo.nombre} agregado al pedido`);
   };
 
+  // El producto abierto tiene su propio link (/producto/ID) que se queda en la barra del navegador:
+  // así se puede copiar/compartir desde la barra, y el botón "atrás" (o el gesto de volver en el celular)
+  // cierra la ventana del producto en vez de sacar al cliente de la tienda.
+  // Las ofertas (que tienen su propia ventana) no cambian la dirección.
+  const productoAbiertoAntes = useRef(null);
+  useEffect(() => {
+    const antes = productoAbiertoAntes.current;
+    productoAbiertoAntes.current = quickView;
+    try {
+      const enProducto = /^\/producto\/\d+/.test(window.location.pathname);
+      if (quickView && !quickView.__oferta) {
+        const destino = `/producto/${quickView.id}`;
+        if (window.location.pathname !== destino) {
+          if (enProducto) window.history.replaceState(window.history.state, "", destino);
+          else window.history.pushState({ oftProd: true }, "", destino);
+        }
+      } else if (!quickView && antes && !antes.__oferta && enProducto) {
+        // (solo cuando acaba de cerrarse un producto: al entrar por un link directo todavía no hay producto abierto y la dirección no se toca)
+        // Si el link lo agregamos nosotros al abrir, "cerrar" = volver un paso; si el cliente llegó directo por un link, solo se limpia la dirección
+        if (window.history.state && window.history.state.oftProd) window.history.back();
+        else window.history.replaceState(null, "", "/");
+      }
+    } catch (e) {}
+  }, [quickView]);
+
+  // Botón "atrás"/"adelante" del navegador: abre o cierra la ventana del producto según la dirección
+  useEffect(() => {
+    const alNavegar = () => {
+      try {
+        const m = window.location.pathname.match(/^\/producto\/(\d+)/);
+        if (m) {
+          const prod = products.find(p => String(p.id) === m[1]);
+          if (prod) setQuickView(prod);
+        } else {
+          setQuickView(q => (q && !q.__oferta ? null : q));
+        }
+      } catch (e) {}
+    };
+    window.addEventListener("popstate", alNavegar);
+    return () => window.removeEventListener("popstate", alNavegar);
+  }, [products]);
+
   // Cargar datos de Supabase al iniciar
   useEffect(() => {
     // Si volvemos de iniciar sesión con Google, la URL trae el token
@@ -3668,8 +3710,9 @@ export default function App() {
           } else {
             showToast("Ese producto ya no está disponible");
           }
-          // Limpia la URL para que no se quede pegada al navegar (vuelve a la portada)
-          window.history.replaceState(null, "", window.location.origin + "/");
+          // El link del producto se queda en la barra (ver el efecto de arriba); solo se limpia si el producto ya no existe
+          if (!prodEncontrado) window.history.replaceState(null, "", window.location.origin + "/");
+          else if (!coincideRutaLimpia) window.history.replaceState(null, "", `/producto/${prodEncontrado.id}`);
         }
 
         // Resultado de un pago con tarjeta (Powertranz redirige aquí tras el 3D-Secure)
