@@ -467,6 +467,27 @@ function presUnitPrice(product, pres) {
   return Number(product.precio_docena);
 }
 
+// ¿Esta presentación tiene precio real para vender? Un precio vacío, 0, negativo o
+// no numérico significa "NO DISPONIBLE": nunca se muestra como $0 ni se deja agregar
+// al carrito (así un producto sin precio en 3 o 6 piezas no sale "gratis").
+function presVendible(product, pres) {
+  if (!product) return false;
+  const v = presUnitPrice(product, pres);
+  return Number.isFinite(v) && v > 0;
+}
+
+// ¿El producto se puede vender de alguna forma? (al menos una presentación con precio)
+function productoVendible(product) {
+  return presVendible(product, "pieza") || presVendible(product, "media") || presVendible(product, "docena");
+}
+
+// Primera presentación con precio, empezando por la preferida (o null si ninguna).
+function primeraPresVendible(product, preferida) {
+  const orden = preferida ? [preferida, "pieza", "media", "docena"] : ["pieza", "media", "docena"];
+  for (const k of orden) if (presVendible(product, k)) return k;
+  return null;
+}
+
 // ═══════════════════════════════════════════════════════════════
 //  ANALÍTICA — registra eventos de uso del sitio (visitas, clics en
 //  categorías/productos, búsquedas, agregar al carrito) para el panel
@@ -3858,7 +3879,7 @@ function tiempoRestante(fechaFin, ahora = Date.now()) {
 export {
   AppCtx, ORDER_STATUS_ENVIO, ORDER_STATUS_RETIRO, STATUS_COLORS,
   STATUS_ICONS_ENVIO, STATUS_ICONS_RETIRO, LOGO_URL, PRES_PIEZAS,
-  presLabelPlural, presUnitPrice, presToPiezas, parseDistribucion,
+  presLabelPlural, presUnitPrice, presVendible, productoVendible, primeraPresVendible, presToPiezas, parseDistribucion,
   PANAMA_ZONAS, mediaDocenaDesdeDistribucion, COLOR_HEX, colorToHex,
   InvoiceModal, SUPABASE_KEY,
   precioNormalPiezas, piezasDePresentacion, METODOS_PAGO, BadgeMetodoPago, ENVIO_PERFUMES_DEFAULT, normalizarEnvioPerfumes, envioPerfumesAplica, esProductoPerfume, piezasDeLineasPerfume, useEnvioPerfumes, ofertaInfo, ofertaALineaCarrito, prorratearLinea, tiempoRestante,
