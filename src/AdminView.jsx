@@ -4741,7 +4741,7 @@ function rangoPresetMetricas(preset) {
   if (preset === "90") return [sumarDiasISO(hoy, -89), hoy];
   if (preset === "mes") return [primeroMes, hoy];
   if (preset === "mespasado") { const fin = sumarDiasISO(primeroMes, -1); return [fin.slice(0, 8) + "01", fin]; }
-  return ["2026-06-01", hoy];
+  return ["2025-10-01", hoy];
 }
 function escalaBonita(max) {
   if (!(max > 0)) return { top: 1, ticks: [0, 1] };
@@ -11533,7 +11533,10 @@ function AdminView() {
     if (rangoVentas === "anio") return [`${aa}-01-01`, hoyP];
     if (rangoVentas === "personalizado" && fechaPersonalizada) { const d = isoLocal(fechaPersonalizada); return [d, d]; }
     if (rangoVentas === "rango" && rangoInicio && rangoFin) return [isoLocal(rangoInicio), isoLocal(rangoFin)];
-    return ["2026-06-01", hoyP];
+    // "Todo" = desde el principio del negocio. La tienda física (Odoo) tiene ventas desde nov-2025 y
+    // la contabilidad desde oct-2025, así que "Todo" arranca el 1-oct-2025 (antes arrancaba el 1-jun-2026
+    // y dejaba fuera ~$84,700 de ventas de la tienda, por eso "Todo" daba MENOS que "Año").
+    return ["2025-10-01", hoyP];
   })();
 
   // La tienda física tiene historial desde nov-2025 (antes que la web): "todo el tiempo" arranca allí
