@@ -410,6 +410,24 @@ function agruparOfertasPorFlexPack(ofertas) {
   return resultado;
 }
 
+// Ahorro de la presentación ELEGIDA (media docena o docena) frente a comprar esas mismas piezas sueltas.
+// Solo se muestra dentro de la ventana del producto, y solo si esa presentación realmente se puede comprar
+// (tiene precio y alcanza el stock) y el ahorro es real (mínimo $0.50). Si algo no cuadra, devuelve null y no se muestra nada.
+function ahorroPresentacion(product, pres, count) {
+  try {
+    if (!product || (pres !== "media" && pres !== "docena")) return null;
+    if (!presVendible(product, "pieza") || !presVendible(product, pres)) return null;
+    const porUnidad = presToPiezas(pres, 1, product);
+    const respetaStock = (!product.proveedor_id || product.tiene_stock_fisico) && product.stock_actualizado_at;
+    if (respetaStock && stockWeb(product) < porUnidad) return null;
+    const piezas = porUnidad * count;
+    const sueltas = presUnitPrice(product, "pieza") * piezas;
+    const ahorro = Math.round((sueltas - presUnitPrice(product, pres) * count) * 100) / 100;
+    if (!(ahorro >= 0.5)) return null;
+    return { ahorro, pct: Math.round((ahorro / sueltas) * 100), piezas };
+  } catch (e) { return null; }
+}
+
 // Texto descriptivo del desglose (incluye precio por pieza)
 function presBreakdown(pres, count, product) {
   const piezas = presToPiezas(pres, count, product);
@@ -1358,19 +1376,6 @@ function ProductCard({ product }) {
   // Sin precio en la presentación elegida (o en ninguna) => NO se puede comprar: se muestra "No disponible", nunca $0.
   const sinPrecio = !presVendible(product, pres);
   const noVendible = agotadoBloqueado || sinPrecio;
-  // Cuánto se ahorra comprando la docena (o las 6 piezas, en perfumería) frente a comprar las mismas piezas sueltas.
-  // Solo se muestra si ambos precios existen y el ahorro es real (mínimo $0.50); si algo no cuadra, no se muestra nada.
-  const ahorroDocena = (() => {
-    try {
-      if (!presVendible(product, "pieza") || !presVendible(product, "docena")) return null;
-      const piezasDocena = presToPiezas("docena", 1, product);
-      const sueltas = presUnitPrice(product, "pieza") * piezasDocena;
-      const ahorro = Math.round((sueltas - presUnitPrice(product, "docena")) * 100) / 100;
-      if (!(ahorro >= 0.5)) return null;
-      return { ahorro, pct: Math.round((ahorro / sueltas) * 100), etiqueta: product.modalidad_presentacion === "perfumeria" ? "6 piezas" : "la docena" };
-    } catch (e) { return null; }
-  })();
-
   // Aviso de oferta: si este producto está en una oferta vigente, se avisa con una franja discreta bajo el nombre.
   // No cambia el precio ni el total de la tarjeta (el catálogo sigue vendiendo a precio normal): la oferta se compra en la página de Ofertas.
   const ofertaCat = (() => {
@@ -1462,11 +1467,6 @@ function ProductCard({ product }) {
       <div className="oft-prod-body" style={{ padding: 16, display: "flex", flexDirection: "column", flex: 1 }}>
         <div style={{ fontSize: 11, color: GRAY3, fontWeight: 600, marginBottom: 4 }}>REF: {product.referencia || "—"}</div>
         <div className="oft-pcard-name" onClick={() => setQuickView(product)} style={{ marginBottom: 6, cursor: "pointer", overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{product.nombre}</div>
-        {ahorroDocena && !ofertaCat && !agotadoBloqueado && (
-          <div className="oft-pcard-ahorro" title={`Lo que ahorras comprando ${ahorroDocena.etiqueta} frente a comprar las mismas piezas sueltas`} style={{ alignSelf: "flex-start", background: "#E6F6EC", color: "#0A7A3E", fontSize: 12, fontWeight: 800, padding: "4px 10px", borderRadius: 8, marginBottom: 8 }}>
-            Ahorras ${ahorroDocena.ahorro.toFixed(2)}{ahorroDocena.pct >= 5 ? ` (${ahorroDocena.pct}%)` : ""}
-          </div>
-        )}
         {ofertaCat && (
           <button type="button" className="oft-pcard-oferta oft-btn-press" onClick={() => { registrarEvento("clic_oferta_catalogo", product.id, "Aviso de oferta en catálogo"); const it = (campanaActiva?.items || []).find(x => x.id === ofertaCat.id); destinoOferta = { id: ofertaCat.id, campanaId: it ? it.campana_id : null }; setView("ofertas"); }} title="Ver esta oferta" aria-label={`Ver oferta ${ofertaCatSeccion}: ${nombrePresOferta(ofertaCat.pres)} a $${Number(ofertaCat.precio) % 1 === 0 ? Number(ofertaCat.precio) : Number(ofertaCat.precio).toFixed(2)}`}>
             <span className="oft-pco-top">
@@ -1943,6 +1943,14 @@ function ProductModal() {
               </div>
             </div>
             <QtySelector product={product} pres={pres} setPres={setPres} count={count} setCount={setCount} size="big" />
+            {(() => {
+              const ah = ahorroPresentacion(product, pres, count);
+              return ah ? (
+                <div className="oft-qv-ahorro" style={{ marginTop: 10, background: "#E6F6EC", color: "#0A7A3E", fontSize: 13, fontWeight: 800, padding: "8px 12px", borderRadius: 8 }}>
+                  Ahorras ${ah.ahorro.toFixed(2)}{ah.pct >= 5 ? ` (${ah.pct}%)` : ""} frente a comprar {ah.piezas} piezas sueltas
+                </div>
+              ) : null;
+            })()}
             {grupoFlexPack && (
               <div style={{ marginTop: 10 }}><FlexPackBadge onAbrir={() => setMostrarFlexPack(true)} /></div>
             )}
