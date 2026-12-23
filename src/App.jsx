@@ -410,6 +410,39 @@ function agruparOfertasPorFlexPack(ofertas) {
   return resultado;
 }
 
+// ── Panel "Agregado al pedido + Combínalo con estos" ──────────────────────────
+// Veces que el cliente cerró el panel a mano en esta visita: después de 2, deja de aparecer (no estorba a quien compra muchos productos seguidos).
+let descartesPanelAgregado = 0;
+// Último producto abierto desde una sugerencia del panel (para medir cuántas compras vienen de ahí)
+let sugerenciaAbiertaId = null;
+
+// Productos sugeridos: primero los del mismo Flex Pack, luego los de la misma categoría.
+// Solo productos que se pueden comprar ahora (activos, visibles, con precio y con stock) y que no están ya en el pedido.
+function sugerenciasPara(product, products, cart, max = 8) {
+  try {
+    const enCarrito = new Set((cart || []).filter(i => i && i.product).map(i => i.product.id));
+    const comprable = (p) => {
+      if (!p || p.id === product.id || !p.activo || p.visible_web === false || enCarrito.has(p.id)) return false;
+      if (!productoVendible(p)) return false;
+      const respeta = (!p.proveedor_id || p.tiene_stock_fisico) && p.stock_actualizado_at;
+      return !(respeta && stockWeb(p) <= 0);
+    };
+    const orden = (a, b) => (b.imagen_url ? 1 : 0) - (a.imagen_url ? 1 : 0) || a.id - b.id; // primero los que tienen foto; orden estable
+    const mismoPack = product.flexpack_grupo_id ? products.filter(p => comprable(p) && p.flexpack_grupo_id === product.flexpack_grupo_id).sort(orden) : [];
+    const ids = new Set(mismoPack.map(p => p.id));
+    const mismaCat = products.filter(p => comprable(p) && !ids.has(p.id) && p.categoria_id === product.categoria_id).sort(orden);
+    return [...mismoPack, ...mismaCat].slice(0, max);
+  } catch (e) { return []; }
+}
+
+// Precio por pieza más bajo al que se puede comprar ese producto (para mostrar "desde $X c/u")
+function precioPiezaDesde(p) {
+  try {
+    const v = ["pieza", "media", "docena"].filter(k => presVendible(p, k)).map(k => presUnitPrice(p, k) / presToPiezas(k, 1, p));
+    return v.length ? Math.min(...v) : null;
+  } catch (e) { return null; }
+}
+
 // Ahorro de la presentación ELEGIDA (media docena o docena) frente a comprar esas mismas piezas sueltas.
 // Solo se muestra dentro de la ventana del producto, y solo si esa presentación realmente se puede comprar
 // (tiene precio y alcanza el stock) y el ahorro es real (mínimo $0.50). Si algo no cuadra, devuelve null y no se muestra nada.
@@ -1861,7 +1894,7 @@ function ProductModal() {
 
   const handleAdd = () => {
     if (sinPrecio) { showToast("Este producto no está disponible por ahora"); return; }
-    addToCart(product, presToPiezas(pres, count, product), pres, count, "ventana");
+    addToCart(product, presToPiezas(pres, count, product), pres, count, sugerenciaAbiertaId === product.id ? "sugerencia" : "ventana");
     showToast(`${product.nombre} agregado al pedido`);
     setAdded(true);
     setTimeout(() => setAdded(false), 1100);
@@ -1997,6 +2030,59 @@ function ProductModal() {
 // ═══════════════════════════════════════════════════════════════
 //  CARRITO FLOTANTE (FAB)
 // ═══════════════════════════════════════════════════════════════
+function PanelAgregado() {
+  const { agregadoPanel: ap, setAgregadoPanel, cart, setShowCart, setQuickView, user } = useApp();
+  const cerrar = (manual) => { if (manual) descartesPanelAgregado += 1; setAgregadoPanel(null); };
+  // Se cierra solo a los 10 segundos (se reinicia cada vez que se agrega otro producto)
+  useEffect(() => {
+    if (!ap) return;
+    const t = setTimeout(() => setAgregadoPanel(null), 10000);
+    return () => clearTimeout(t);
+  }, [ap?.key]);
+  if (!ap) return null;
+  const numPedido = cart.length;
+  const abrirSugerido = (p) => {
+    registrarEvento("sugerencia_click", p.id, p.nombre, user?.id);
+    sugerenciaAbiertaId = p.id;
+    setAgregadoPanel(null);
+    setQuickView(p);
+  };
+  const verPedido = () => { setAgregadoPanel(null); setQuickView(null); setShowCart(true); };
+  return (
+    <div className="oft-agregado-wrap" style={{ position: "fixed", left: 0, right: 0, bottom: 0, zIndex: 450, display: "flex", justifyContent: "center", pointerEvents: "none" }}>
+      <div className="oft-agregado-in" role="status" style={{ pointerEvents: "auto", width: "100%", maxWidth: 520, background: WHITE, borderRadius: "18px 18px 0 0", boxShadow: "0 -8px 30px rgba(0,0,0,0.18)", padding: "14px 16px calc(14px + env(safe-area-inset-bottom, 0px))" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
+          <span style={{ width: 28, height: 28, borderRadius: "50%", background: "#0A9D4F", display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><CheckCircle2 size={17} color={WHITE} /></span>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontSize: 14, fontWeight: 800 }}>Agregado al pedido</div>
+            <div style={{ fontSize: 12, color: GRAY3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{ap.product.nombre} · {ap.piezas} pieza{ap.piezas === 1 ? "" : "s"} · ${Number(ap.total).toFixed(2)}</div>
+          </div>
+          <button onClick={() => cerrar(true)} aria-label="Cerrar" className="oft-btn-press" style={{ background: GRAY, border: "none", borderRadius: "50%", width: 30, height: 30, display: "inline-flex", alignItems: "center", justifyContent: "center", cursor: "pointer", flexShrink: 0 }}><X size={16} /></button>
+        </div>
+        <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 8 }}>Combínalo con estos</div>
+        <div style={{ display: "flex", gap: 10, overflowX: "auto", paddingBottom: 4, marginBottom: 12, WebkitOverflowScrolling: "touch" }}>
+          {ap.sugerencias.map(p => {
+            const desde = precioPiezaDesde(p);
+            return (
+              <button key={p.id} type="button" onClick={() => abrirSugerido(p)} className="oft-btn-press" style={{ flex: "0 0 104px", textAlign: "left", background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 12, padding: 6, cursor: "pointer" }}>
+                <div style={{ background: GRAY, borderRadius: 8, aspectRatio: "1 / 1", display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden", marginBottom: 6 }}>
+                  {p.imagen_url ? <img src={imagenOptimizada(p.imagen_url, 200)} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "contain" }} /> : <Package size={28} color={GRAY3} strokeWidth={1.4} />}
+                </div>
+                <div style={{ fontSize: 11.5, fontWeight: 700, lineHeight: 1.25, height: 29, overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{p.nombre}</div>
+                {desde !== null && <div style={{ fontSize: 11, color: RED, fontWeight: 800, marginTop: 3 }}>desde ${desde.toFixed(2)} c/u</div>}
+              </button>
+            );
+          })}
+        </div>
+        <div style={{ display: "flex", gap: 10 }}>
+          <button onClick={() => cerrar(true)} className="oft-btn-press" style={{ flex: 1, padding: "12px 10px", borderRadius: 12, border: `1.5px solid ${GRAY2}`, background: WHITE, fontWeight: 800, fontSize: 14, cursor: "pointer" }}>Seguir comprando</button>
+          <button onClick={verPedido} className="oft-btn-press" style={{ flex: 1, padding: "12px 10px", borderRadius: 12, border: "none", background: RED, color: WHITE, fontWeight: 800, fontSize: 14, cursor: "pointer" }}>Ver mi pedido ({numPedido})</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function FloatingCart() {
   const { cart, cartPulse, setShowCart, view } = useApp();
   const [bounce, setBounce] = useState(false);
@@ -3401,6 +3487,7 @@ export default function App() {
   }, [user, pendingCheckout]);
 
   const [cartPulse, setCartPulse] = useState(0);
+  const [agregadoPanel, setAgregadoPanel] = useState(null); // último producto agregado desde el catálogo/ventana + sus sugerencias
 
   // ── OFERTAS: campaña activa + sus ofertas y combos ──
   const [campanaActiva, setCampanaActiva] = useState(null); // { campana, items, combos } | null
@@ -3522,6 +3609,14 @@ export default function App() {
     registrarEvento("agregar_carrito", product.id, product.nombre, user?.id);
     if (origen) registrarEvento("agregar_origen", origen, product.nombre, user?.id);
     trackAgregarCarrito({ id: product.id, nombre: product.nombre, precio: product.precio_pieza, cantidad: qtyFinal });
+    // Panel "Agregado al pedido + Combínalo con estos": solo cuando se agrega desde la tarjeta o la ventana del producto
+    if (origen && descartesPanelAgregado < 2) {
+      const sugerencias = sugerenciasPara(product, products, cart);
+      if (sugerencias.length > 0) {
+        registrarEvento("sugerencias_vistas", product.id, product.nombre, user?.id);
+        setAgregadoPanel({ key: Date.now(), product, piezas: qtyFinal, total: presTotal(product, pres, countFinal), sugerencias });
+      }
+    }
   };
 
   // Un Flex Pack es una línea de carrito DISTINTA a un producto normal -- mezcla
@@ -3557,6 +3652,7 @@ export default function App() {
   useEffect(() => {
     const antes = productoAbiertoAntes.current;
     productoAbiertoAntes.current = quickView;
+    if (!quickView) sugerenciaAbiertaId = null; // al cerrar la ventana, ya no cuenta como "venido de una sugerencia"
     try {
       const enProducto = /^\/producto\/\d+/.test(window.location.pathname);
       if (quickView && !quickView.__oferta) {
@@ -3870,7 +3966,7 @@ export default function App() {
   }, []);
 
   const isAdmin = view === "admin";
-  const ctx = { view, setView, cart, setCart, addToCart, agregarFlexPackAlCarrito, campanaActiva, cargarOfertas, agregarOfertaAlCarrito, sincronizarOfertasCarrito, cartPulse, user, setUser, showLogin, setShowLogin, showRegister, setShowRegister, registerPrefill, setRegisterPrefill, showCart, setShowCart, quickView, setQuickView, pagoResultado, setPagoResultado, catalogCat, setCatalogCat, completeProfile, setCompleteProfile, googleMfaPaso, setGoogleMfaPaso, recuperacionToken, setRecuperacionToken, pendingCheckout, setPendingCheckout, products, setProducts, categories, setCategories, gruposCategorias, setGruposCategorias, banners, setBanners, popups, setPopups, empresas, setEmpresas, sucursales, setSucursales, localesRetiro, setLocalesRetiro, retiroLocalHabilitado, setRetiroLocalHabilitado, flexpackGrupos, loading, showToast };
+  const ctx = { view, setView, cart, setCart, addToCart, agregarFlexPackAlCarrito, campanaActiva, cargarOfertas, agregarOfertaAlCarrito, sincronizarOfertasCarrito, cartPulse, user, setUser, showLogin, setShowLogin, showRegister, setShowRegister, registerPrefill, setRegisterPrefill, showCart, setShowCart, quickView, setQuickView, pagoResultado, setPagoResultado, catalogCat, setCatalogCat, completeProfile, setCompleteProfile, googleMfaPaso, setGoogleMfaPaso, recuperacionToken, setRecuperacionToken, pendingCheckout, setPendingCheckout, products, setProducts, categories, setCategories, gruposCategorias, setGruposCategorias, banners, setBanners, popups, setPopups, empresas, setEmpresas, sucursales, setSucursales, localesRetiro, setLocalesRetiro, retiroLocalHabilitado, setRetiroLocalHabilitado, flexpackGrupos, loading, showToast, agregadoPanel, setAgregadoPanel };
 
   return (
     <AppCtx.Provider value={ctx}>
@@ -3962,6 +4058,8 @@ export default function App() {
         @keyframes badgePulse { 0% { box-shadow: 0 0 0 0 rgba(227,30,36,0.5); } 100% { box-shadow: 0 0 0 10px rgba(227,30,36,0); } }
         @keyframes toastIn { from { opacity: 0; transform: translateX(-50%) translateY(-16px); } to { opacity: 1; transform: translateX(-50%) translateY(0); } }
         .oft-toast-in { animation: toastIn 0.3s ease both; }
+        @keyframes oftAgregadoIn { from { transform: translateY(100%); } to { transform: translateY(0); } }
+        @media (prefers-reduced-motion: no-preference) { .oft-agregado-in { animation: oftAgregadoIn 0.28s cubic-bezier(0.16,1,0.3,1) both; } }
         @keyframes qvPop { 0% { opacity: 0; transform: scale(0.88); } 100% { opacity: 1; transform: scale(1); } }
         .oft-qv-pop { animation: qvPop 0.28s cubic-bezier(0.34,1.4,0.5,1) both; }
         @keyframes fadeInUp { 0% { opacity: 0; transform: translateY(8px); } 100% { opacity: 1; transform: translateY(0); } }
@@ -4265,6 +4363,7 @@ export default function App() {
         {quickView && <ProductModal />}
         {!isAdmin && <PopupPromocional />}
         {!isAdmin && <FloatingCart />}
+        {!isAdmin && <PanelAgregado />}
         <Toast msg={toastMsg} />
       </div>
     </AppCtx.Provider>
