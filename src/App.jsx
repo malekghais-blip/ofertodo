@@ -19,7 +19,7 @@ import {
   idVisitante, registrarEvento, obtenerTokenRecaptcha, notaFragancia,
   cargarMetaPixel, cargarGooglePixel, trackVerProducto, trackAgregarCarrito, trackIniciarCheckout, trackCompra,
   imagenOptimizada, mediaDocenaDesdeDistribucion, parseDistribucion, presLabelPlural, presToPiezas,
-  presUnitPrice, sb, useApp, useLockBodyScroll,
+  presUnitPrice, presVendible, productoVendible, primeraPresVendible, sb, useApp, useLockBodyScroll,
   ofertaInfo, ofertaALineaCarrito, prorratearLinea, tiempoRestante, ofertasVigentesDeProducto,
   envioPerfumesAplica, useEnvioPerfumes, stockWeb,
 } from "./shared.jsx";
@@ -37,7 +37,7 @@ const PagoResultadoView = lazy(() => import("./VistasTienda.jsx").then(m => ({ d
 // Las pantallas de compra se descargan en segundo plano unos segundos despues de abrir la tienda,
 // para que al ir a pagar ya esten listas y la primera carga sea mas liviana.
 if (typeof window !== "undefined") setTimeout(() => { import("./VistasTienda.jsx").catch(() => {}); }, 4000);
-import { cartItemLabel, cartItemTotal, calcPrice, presTotal, WA_NUMBER } from "./tiendaComun.jsx";
+import { cartItemLabel, cartItemTotal, cartItemInvalido, calcPrice, presTotal, WA_NUMBER } from "./tiendaComun.jsx";
 
                         // ← Tu número WhatsApp
 const FLEXPACK_ICON_ORIGINAL = "https://esezhctdiucwovbvxmou.supabase.co/storage/v1/object/public/brand/flex-pack/flex-pack-icon.png";
@@ -863,8 +863,11 @@ function QtySelector({ product, pres, setPres, count, setCount, size = "normal" 
   // Aplica reglas de stock si es producto propio, O si es de proveedor pero ya lo tenemos en stock físico
   const respetaStockQty = (!product.proveedor_id || product.tiene_stock_fisico) && product.stock_actualizado_at;
   const stockConocido = respetaStockQty ? stockWeb(product) : null;
-  const docenaDeshabilitada = stockConocido !== null && stockConocido < piezasDocena;
-  const mediaDeshabilitada = stockConocido !== null && stockConocido < piezasMedia;
+  const sinPrecioPieza = !presVendible(product, "pieza");
+  const sinPrecioMedia = !presVendible(product, "media");
+  const sinPrecioDocena = !presVendible(product, "docena");
+  const docenaDeshabilitada = sinPrecioDocena || (stockConocido !== null && stockConocido < piezasDocena);
+  const mediaDeshabilitada = sinPrecioMedia || (stockConocido !== null && stockConocido < piezasMedia);
 
   // Cuántas unidades de la presentación ELEGIDA caben en el stock real -- así el
   // botón "+" nunca deja seleccionar más de lo que hay, en vez de solo avisar
@@ -889,7 +892,7 @@ function QtySelector({ product, pres, setPres, count, setCount, size = "normal" 
   };
 
   const presentaciones = [
-    { key: "pieza", label: "Pieza", precio: Number(product.precio_pieza), porPieza: Number(product.precio_pieza), disabled: false },
+    { key: "pieza", label: "Pieza", precio: Number(product.precio_pieza), porPieza: Number(product.precio_pieza), disabled: sinPrecioPieza },
     { key: "media", label: etiquetaMedia, precio: Number(product.precio_media_docena), porPieza: Number(product.precio_media_docena) / piezasMedia, disabled: mediaDeshabilitada },
     { key: "docena", label: etiquetaDocena, precio: Number(product.precio_docena), porPieza: Number(product.precio_docena) / piezasDocena, disabled: docenaDeshabilitada },
   ];
@@ -903,12 +906,18 @@ function QtySelector({ product, pres, setPres, count, setCount, size = "normal" 
   useLayoutEffect(() => {
     const actual = presentaciones.find(p => p.key === pres);
     if (actual?.disabled) {
-      const siguiente = (pres === "docena" && !mediaDeshabilitada) ? "media" : "pieza";
-      setPres(siguiente);
-      setCount(1); // mismo comportamiento que un cambio manual de presentación
+      // Orden de preferencia: la más cercana a la elegida, luego las demás; si ninguna
+      // está disponible (sin precio o sin stock) vuelve a "pieza" y el botón de agregar
+      // queda en "No disponible" / "Agotado".
+      const orden = pres === "docena" ? ["media", "pieza"] : pres === "media" ? ["pieza", "docena"] : ["media", "docena"];
+      const siguiente = orden.find(k => !presentaciones.find(p => p.key === k)?.disabled) || "pieza";
+      if (siguiente !== pres) {
+        setPres(siguiente);
+        setCount(1); // mismo comportamiento que un cambio manual de presentación
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pres, docenaDeshabilitada, mediaDeshabilitada]);
+  }, [pres, docenaDeshabilitada, mediaDeshabilitada, sinPrecioPieza]);
 
   return (
     <div>
@@ -1047,9 +1056,12 @@ function PanelFlexPack({ grupo, onClose }) {
   // Cuánto se podría llegar a juntar entre TODOS los productos de una
   // modalidad, como máximo -- si un producto no tiene stock sincronizado (es
   // "bajo pedido"), cuenta como ilimitado.
-  const calcularStockMaximo = (modalidad) => {
+  const calcularStockMaximo = (modalidad, pres) => {
+    // Solo cuentan los productos que SÍ tienen precio en esa presentación (3/6 piezas o ½ docena/docena):
+    // un producto sin precio no se puede meter a un Flex Pack, porque saldría gratis.
     const productosDeEsaModalidad = todosLosProductosDelGrupo.filter(p =>
-      modalidad === "perfumeria" ? p.modalidad_presentacion === "perfumeria" : p.modalidad_presentacion !== "perfumeria"
+      (modalidad === "perfumeria" ? p.modalidad_presentacion === "perfumeria" : p.modalidad_presentacion !== "perfumeria")
+      && presVendible(p, pres)
     );
     return productosDeEsaModalidad.reduce((suma, p) => {
       if (suma === Infinity) return suma;
@@ -1059,12 +1071,13 @@ function PanelFlexPack({ grupo, onClose }) {
   };
 
   const productosDelGrupo = targetElegido ? todosLosProductosDelGrupo.filter(p =>
-    targetElegido.modalidad === "perfumeria" ? p.modalidad_presentacion === "perfumeria" : p.modalidad_presentacion !== "perfumeria"
+    (targetElegido.modalidad === "perfumeria" ? p.modalidad_presentacion === "perfumeria" : p.modalidad_presentacion !== "perfumeria")
+    && presVendible(p, targetElegido.pres)
   ) : [];
 
   // Si ni sumando todo el stock de este grupo alcanza la meta elegida, no tiene
   // caso dejar que el cliente empiece a armarlo -- se avisa de una vez.
-  const stockMaximoTotal = targetElegido ? calcularStockMaximo(targetElegido.modalidad) : Infinity;
+  const stockMaximoTotal = targetElegido ? calcularStockMaximo(targetElegido.modalidad, targetElegido.pres) : Infinity;
   const sinStockSuficiente = targetElegido ? stockMaximoTotal < targetElegido.piezas : false;
 
   const totalPiezas = Object.values(cantidades).reduce((s, c) => s + c, 0);
@@ -1114,6 +1127,8 @@ function PanelFlexPack({ grupo, onClose }) {
 
   const confirmar = () => {
     if (!completo) return;
+    // Seguro extra: nunca se agrega un Flex Pack con precio 0 o inválido.
+    if (!(Number(precioActual) > 0)) { showToast("Este Flex Pack no está disponible por ahora"); return; }
     agregarFlexPackAlCarrito(grupo, cantidades, productosDelGrupo, precioActual, totalPiezas);
     onClose();
   };
@@ -1140,7 +1155,7 @@ function PanelFlexPack({ grupo, onClose }) {
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               {opciones.map((op, i) => {
-                const alcanza = calcularStockMaximo(op.modalidad) >= op.piezas;
+                const alcanza = calcularStockMaximo(op.modalidad, op.pres) >= op.piezas;
                 return (
                   <button key={op.etiqueta} onClick={() => alcanza && elegirTarget(op)} disabled={!alcanza} className="oft-btn-press oft-flexpack-track-card" style={{ animationDelay: `${0.05 + i * 0.05}s`, opacity: alcanza ? 1 : 0.55, cursor: alcanza ? "pointer" : "not-allowed" }}>
                     <div className="oft-flexpack-track-num" style={!alcanza ? { background: GRAY2, color: GRAY3, boxShadow: "none" } : undefined}>{op.piezas}</div>
@@ -1340,6 +1355,9 @@ function ProductCard({ product }) {
   // se maneja yendo a comprarle al proveedor cuando llega el pedido.
   const respetaStock = (!product.proveedor_id || product.tiene_stock_fisico);
   const agotadoBloqueado = respetaStock && product.stock_actualizado_at && stockWeb(product) <= 0;
+  // Sin precio en la presentación elegida (o en ninguna) => NO se puede comprar: se muestra "No disponible", nunca $0.
+  const sinPrecio = !presVendible(product, pres);
+  const noVendible = agotadoBloqueado || sinPrecio;
 
   // Aviso de oferta: si este producto está en una oferta vigente, se avisa con una franja discreta bajo el nombre.
   // No cambia el precio ni el total de la tarjeta (el catálogo sigue vendiendo a precio normal): la oferta se compra en la página de Ofertas.
@@ -1379,6 +1397,7 @@ function ProductCard({ product }) {
   };
 
   const handleAdd = (e) => {
+    if (sinPrecio) { showToast("Este producto no está disponible por ahora"); return; }
     const piezas = presToPiezas(pres, count, product);
     addToCart(product, piezas, pres, count);
     showToast(`${product.nombre} agregado al pedido`);
@@ -1457,7 +1476,7 @@ function ProductCard({ product }) {
             <span style={{ fontSize: 13, fontWeight: 800, paddingBottom: 2 }}>Elige cómo comprar</span>
             <div style={{ textAlign: "right", marginLeft: "auto" }}>
               <div style={{ fontSize: 10, fontWeight: 800, color: GRAY3, marginBottom: 3 }}>Total</div>
-              <span className="oft-pcard-total">${Number(total).toFixed(2)}</span>
+              <span className="oft-pcard-total">{sinPrecio ? "No disponible" : `$${Number(total).toFixed(2)}`}</span>
             </div>
           </div>
           <QtySelector product={product} pres={pres} setPres={setPres} count={count} setCount={setCount} />
@@ -1471,7 +1490,7 @@ function ProductCard({ product }) {
             </div>
           ) : (
             <div style={{ fontSize: 11, color: GRAY3, background: GRAY, borderRadius: 6, padding: "6px 10px", display: "flex", alignItems: "center", gap: 5, marginTop: 8, minHeight: 30 }}>
-              <Sparkles size={12} style={{ flexShrink: 0 }} /> <span>{presBreakdown(pres, count, product)}</span>
+              <Sparkles size={12} style={{ flexShrink: 0 }} /> <span>{sinPrecio ? "Este producto no está disponible por ahora" : presBreakdown(pres, count, product)}</span>
             </div>
           )}
           <DistribucionInfo product={product} pres={pres} count={count} />
@@ -1484,8 +1503,8 @@ function ProductCard({ product }) {
           </button>
         ) : (
         <div className="oft-pcard-actions" style={{ display: "flex", gap: 8 }}>
-          <button ref={btnRef} className="oft-pcard-add oft-btn-press" disabled={agotadoBloqueado} style={{ background: agotadoBloqueado ? GRAY3 : (added ? "#0A9D4F" : RED), cursor: agotadoBloqueado ? "not-allowed" : "pointer", opacity: agotadoBloqueado ? 0.7 : 1 }} onClick={agotadoBloqueado ? undefined : handleAdd}>
-            {agotadoBloqueado ? "Agotado" : added ? <><CheckCircle2 size={16} className="oft-check-pop" /> ¡Agregado!</> : <><Plus size={16} strokeWidth={2.8} /> Agregar</>}
+          <button ref={btnRef} className="oft-pcard-add oft-btn-press" disabled={noVendible} style={{ background: noVendible ? GRAY3 : (added ? "#0A9D4F" : RED), cursor: noVendible ? "not-allowed" : "pointer", opacity: noVendible ? 0.7 : 1 }} onClick={noVendible ? undefined : handleAdd}>
+            {agotadoBloqueado ? "Agotado" : sinPrecio ? "No disponible" : added ? <><CheckCircle2 size={16} className="oft-check-pop" /> ¡Agregado!</> : <><Plus size={16} strokeWidth={2.8} /> Agregar</>}
           </button>
           <button className="oft-pcard-sq oft-btn-press" title="Consultar por WhatsApp" onClick={() => { registrarEvento("consulta_whatsapp", product.id, "Interés en producto"); let m = `Hola Ofertodo, me interesa: ${product.nombre}`; if (product.referencia) m += ` (Ref: ${product.referencia})`; m += `\n\nVer producto: ${window.location.origin}/producto/${product.id}`; window.open(`https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(m)}`, "_blank"); }}><MessageCircle size={18} /></button>
           <button className="oft-pcard-sq gray oft-btn-press" title="Compartir producto" onClick={() => compartirProducto(product, showToast)}><Share2 size={16} /></button>
@@ -1800,6 +1819,9 @@ function ProductModal() {
   const imgUrl = product.imagen_url ? imagenOptimizada(product.imagen_url, 700) : null;
   const respetaStock = (!product.proveedor_id || product.tiene_stock_fisico);
   const agotadoBloqueado = respetaStock && product.stock_actualizado_at && stockWeb(product) <= 0;
+  // Sin precio en la presentación elegida => NO se puede comprar: se muestra "No disponible", nunca $0.
+  const sinPrecio = !presVendible(product, pres);
+  const noVendible = agotadoBloqueado || sinPrecio;
 
   const tieneVariantes = (product.tiene_tallas && (product.tallas || "").trim()) || (product.tiene_colores && (product.colores || "").trim());
   const modoConsulta = pres === "pieza" && tieneVariantes && !product.venta_por_unidad;
@@ -1820,6 +1842,7 @@ function ProductModal() {
   };
 
   const handleAdd = () => {
+    if (sinPrecio) { showToast("Este producto no está disponible por ahora"); return; }
     addToCart(product, presToPiezas(pres, count, product), pres, count);
     showToast(`${product.nombre} agregado al pedido`);
     setAdded(true);
@@ -1898,7 +1921,7 @@ function ProductModal() {
               <span style={{ fontSize: 15, fontWeight: 700 }}>Elige como comprar</span>
               <div style={{ textAlign: "right" }}>
                 <div style={{ fontSize: 10, fontWeight: 700, color: GRAY3, letterSpacing: 0.5 }}>TOTAL</div>
-                <span style={{ fontSize: 24, color: RED, fontWeight: 900, lineHeight: 1 }}>${Number(total).toFixed(2)}</span>
+                <span style={{ fontSize: 24, color: RED, fontWeight: 900, lineHeight: 1 }}>{sinPrecio ? "No disponible" : `$${Number(total).toFixed(2)}`}</span>
               </div>
             </div>
             <QtySelector product={product} pres={pres} setPres={setPres} count={count} setCount={setCount} size="big" />
@@ -1911,7 +1934,7 @@ function ProductModal() {
               </div>
             ) : (
               <div style={{ fontSize: 12, color: GRAY3, background: WHITE, borderRadius: 8, padding: "8px 12px", display: "flex", alignItems: "center", gap: 6, marginTop: 12 }}>
-                <Sparkles size={13} /> {presBreakdown(pres, count, product)}
+                <Sparkles size={13} /> {sinPrecio ? "Este producto no está disponible por ahora" : presBreakdown(pres, count, product)}
               </div>
             )}
             <DistribucionInfo key={product?.id} product={product} pres={pres} count={count} />
@@ -1930,8 +1953,8 @@ function ProductModal() {
             </button>
           ) : (
           <div style={{ display: "flex", gap: 10 }}>
-            <button className="oft-btn-press" disabled={agotadoBloqueado} style={{ ...S.btnRed, flex: 1, justifyContent: "center", padding: 14, fontSize: 15, background: agotadoBloqueado ? GRAY3 : (added ? "#25D366" : RED), transition: "background 0.3s", cursor: agotadoBloqueado ? "not-allowed" : "pointer", opacity: agotadoBloqueado ? 0.7 : 1 }} onClick={agotadoBloqueado ? undefined : handleAdd}>
-              {agotadoBloqueado ? "Agotado" : added ? <><CheckCircle2 size={17} className="oft-check-pop" /> ¡Agregado!</> : <><Plus size={16} strokeWidth={2.5} /> Agregar al pedido</>}
+            <button className="oft-btn-press" disabled={noVendible} style={{ ...S.btnRed, flex: 1, justifyContent: "center", padding: 14, fontSize: 15, background: noVendible ? GRAY3 : (added ? "#25D366" : RED), transition: "background 0.3s", cursor: noVendible ? "not-allowed" : "pointer", opacity: noVendible ? 0.7 : 1 }} onClick={noVendible ? undefined : handleAdd}>
+              {agotadoBloqueado ? "Agotado" : sinPrecio ? "No disponible" : added ? <><CheckCircle2 size={17} className="oft-check-pop" /> ¡Agregado!</> : <><Plus size={16} strokeWidth={2.5} /> Agregar al pedido</>}
             </button>
             <button className="oft-btn-press" style={{ ...S.btnWA, padding: "14px 16px" }} onClick={() => { registrarEvento("consulta_whatsapp", product.id, "Interés en producto"); let m = `Hola Ofertodo, me interesa: ${product.nombre}`; if (product.referencia) m += ` (Ref: ${product.referencia})`; m += `\n\nVer producto: ${window.location.origin}/producto/${product.id}`; window.open(`https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(m)}`, "_blank"); }}><MessageCircle size={18} /></button>
             <button className="oft-btn-press" style={{ ...S.btnWA, padding: "14px 16px", background: GRAY2, color: BLACK }} title="Compartir producto" onClick={() => compartirProducto(product, showToast)}><Share2 size={18} /></button>
@@ -2663,6 +2686,8 @@ function OfertasView() {
 function CartModal() {
   const { cart, setCart, setShowCart, user, setShowLogin, setView, setPendingCheckout } = useApp();
   const total = cart.reduce((s, i) => s + cartItemTotal(i), 0);
+  // Líneas sin precio válido: se muestran como "No disponible" y bloquean el pedido hasta quitarlas.
+  const hayInvalidas = cart.some(cartItemInvalido);
 
   return (
     <div className="oft-overlay" style={S.overlay} onClick={() => setShowCart(false)}>
@@ -2701,7 +2726,7 @@ function CartModal() {
                     <div style={{ fontSize: 11.5, color: GRAY3, lineHeight: 1.5 }}>
                       {item.items.map((it, i) => <span key={i}>{it.cantidad}× {it.nombre}{i < item.items.length - 1 ? ", " : ""}</span>)}
                     </div>
-                    <div style={{ fontSize: 12, color: GRAY3, marginTop: 2 }}>{cartItemLabel(item)} · ${cartItemTotal(item).toFixed(2)}</div>
+                    <div style={{ fontSize: 12, color: GRAY3, marginTop: 2 }}>{cartItemLabel(item)} · {cartItemInvalido(item) ? <b style={{ color: RED }}>No disponible · quítalo para continuar</b> : `$${cartItemTotal(item).toFixed(2)}`}</div>
                   </div>
                   <button onClick={() => setCart(cart.filter((_, i) => i !== idx))} style={{ background: "none", border: "none", color: RED, cursor: "pointer", display: "flex", flexShrink: 0 }}><Trash2 size={18} /></button>
                 </div>
@@ -2713,7 +2738,7 @@ function CartModal() {
                 }
                 <div style={{ flex: 1 }}>
                   <div style={{ fontWeight: 700, fontSize: 14 }}>{item.product.nombre}</div>
-                  <div style={{ fontSize: 12, color: GRAY3 }}>{cartItemLabel(item)} · ${cartItemTotal(item).toFixed(2)}</div>
+                  <div style={{ fontSize: 12, color: GRAY3 }}>{cartItemLabel(item)} · {cartItemInvalido(item) ? <b style={{ color: RED }}>No disponible · quítalo para continuar</b> : `$${cartItemTotal(item).toFixed(2)}`}</div>
                 </div>
                 <button onClick={() => setCart(cart.filter((_, i) => i !== idx))} style={{ background: "none", border: "none", color: RED, cursor: "pointer", display: "flex" }}><Trash2 size={18} /></button>
               </div>
@@ -2722,8 +2747,14 @@ function CartModal() {
             <div style={{ display: "flex", justifyContent: "space-between", padding: "16px 0", fontWeight: 900, fontSize: 18 }}>
               <span>Total</span><span style={{ color: RED }}>${total.toFixed(2)}</span>
             </div>
-            <button style={{ ...S.btnRed, width: "100%", justifyContent: "center", padding: 14, fontSize: 15 }}
-              onClick={() => { setShowCart(false); setView("checkout"); }}>
+            {hayInvalidas && (
+              <div style={{ background: "#FFF0EF", border: `1px solid ${RED}`, color: RED, borderRadius: 10, padding: "10px 12px", fontSize: 12.5, fontWeight: 700, marginBottom: 10, lineHeight: 1.4 }}>
+                Hay productos sin precio disponible. Quítalos de tu pedido para poder continuar.
+              </div>
+            )}
+            <button style={{ ...S.btnRed, width: "100%", justifyContent: "center", padding: 14, fontSize: 15, opacity: hayInvalidas ? 0.5 : 1, cursor: hayInvalidas ? "not-allowed" : "pointer" }}
+              disabled={hayInvalidas}
+              onClick={() => { if (hayInvalidas) return; setShowCart(false); setView("checkout"); }}>
               Finalizar Pedido →
             </button>
             {!user && (
@@ -2731,8 +2762,10 @@ function CartModal() {
                 Compra sin crear cuenta · <span style={{ color: RED, fontWeight: 700, cursor: "pointer" }} onClick={() => { setShowCart(false); setPendingCheckout(true); setShowLogin(true); }}>Ya tengo cuenta</span>
               </div>
             )}
-            <button style={{ ...S.btnWA, width: "100%", justifyContent: "center", padding: 12, marginTop: 10 }}
+            <button style={{ ...S.btnWA, width: "100%", justifyContent: "center", padding: 12, marginTop: 10, opacity: hayInvalidas ? 0.5 : 1, cursor: hayInvalidas ? "not-allowed" : "pointer" }}
+              disabled={hayInvalidas}
               onClick={() => {
+                if (hayInvalidas) return;
                 registrarEvento("consulta_whatsapp", null, "Pedido desde el carrito");
                 const lineas = cart.map((i, idx) => {
                   if (i.esOferta) {
@@ -3218,7 +3251,12 @@ export default function App() {
 
   // El carrito se guarda en el navegador para que NO se pierda al iniciar sesión o recargar
   const [cart, setCart] = useState(() => {
-    try { const g = localStorage.getItem("oft_cart"); return g ? JSON.parse(g) : []; } catch(e) { return []; }
+    try {
+      const g = localStorage.getItem("oft_cart");
+      const guardado = g ? JSON.parse(g) : [];
+      // Saneo: si un pedido guardado en el navegador trae una línea sin precio válido ($0), se descarta.
+      return Array.isArray(guardado) ? guardado.filter(i => !cartItemInvalido(i)) : [];
+    } catch(e) { return []; }
   });
 
   // Usuario persiste en localStorage para no perder la sesión al hacer refresh
@@ -3420,6 +3458,8 @@ export default function App() {
   };
 
   const addToCart = (product, qty, pres = "pieza", count = qty) => {
+    // Sin precio en esa presentación = NO disponible: no entra al carrito (evita pedidos a $0).
+    if (!presVendible(product, pres)) { showToast("Este producto no está disponible en esa presentación"); return; }
     let qtyFinal = qty, countFinal = count;
     // No dejar agregar más de lo que hay en stock real (cuando el stock está
     // sincronizado con Odoo) -- se suma lo que ya tiene el carrito de este
@@ -3462,6 +3502,7 @@ export default function App() {
   // docena/docena -- no hay un precio fijo de grupo.
   const agregarFlexPackAlCarrito = (grupo, cantidades, productosDelGrupo, precioTotal, totalPiezas) => {
     if (precioTotal == null || !totalPiezas) return;
+    if (!Number.isFinite(Number(precioTotal)) || Number(precioTotal) <= 0) { showToast("Este Flex Pack no está disponible por ahora"); return; }
     const items = Object.entries(cantidades)
       .filter(([, cantidad]) => cantidad > 0)
       .map(([productId, cantidad]) => {
