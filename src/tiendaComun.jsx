@@ -56,6 +56,17 @@ export function cartItemTotal(item) {
   return calcPrice(item.product, item.qty); // compatibilidad con items viejos
 }
 
+// ¿Esta línea del carrito NO tiene un precio válido (vacío, 0, negativo)? Una línea así nunca debe
+// cobrarse: el carrito la marca "No disponible" y el pedido no deja continuar hasta quitarla.
+export function cartItemInvalido(item) {
+  try {
+    if (!item) return true;
+    if (item.esOferta) return !(Number(item.precioUnidad) > 0) || !(Number(item.unidades) > 0);
+    if (item.esFlexPack) return !(Number(item.precioTotal) > 0);
+    return !(cartItemTotal(item) > 0);
+  } catch (e) { return true; }
+}
+
 export function cartItemLabel(item) {
   if (item.esOferta) return `${item.unidades} ${item.tipo === "combo" ? (item.unidades === 1 ? "combo" : "combos") : (item.unidades === 1 ? "oferta" : "ofertas")} · ${item.qty} pzs`;
   if (item.esFlexPack) return `Flex Pack · ${item.totalPiezas} piezas`;
