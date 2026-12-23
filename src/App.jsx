@@ -1399,7 +1399,7 @@ function ProductCard({ product }) {
   const handleAdd = (e) => {
     if (sinPrecio) { showToast("Este producto no está disponible por ahora"); return; }
     const piezas = presToPiezas(pres, count, product);
-    addToCart(product, piezas, pres, count);
+    addToCart(product, piezas, pres, count, "tarjeta");
     showToast(`${product.nombre} agregado al pedido`);
     // feedback visual en el botón
     setAdded(true);
@@ -1843,7 +1843,7 @@ function ProductModal() {
 
   const handleAdd = () => {
     if (sinPrecio) { showToast("Este producto no está disponible por ahora"); return; }
-    addToCart(product, presToPiezas(pres, count, product), pres, count);
+    addToCart(product, presToPiezas(pres, count, product), pres, count, "ventana");
     showToast(`${product.nombre} agregado al pedido`);
     setAdded(true);
     setTimeout(() => setAdded(false), 1100);
@@ -3457,7 +3457,8 @@ export default function App() {
     }));
   };
 
-  const addToCart = (product, qty, pres = "pieza", count = qty) => {
+  // "origen" dice desde dónde se agregó (tarjeta del catálogo o ventana del producto): solo sirve para medir, no cambia nada del carrito
+  const addToCart = (product, qty, pres = "pieza", count = qty, origen = null) => {
     // Sin precio en esa presentación = NO disponible: no entra al carrito (evita pedidos a $0).
     if (!presVendible(product, pres)) { showToast("Este producto no está disponible en esa presentación"); return; }
     let qtyFinal = qty, countFinal = count;
@@ -3493,6 +3494,7 @@ export default function App() {
     });
     setCartPulse(p => p + 1); // dispara animación del carrito
     registrarEvento("agregar_carrito", product.id, product.nombre, user?.id);
+    if (origen) registrarEvento("agregar_origen", origen, product.nombre, user?.id);
     trackAgregarCarrito({ id: product.id, nombre: product.nombre, precio: product.precio_pieza, cantidad: qtyFinal });
   };
 
