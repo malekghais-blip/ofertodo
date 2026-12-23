@@ -1358,6 +1358,18 @@ function ProductCard({ product }) {
   // Sin precio en la presentación elegida (o en ninguna) => NO se puede comprar: se muestra "No disponible", nunca $0.
   const sinPrecio = !presVendible(product, pres);
   const noVendible = agotadoBloqueado || sinPrecio;
+  // Cuánto se ahorra comprando la docena (o las 6 piezas, en perfumería) frente a comprar las mismas piezas sueltas.
+  // Solo se muestra si ambos precios existen y el ahorro es real (mínimo $0.50); si algo no cuadra, no se muestra nada.
+  const ahorroDocena = (() => {
+    try {
+      if (!presVendible(product, "pieza") || !presVendible(product, "docena")) return null;
+      const piezasDocena = presToPiezas("docena", 1, product);
+      const sueltas = presUnitPrice(product, "pieza") * piezasDocena;
+      const ahorro = Math.round((sueltas - presUnitPrice(product, "docena")) * 100) / 100;
+      if (!(ahorro >= 0.5)) return null;
+      return { ahorro, pct: Math.round((ahorro / sueltas) * 100), etiqueta: product.modalidad_presentacion === "perfumeria" ? "6 piezas" : "la docena" };
+    } catch (e) { return null; }
+  })();
 
   // Aviso de oferta: si este producto está en una oferta vigente, se avisa con una franja discreta bajo el nombre.
   // No cambia el precio ni el total de la tarjeta (el catálogo sigue vendiendo a precio normal): la oferta se compra en la página de Ofertas.
@@ -1429,7 +1441,7 @@ function ProductCard({ product }) {
 
   return (
     <>
-    <div data-prod-card className="oft-pcard" style={{ ...S.prodCard, border: undefined, borderRadius: undefined, boxShadow: undefined }}>
+    <div data-prod-card className="oft-pcard" style={{ ...S.prodCard, border: undefined, borderRadius: undefined, boxShadow: undefined, ...(agotadoBloqueado ? { opacity: 0.75 } : null) }}>
       <div data-prod-img onClick={() => setQuickView(product)} title="Ver detalle" style={{ background: GRAY, aspectRatio: "1 / 1", width: "100%", display: "flex", alignItems: "center", justifyContent: "center", position: "relative", overflow: "hidden", cursor: "pointer" }}>
         {imgUrl
           ? <img src={imgUrl} alt={product.nombre} loading="lazy" decoding="async" style={{ width: "100%", height: "100%", objectFit: "contain" }} />
@@ -1437,7 +1449,7 @@ function ProductCard({ product }) {
         }
         {product.badge && <span className="oft-ptag oft-ptag-badge" style={{ position: "absolute", top: 10, left: 10, background: RED, color: WHITE, fontSize: 11, fontWeight: 800, padding: "4px 10px", borderRadius: 10, display: "inline-flex", alignItems: "center", gap: 4 }}><Sparkles size={11} /> {product.badge}</span>}
         {/* Indicador de stock — solo se muestra si el producto está sincronizado con Odoo */}
-        {product.stock_actualizado_at && (
+        {product.stock_actualizado_at && !agotadoBloqueado && (
           stockWeb(product) <= 0
             ? <span className="oft-ptag oft-ptag-stock" style={{ position: "absolute", top: 10, right: 10, background: "#721C24", color: WHITE, fontSize: 11, fontWeight: 800, padding: "4px 10px", borderRadius: 10 }}>Agotado</span>
             : stockWeb(product) <= 5
@@ -1445,10 +1457,16 @@ function ProductCard({ product }) {
               : null
         )}
         <span className="oft-ptag oft-ptag-ver" style={{ position: "absolute", bottom: 8, right: 8, background: "rgba(0,0,0,0.55)", color: WHITE, fontSize: 10, fontWeight: 700, padding: "3px 8px", borderRadius: 12, display: "inline-flex", alignItems: "center", gap: 4 }}><Search size={11} /> Ver</span>
+        {agotadoBloqueado && <div className="oft-pcard-agotado" style={{ position: "absolute", inset: 0, background: "rgba(255,255,255,0.7)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 900, fontSize: 20, letterSpacing: 2, color: "#333" }}>AGOTADO</div>}
       </div>
       <div className="oft-prod-body" style={{ padding: 16, display: "flex", flexDirection: "column", flex: 1 }}>
         <div style={{ fontSize: 11, color: GRAY3, fontWeight: 600, marginBottom: 4 }}>REF: {product.referencia || "—"}</div>
         <div className="oft-pcard-name" onClick={() => setQuickView(product)} style={{ marginBottom: 6, cursor: "pointer", overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{product.nombre}</div>
+        {ahorroDocena && !ofertaCat && !agotadoBloqueado && (
+          <div className="oft-pcard-ahorro" title={`Lo que ahorras comprando ${ahorroDocena.etiqueta} frente a comprar las mismas piezas sueltas`} style={{ alignSelf: "flex-start", background: "#E6F6EC", color: "#0A7A3E", fontSize: 12, fontWeight: 800, padding: "4px 10px", borderRadius: 8, marginBottom: 8 }}>
+            Ahorras ${ahorroDocena.ahorro.toFixed(2)}{ahorroDocena.pct >= 5 ? ` (${ahorroDocena.pct}%)` : ""}
+          </div>
+        )}
         {ofertaCat && (
           <button type="button" className="oft-pcard-oferta oft-btn-press" onClick={() => { registrarEvento("clic_oferta_catalogo", product.id, "Aviso de oferta en catálogo"); const it = (campanaActiva?.items || []).find(x => x.id === ofertaCat.id); destinoOferta = { id: ofertaCat.id, campanaId: it ? it.campana_id : null }; setView("ofertas"); }} title="Ver esta oferta" aria-label={`Ver oferta ${ofertaCatSeccion}: ${nombrePresOferta(ofertaCat.pres)} a $${Number(ofertaCat.precio) % 1 === 0 ? Number(ofertaCat.precio) : Number(ofertaCat.precio).toFixed(2)}`}>
             <span className="oft-pco-top">
