@@ -5267,6 +5267,8 @@ function MetricasPanel({ desde, hasta, filtro }) {
 
           <RendimientoTiendaPanel desde={desde} hasta={hasta} />
 
+          <CrucePanel desde={desde} hasta={hasta} />
+
           <div style={{ marginTop: 22, fontSize: 12, color: MT.suave, lineHeight: 1.6, maxWidth: 780 }}>
             <b style={{ color: MT.texto2 }}>Cómo leer estas métricas.</b> Se cuentan pedidos pagados (web y los que crean tus vendedores); no se cuentan cotizaciones, pedidos sin pagar ni compras del equipo. “Cliente nuevo” es quien hace su primera compra pagada dentro del periodo, según tu historial desde el 16 de junio de 2026. Los pedidos sin cliente asignado suman a las ventas pero no al CAC ni al LTV. Las ventas del punto de venta de Odoo (tienda física) no entran en estas cifras: se muestran aparte, en la sección “Ventas de tienda física”. Fechas con hora de Panamá.
           </div>
@@ -9083,6 +9085,154 @@ function CeldaProducto({ p, cats, onAsignar, abierto = false }) {
         </div>
       )}
     </td>
+  );
+}
+
+// ── Web vs. tienda física: tabla de la web por categoría, tabla unificada y sugerencias de cruce ──
+function sugerenciasCat(c) {
+  const out = [];
+  const tV = Number(c.t_ventas) || 0, wV = Number(c.w_ingreso) || 0;
+  const tM = c.t_margen_pct === null || c.t_margen_pct === undefined ? null : Number(c.t_margen_pct);
+  const wM = c.w_margen_pct === null || c.w_margen_pct === undefined ? null : Number(c.w_margen_pct);
+  const sinWeb = Number(c.stock_capital_sin_web) || 0;
+  if (tV >= 300 && Number(c.w_catalogo) === 0 && c.categoria_id > 0) out.push("Se vende en la tienda y no tiene productos en la web: evalúa subirlo.");
+  else if (Number(c.w_catalogo) > 0 && wV === 0 && tV >= 500) out.push("Está en la web pero no vendió nada: revísalo (precio, fotos o ubicación).");
+  if (sinWeb >= 1000) out.push(`Hay ${usdM(sinWeb, 0)} en stock que no se ve en la web: si no rota en la tienda, remátalo por la web.`);
+  if (tV >= 1000 && wV >= 300 && tM !== null && wM !== null && tM - wM >= 10) out.push("Deja más margen en la tienda: exhíbelo y empújalo ahí.");
+  if (wV >= 1000 && tV >= 300 && tM !== null && wM !== null && wM >= tM + 3) out.push("Deja más margen en la web: empújalo ahí.");
+  if (wV >= 1000 && wV >= tV * 3) out.push("Se vende sobre todo por la web: cuida el stock para la web.");
+  if (tV >= 1000 && tV >= wV * 3 && Number(c.w_catalogo) > 0) out.push("Se vende sobre todo en la tienda: dale buena ubicación.");
+  return out.slice(0, 2);
+}
+
+function CrucePanel({ desde, hasta }) {
+  const { datos: r, error, cargando } = useFinDatos("tienda_web_cruces", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const [vista, setVista] = useState("unificado");
+  const [lista, setLista] = useState("rematar");
+
+  let cuerpo;
+  if (error) cuerpo = <AvisoFin malo>No se pudo calcular la comparación entre web y tienda: {error}</AvisoFin>;
+  else if (!r) cuerpo = <div style={{ padding: "30px 0", textAlign: "center", color: MT.texto2 }}>Comparando web y tienda…</div>;
+  else {
+    const cats = (r.categorias || []).filter(c => c.grupo !== "No son productos");
+    const sum = (f) => cats.reduce((a, c) => a + (Number(f(c)) || 0), 0);
+    const tTot = sum(c => c.t_ventas), wTot = sum(c => c.w_ingreso), tGan = sum(c => c.t_ganancia);
+    const wTotInfo = r.web_total || {};
+    const grupos = new Map();
+    cats.forEach(c => { const g = grupos.get(c.grupo) || { grupo: c.grupo, filas: [], w: 0, piezas: 0, pedidos: 0, margen: 0, ingcc: 0 }; g.filas.push(c); g.w += Number(c.w_ingreso) || 0; g.piezas += Number(c.w_piezas) || 0; g.pedidos += Number(c.w_pedidos) || 0; g.margen += Number(c.w_margen) || 0; if (c.w_margen_pct !== null && c.w_margen_pct !== undefined && Number(c.w_margen_pct) !== 0) g.ingcc += Number(c.w_margen) / (Number(c.w_margen_pct) / 100); grupos.set(c.grupo, g); });
+    const gruposWeb = [...grupos.values()].filter(g => g.w > 0).sort((a, b) => ((a.grupo === "Sin categoría en la web") - (b.grupo === "Sin categoría en la web")) || (b.w - a.w));
+    gruposWeb.forEach(g => g.filas = g.filas.filter(c => Number(c.w_ingreso) > 0).sort((a, b) => b.w_ingreso - a.w_ingreso));
+    const maxWebCat = Math.max(0, ...cats.map(c => Number(c.w_ingreso) || 0));
+    const uni = cats.filter(c => (Number(c.t_ventas) || 0) + (Number(c.w_ingreso) || 0) >= 50 || Number(c.stock_capital_sin_web) >= 500);
+    const mg = (v) => v === null || v === undefined || Math.abs(Number(v)) > 100 ? "—" : pctM(v, 0);
+
+    const L = {
+      rematar: { txt: `Rematar en la web (${numM(r.rematar_n)})`, datos: r.rematar || [], cols: ["Producto", "Stock", "Costo por pieza", "Dinero parado", "Ventas tienda", "Salida sugerida"],
+        nota: `Hay ${numM(r.rematar_n)} productos con existencia en Odoo que no están visibles en la web, con ${usdM(r.rematar_capital, 0)} a costo. De ese dinero, ${usdM(r.rematar_capital_sin_ventas, 0)} corresponde a productos que ni siquiera se vendieron en la tienda en este periodo: esos van primero porque son efectivo dormido. “Salida sugerida” es el costo + 10%, un precio de referencia para recuperar el efectivo sin perder; tú decides el precio real. “Oculto” significa que el producto ya existe en la web pero no se muestra.` },
+      subir: { txt: "Subir a la web (venden bien en tienda)", datos: r.subir_web || [], cols: ["Producto", "Ganancia tienda", "Piezas tienda", "Stock", "Dura (días)"],
+        nota: "Productos que no están visibles en la web y dejaron al menos $150 de ganancia en la tienda en este periodo, con stock disponible. La web vende por docena o media docena: revisa que tenga sentido venderlos así." },
+      tienda: { txt: "Enfocar en la tienda", datos: r.enfocar_tienda || [], cols: ["Producto", "Ganancia por pieza tienda", "Ganancia por pieza web", "Piezas web", "Potencial*", "Stock"],
+        nota: "Productos que están en la web y dejan más del 20% extra de ganancia por pieza en la tienda que en la web. *Potencial = ganancia extra si el 20% de las piezas que hoy salen por la web se vendieran en la tienda. Es un estimado teórico, no una promesa. La tienda vende al detal, por eso casi siempre deja más por pieza; mira dónde la diferencia es grande y hay volumen." },
+      web: { txt: "Enfocar en la web", datos: r.enfocar_web || [], cols: ["Producto", "Ganancia por pieza web", "Ganancia por pieza tienda", "Piezas tienda", "Potencial*", "Stock"],
+        nota: "Lo contrario: productos que dejan más ganancia por pieza en la web que en la tienda. *Potencial = ganancia extra si el 20% de las piezas que hoy salen por la tienda se vendieran en la web." },
+    }[lista];
+    const celda = (p) => <td title={p.ref ? `Ref. ${p.ref}` : undefined} style={{ maxWidth: 340 }}><div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.nombre}</div><div style={{ fontSize: 11, color: MT.suave }}>{p.categoria}{p.oculto ? " · oculto en la web" : ""}</div></td>;
+    const filaP = (p, i) => {
+      if (lista === "rematar") return <tr key={i}>{celda(p)}<td>{numM(Math.round(p.stock))}</td><td>{p.costo === null || p.costo === undefined ? "—" : usdM(p.costo, 2)}</td><td><b>{usdM(p.capital, 0)}</b></td><td>{Number(p.t_piezas) > 0 ? `${usdM(p.t_ventas, 0)} (${numM(Math.round(p.t_piezas))} pzs)` : <span style={{ color: MT.malo }}>Sin ventas</span>}</td><td>{p.costo ? usdM(Number(p.costo) * 1.1, 2) : "—"}</td></tr>;
+      if (lista === "subir") return <tr key={i}>{celda(p)}<td><b>{usdM(p.t_ganancia, 0)}</b></td><td>{numM(Math.round(p.t_piezas))}</td><td>{numM(Math.round(p.stock))}</td><td>{p.dias_stock === null || p.dias_stock === undefined ? "—" : numM(p.dias_stock)}</td></tr>;
+      if (lista === "tienda") return <tr key={i}>{celda(p)}<td><b style={{ color: MT.bueno }}>{usdM(p.t_gu, 2)}</b></td><td>{usdM(p.w_gu, 2)}</td><td>{numM(Math.round(p.w_piezas))}</td><td><b>{usdM(p.potencial, 0)}</b></td><td>{numM(Math.round(p.stock))}</td></tr>;
+      return <tr key={i}>{celda(p)}<td><b style={{ color: MT.bueno }}>{usdM(p.w_gu, 2)}</b></td><td>{usdM(p.t_gu, 2)}</td><td>{numM(Math.round(p.t_piezas))}</td><td><b>{usdM(p.potencial, 0)}</b></td><td>{numM(Math.round(p.stock))}</td></tr>;
+    };
+
+    cuerpo = (
+      <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
+        <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))" }}>
+          <Kpi acento retraso={0} etiqueta="Ventas de la tienda" formula="Ventas de la caja del showroom, sin impuesto, en el mismo periodo que la web (desde el primer pedido pagado de la web)."
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>Ganancia bruta {usdM(tGan, 0)} · {tTot > 0 ? pctM((tTot / (tTot + wTot)) * 100, 0) : "—"} del total</div>}><Cifra valor={tTot} f={(v) => usdM(v, 0)} /></Kpi>
+          <Kpi retraso={60} etiqueta="Ventas de la web" formula="Pedidos pagados de la web y de tus vendedores (sin cotizaciones), precio × cantidad de cada producto, menos devoluciones. No incluye envío ni descuentos del pedido."
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>Ganancia bruta {usdM(wTotInfo.margen, 0)} · margen {wTotInfo.margen_pct === null || wTotInfo.margen_pct === undefined ? "—" : pctM(wTotInfo.margen_pct, 0)}</div>}><Cifra valor={wTot} f={(v) => usdM(v, 0)} /></Kpi>
+          <Kpi retraso={120} etiqueta="Stock fuera de la web (a costo)" formula="Existencia de Odoo de productos que no están visibles en la web, valorada al costo. Es dinero que hoy solo puede salir por la tienda."
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>{usdM(r.rematar_capital_sin_ventas, 0)} sin ventas en la tienda</div>}><Cifra valor={Number(r.rematar_capital) || 0} f={(v) => usdM(v, 0)} /></Kpi>
+        </div>
+        <div style={{ fontSize: 12, color: MT.suave, margin: "10px 2px 0", lineHeight: 1.5 }}>Periodo comparado: del {fechaCortaM(String(r.desde).slice(0, 10))} al {fechaCortaM(String(r.hasta).slice(0, 10))} (desde el primer pedido pagado de la web, para comparar los dos canales en las mismas fechas). La web vende al por mayor (por docena), por eso su margen por pieza suele ser menor que el de la tienda.</div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "14px 0 10px" }}>
+          {[["unificado", "Tienda + web por categoría"], ["web", "Solo web por categoría"], ["sugerencias", "Sugerencias de cruce"]].map(([k, t]) => <button key={k} className={"met-chip" + (vista === k ? " on" : "")} onClick={() => setVista(k)}>{t}</button>)}
+        </div>
+
+        {vista === "web" && (
+          <div className="met-card" style={{ overflowX: "auto" }}>
+            <div className="met-lbl" style={{ marginBottom: 4 }}>Ventas de la web por categoría</div>
+            <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>Pedidos pagados de la web y de tus vendedores. La ganancia sale del costo de cada producto ({wTotInfo.cobertura_pct === null || wTotInfo.cobertura_pct === undefined ? "—" : pctM(wTotInfo.cobertura_pct, 0)} de las ventas web tiene costo). “Productos” es cuántos del catálogo vendieron algo sobre cuántos hay visibles.</div>
+            {gruposWeb.length === 0 ? <div style={{ color: MT.texto2, padding: 14, textAlign: "center" }}>No hubo ventas web en este periodo.</div> : (
+              <table className="met-tabla" style={{ minWidth: 720 }}>
+                <thead><tr>{["Categoría", "Ventas web", "% de la web", "Pedidos", "Piezas", "Precio por pieza", "Ganancia bruta", "Margen", "Productos"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                <tbody>
+                  {gruposWeb.map(g => (
+                    <Fragment key={g.grupo}>
+                      <tr style={{ background: "rgba(17,17,17,.045)", fontWeight: 800 }}>
+                        <td>{g.grupo}</td><td>{usdM(g.w, 0)}</td><td>{pctM(wTot > 0 ? (g.w / wTot) * 100 : null, 1)}</td><td>—</td><td>{numM(Math.round(g.piezas))}</td><td>{g.piezas > 0 ? usdM(g.w / g.piezas, 2) : "—"}</td><td>{usdM(g.margen, 0)}</td><td>{g.ingcc > 0 ? pctM((g.margen / g.ingcc) * 100, 0) : "—"}</td><td>—</td>
+                      </tr>
+                      {g.filas.map(c => (
+                        <tr key={g.grupo + c.categoria_id}>
+                          <td style={{ paddingLeft: 24 }}>{c.categoria}</td><td><b>{usdM(c.w_ingreso, 0)}</b></td>
+                          <td style={{ minWidth: 130 }}><div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}><div style={{ width: 70, height: 6, background: MT.rejilla, borderRadius: 4, overflow: "hidden" }}><div style={{ width: (maxWebCat > 0 ? (Number(c.w_ingreso) / maxWebCat) * 100 : 0) + "%", height: "100%", background: MT.tinta }} /></div>{pctM(wTot > 0 ? (Number(c.w_ingreso) / wTot) * 100 : null, 1)}</div></td>
+                          <td>{numM(c.w_pedidos)}</td><td>{numM(Math.round(c.w_piezas))}</td><td>{c.w_precio_pieza === null || c.w_precio_pieza === undefined ? "—" : usdM(c.w_precio_pieza, 2)}</td><td>{usdM(c.w_margen, 0)}</td><td>{mg(c.w_margen_pct)}</td><td>{numM(c.w_productos_vendidos)} de {numM(c.w_catalogo)}</td>
+                        </tr>))}
+                    </Fragment>))}
+                  <tr style={{ fontWeight: 800, borderTop: `2px solid ${MT.rejilla}` }}><td>Total web</td><td>{usdM(wTot, 0)}</td><td>100%</td><td>—</td><td>{numM(Math.round(Number(wTotInfo.piezas) || 0))}</td><td>—</td><td>{usdM(wTotInfo.margen, 0)}</td><td>{wTotInfo.margen_pct === null || wTotInfo.margen_pct === undefined ? "—" : pctM(wTotInfo.margen_pct, 0)}</td><td>—</td></tr>
+                </tbody>
+              </table>
+            )}
+            <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.5 }}>Los “pedidos” de cada categoría cuentan los pedidos que incluyeron algún producto de esa categoría; un mismo pedido puede aparecer en varias, por eso no se suman.</div>
+          </div>
+        )}
+
+        {vista === "unificado" && (
+          <div className="met-card" style={{ overflowX: "auto" }}>
+            <div className="met-lbl" style={{ marginBottom: 4 }}>Tienda física y web, categoría por categoría</div>
+            <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>Ordenado por ventas totales. “Qué hacer” compara cuánto vende y cuánto deja cada canal y detecta stock que no está en la web. Son pistas para decidir, no órdenes.</div>
+            <table className="met-tabla" style={{ minWidth: 900 }}>
+              <thead><tr>{["Categoría", "Tienda", "Margen tienda", "Web", "Margen web", "Total", "% tienda", "Stock fuera de la web", "Qué hacer"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+              <tbody>
+                {uni.map(c => { const tot = (Number(c.t_ventas) || 0) + (Number(c.w_ingreso) || 0); const sg = sugerenciasCat(c); return (
+                  <tr key={c.categoria_id}>
+                    <td><div>{c.categoria}</div><div style={{ fontSize: 11, color: MT.suave }}>{c.grupo}</div></td>
+                    <td>{usdM(c.t_ventas, 0)}</td><td>{mg(c.t_margen_pct)}</td><td>{usdM(c.w_ingreso, 0)}</td><td>{mg(c.w_margen_pct)}</td><td><b>{usdM(tot, 0)}</b></td><td>{tot > 0 ? pctM((Number(c.t_ventas) / tot) * 100, 0) : "—"}</td>
+                    <td>{Number(c.stock_capital_sin_web) > 0 ? usdM(c.stock_capital_sin_web, 0) : "—"}</td>
+                    <td style={{ textAlign: "left", whiteSpace: "normal", minWidth: 260, fontSize: 12.5, lineHeight: 1.45 }}>{sg.length ? sg.map((t, i) => <div key={i}>• {t}</div>) : <span style={{ color: MT.suave }}>Sin señales fuertes</span>}</td>
+                  </tr>); })}
+                <tr style={{ fontWeight: 800, borderTop: `2px solid ${MT.rejilla}` }}><td>Total</td><td>{usdM(tTot, 0)}</td><td>—</td><td>{usdM(wTot, 0)}</td><td>{wTotInfo.margen_pct === null || wTotInfo.margen_pct === undefined ? "—" : pctM(wTotInfo.margen_pct, 0)}</td><td>{usdM(tTot + wTot, 0)}</td><td>{tTot + wTot > 0 ? pctM((tTot / (tTot + wTot)) * 100, 0) : "—"}</td><td>{usdM(r.rematar_capital, 0)}</td><td /></tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {vista === "sugerencias" && (
+          <div className="met-card">
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+              {[["rematar", `Rematar en la web (${numM(r.rematar_n)})`], ["subir", "Subir a la web"], ["tienda", "Enfocar en la tienda"], ["web", "Enfocar en la web"]].map(([k, t]) => <button key={k} className={"met-chip" + (lista === k ? " on" : "")} onClick={() => setLista(k)}>{t}</button>)}
+            </div>
+            <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>{L.nota}</div>
+            {L.datos.length === 0 ? <div style={{ color: MT.texto2, padding: 14, textAlign: "center" }}>No hay productos que cumplan esta regla en este periodo.</div> : (
+              <div style={{ overflowX: "auto" }}>
+                <table className="met-tabla" style={{ minWidth: 620 }}>
+                  <thead><tr>{L.cols.map(h => <th key={h}>{h}</th>)}</tr></thead>
+                  <tbody>{L.datos.map(filaP)}</tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ marginTop: 22 }}>
+      <SecT sub="Compara qué vende y qué deja cada canal, y detecta productos que podrías rematar por la web o empujar más en la tienda.">Web y tienda física: comparación y oportunidades</SecT>
+      {cuerpo}
+    </div>
   );
 }
 
