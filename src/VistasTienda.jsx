@@ -3,7 +3,7 @@ import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Search, Check, MessageCircle, X, Package, CheckCircle2, MapPin, CreditCard, Truck, Headphones, RefreshCw, ChevronDown, ChevronUp, User, Home, Sparkles, ClipboardList, Lock, Pencil as PencilIcon, Building2, MapPin as MapPinIcon, AlertTriangle } from "lucide-react";
 import { BLACK, GRAY, GRAY2, GRAY3, ORDER_STATUS_ENVIO, ORDER_STATUS_RETIRO, RED, RED_D, S, STATUS_ICONS_ENVIO, STATUS_ICONS_RETIRO, SUPABASE_KEY, SUPABASE_URL, Spinner, StatusBadge, WHITE, idVisitante, registrarEvento, obtenerTokenRecaptcha, trackIniciarCheckout, trackCompra, imagenOptimizada, sb, useApp, prorratearLinea, envioPerfumesAplica, useEnvioPerfumes, stockWeb, cargarYappyBoton } from "./shared.jsx";
-import { WA_NUMBER, cartItemTotal, cartItemLabel } from "./tiendaComun.jsx";
+import { WA_NUMBER, cartItemTotal, cartItemLabel, cartItemInvalido } from "./tiendaComun.jsx";
 
 // ← Tu usuario en el Directorio de Yappy, para que el cliente te pague
 const YAPPY_FN_CREAR = SUPABASE_URL + "/functions/v1/crear-orden-yappy";
@@ -747,6 +747,8 @@ export function CheckoutView() {
         });
 
   const handlePlace = async () => {
+    // Seguro: nunca se crea un pedido con una línea sin precio válido ($0).
+    if (cart.length === 0 || cart.some(cartItemInvalido)) { setAvisoValidacion("Hay productos en tu pedido sin precio disponible. Vuelve al carrito, quítalos y continúa."); return; }
     if (!nombre.trim()) { setAvisoValidacion("Por favor escribe tu nombre."); return; }
     if (esInvitado) {
       if (!/^[^@ ]+@[^@ ]+[.][^@ ]+$/.test(email.trim())) { setAvisoValidacion("Por favor escribe un correo válido: ahí te enviamos la confirmación de tu pedido."); return; }
@@ -1039,7 +1041,7 @@ export function CheckoutView() {
         {cart.map((item, idx) => (
           <div key={idx} style={{ display: "flex", justifyContent: "space-between", fontSize: 14, padding: "6px 0", borderBottom: `1px solid ${GRAY2}` }}>
             <span>{item.esOferta ? `${item.tipo === "combo" ? "Combo" : "Oferta"}: ${item.titulo}` : item.esFlexPack ? `Flex Pack (${item.grupoNombre})` : item.product.nombre} <span style={{ color: GRAY3, fontSize: 12 }}>({cartItemLabel(item)})</span></span>
-            <span style={{ fontWeight: 700 }}>${cartItemTotal(item).toFixed(2)}</span>
+            <span style={{ fontWeight: 700, color: cartItemInvalido(item) ? RED : undefined }}>{cartItemInvalido(item) ? "No disponible" : `$${cartItemTotal(item).toFixed(2)}`}</span>
           </div>
         ))}
 
