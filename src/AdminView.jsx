@@ -8951,6 +8951,111 @@ function EspacioFila({ e, onGuardar, onBorrar, ocupado }) {
   );
 }
 
+// ── Estado de resultados de la tienda por mes: ventas → ganancia bruta → gastos → utilidad neta ──
+const COLORES_GASTO = ["#E31E24", "#F59E0B", "#B45309", "#7C3AED", "#0E7490", "#6B7280", "#DB2777", "#65A30D"];
+function EstadoResultadosTienda({ r }) {
+  const m2t = num2(r.m2_total) || 0;
+  const desdeG = r.gastos_desde ? String(r.gastos_desde).slice(0, 7) : null;
+  const meses = (r.serie_mensual || []).filter(s => desdeG && String(s.mes) >= desdeG);
+  if (!meses.length) return <AvisoFin>Todavía no hay gastos de la tienda registrados en este periodo, por eso no se puede armar el estado de resultados. Registra los gastos en Finanzas con canal “tienda”.</AvisoFin>;
+  const det = (r.gastos_detalle || []).filter(x => desdeG && String(x.mes) >= desdeG);
+  const cats = new Map();
+  det.forEach(x => {
+    const c = cats.get(x.categoria) || { nombre: x.categoria, grupo: x.grupo, por: {}, total: 0 };
+    c.por[x.mes] = (c.por[x.mes] || 0) + Number(x.monto || 0); c.total += Number(x.monto || 0); cats.set(x.categoria, c);
+  });
+  const lista = [...cats.values()].sort((a, b) => b.total - a.total);
+  const colM = meses.map(s => {
+    const v = Number(s.ventas) || 0;
+    const gb = s.ganancia_bruta === null || s.ganancia_bruta === undefined ? null : Number(s.ganancia_bruta);
+    const g = lista.reduce((a, c) => a + (c.por[s.mes] || 0), 0);
+    return { mes: s.mes, dias: Number(s.dias) || 0, v, gb, costo: gb === null ? null : v - gb, g, neto: gb === null ? null : gb - g };
+  });
+  const T = colM.reduce((a, c) => ({ v: a.v + c.v, gb: a.gb + (c.gb || 0), g: a.g + c.g, neto: a.neto + (c.neto || 0), dias: a.dias + c.dias }), { v: 0, gb: 0, g: 0, neto: 0, dias: 0 });
+  const costoT = T.v - T.gb;
+  const nMeses = Math.max(0.1, T.dias / 30.4375);
+  const pc = (x) => T.v > 0 ? (x / T.v) * 100 : null;
+  const parcial = colM.some(c => c.dias < 27);
+  const th = { padding: "9px 10px", textAlign: "right", fontWeight: 700, color: MT.texto2, borderBottom: `1px solid ${MT.rejilla}`, whiteSpace: "nowrap" };
+  const td = { padding: "8px 10px", textAlign: "right", borderBottom: `1px solid ${MT.rejilla}`, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" };
+  const tdL = { ...td, textAlign: "left", whiteSpace: "normal" };
+  const fila = (txt, f, total, pct, st = {}, indent = false) => (
+    <tr style={st}>
+      <td style={{ ...tdL, paddingLeft: indent ? 24 : 10 }}>{txt}</td>
+      {colM.map(c => <td key={c.mes} style={td}>{f(c)}</td>)}
+      <td style={{ ...td, fontWeight: 700 }}>{total}</td>
+      <td style={{ ...td, color: MT.texto2 }}>{pct === null || pct === undefined ? "—" : pctM(pct, 1)}</td>
+    </tr>
+  );
+  const sg = (v) => v === null || v === undefined ? "—" : signoUsd(v, 0);
+  const comisiones = (lista.find(c => /comisiones a gu/i.test(c.nombre)) || { total: 0 }).total;
+
+  // Reparto de cada $100 vendidos
+  const partes = [{ k: "costo", nombre: "Costo de la mercancía vendida", monto: costoT, color: MT.tinta }]
+    .concat(lista.map((c, i) => ({ k: c.nombre, nombre: c.nombre, monto: c.total, color: COLORES_GASTO[i % COLORES_GASTO.length], gasto: true, nm: c.nombre === "Alquiler" ? Math.max(1, Object.values(c.por).filter(v => v > 0).length) : nMeses })))
+    .concat([{ k: "neto", nombre: "Te queda (utilidad neta)", monto: T.neto, color: MT.bueno, neto: true }]);
+  const ya = new Set(lista.map(c => c.nombre));
+  const sinRegistro = (r.categorias_gasto || []).map(c => c.categoria).filter(n => !ya.has(n) && !/env[ií]os a clientes|publicidad/i.test(n));
+
+  return (
+    <div className="met-in" style={{ marginTop: 14 }}>
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <div style={{ padding: "16px 18px 6px" }}>
+          <div className="met-lbl">Estado de resultados de la tienda, mes a mes</div>
+          <div style={{ fontSize: 12, color: MT.suave, marginTop: 4, lineHeight: 1.5 }}>Ventas sin impuesto, menos el costo de la mercancía vendida, menos los gastos registrados en Finanzas para la tienda (sin compras de mercancía, que ya están en el costo). Desde {fechaCortaM(String(r.gastos_desde).slice(0, 10))}, cuando empezaron a registrarse los gastos.{parcial ? " El mes marcado con * no está completo." : ""}</div>
+        </div>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 560 }}>
+          <thead><tr>
+            <th style={{ ...th, textAlign: "left" }}> </th>
+            {colM.map(c => <th key={c.mes} style={th}>{mesCortoM(c.mes)}{c.dias < 27 ? "*" : ""}</th>)}
+            <th style={th}>Total</th><th style={th}>% de ventas</th>
+          </tr></thead>
+          <tbody>
+            {fila("Ventas", c => usdM(c.v, 0), usdM(T.v, 0), 100, { fontWeight: 700 })}
+            {fila("(−) Costo de la mercancía vendida", c => c.costo === null ? "—" : usdM(c.costo, 0), usdM(costoT, 0), pc(costoT), { color: MT.texto2 })}
+            {fila("Ganancia bruta", c => c.gb === null ? "—" : usdM(c.gb, 0), usdM(T.gb, 0), pc(T.gb), { fontWeight: 700, background: "rgba(17,17,17,.035)" })}
+            {lista.map(c => fila(c.nombre, x => (c.por[x.mes] || 0) > 0 ? usdM(c.por[x.mes], 0) : "—", usdM(c.total, 0), pc(c.total), { color: MT.texto2 }, true))}
+            {fila("Total de gastos", c => usdM(c.g, 0), usdM(T.g, 0), pc(T.g), { fontWeight: 700, background: "rgba(17,17,17,.035)" })}
+            {fila("Utilidad neta", c => <span style={{ color: c.neto !== null && c.neto < 0 ? MT.malo : MT.bueno }}>{sg(c.neto)}</span>, <span style={{ color: T.neto < 0 ? MT.malo : MT.bueno }}>{sg(T.neto)}</span>, pc(T.neto), { fontWeight: 800, background: "rgba(11,122,43,.07)" })}
+            {fila("Margen neto", c => c.neto === null || c.v <= 0 ? "—" : pctM((c.neto / c.v) * 100, 0), pctM(pc(T.neto), 1), null, { color: MT.texto2 })}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="met-card" style={{ marginTop: 14, overflowX: "auto" }}>
+        <div className="met-lbl">Dónde se va cada $100 que vendes en la tienda</div>
+        <div style={{ fontSize: 12, color: MT.suave, margin: "4px 0 10px", lineHeight: 1.5 }}>Mira primero lo más grande. La última columna dice cuánta utilidad mensual ganarías si ese gasto bajara 10%, para ver dónde conviene negociar o ajustar.</div>
+        <div style={{ display: "flex", height: 12, borderRadius: 8, overflow: "hidden", gap: 2, marginBottom: 12 }} role="img" aria-label="Reparto de cada $100 vendidos entre costo, gastos y utilidad">
+          {partes.filter(p => p.monto > 0).map(p => <div key={p.k} title={`${p.nombre}: $${((p.monto / T.v) * 100).toFixed(1)} de cada $100`} style={{ width: ((p.monto / T.v) * 100) + "%", background: p.color }} />)}
+        </div>
+        <table className="met-tabla" style={{ minWidth: 600 }}>
+          <thead><tr>{["Concepto", "De cada $100", "Total del periodo", "Promedio al mes", "Por m² al mes", "Si baja 10%, ganas al mes"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+          <tbody>
+            {partes.map(p => (
+              <tr key={p.k}>
+                <td><span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}><i style={{ width: 10, height: 10, borderRadius: 3, background: p.color, display: "inline-block" }} />{p.nombre}{p.nombre === "Alquiler" ? " (por mes pagado)" : ""}</span></td>
+                <td><b>{usdM(T.v > 0 ? (p.monto / T.v) * 100 : 0, 1)}</b></td>
+                <td>{usdM(p.monto, 0)}</td>
+                <td>{usdM(p.monto / (p.nm || nMeses), 0)}</td>
+                <td>{p.gasto && m2t > 0 ? usdM(p.monto / (p.nm || nMeses) / m2t, 2) : "—"}</td>
+                <td>{p.gasto ? <b style={{ color: MT.bueno }}>+{usdM((p.monto * 0.1) / (p.nm || nMeses), 0)}</b> : "—"}</td>
+              </tr>))}
+            <tr style={{ background: "rgba(17,17,17,.035)" }}>
+              <td colSpan={5}><b>Subir el margen bruto 1 punto</b> <span style={{ color: MT.suave }}>(comprar mejor o subir precios, con las mismas ventas)</span></td>
+              <td><b style={{ color: MT.bueno }}>+{usdM((T.v * 0.01) / nMeses, 0)}</b></td>
+            </tr>
+            <tr style={{ background: "rgba(17,17,17,.035)" }}>
+              <td colSpan={5}><b>Vender 10% más</b> <span style={{ color: MT.suave }}>(solo suben las comisiones; el alquiler y la planilla quedan igual)</span></td>
+              <td><b style={{ color: MT.bueno }}>+{usdM(((T.gb - comisiones) * 0.1) / nMeses, 0)}</b></td>
+            </tr>
+          </tbody>
+        </table>
+        {sinRegistro.length > 0 && <AvisoFin>Sin nada registrado para la tienda en: <b>{sinRegistro.join(", ")}</b>. Si pagas alguno de estos por la tienda y no lo registras, la utilidad se ve más alta de lo real. Regístralos en Finanzas con canal “tienda” y aparecerán aquí.</AvisoFin>}
+      </div>
+    </div>
+  );
+}
+
 function RendimientoTiendaPanel({ desde, hasta }) {
   const { showToast } = useApp();
   const { datos: r, error, cargando, recargar } = useFinDatos("tienda_rendimiento", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
@@ -9047,11 +9152,13 @@ function RendimientoTiendaPanel({ desde, hasta }) {
               pie={<div style={{ fontSize: 12, color: MT.suave }}>{netoTiene ? `Desde ${fechaCortaM(String(r.neto_desde).slice(0, 10))}: ${signoUsd(netoTotal, 0)} netos` : "Sin gastos registrados en este periodo"}</div>}>
               {netoM2Mes === null ? <span style={{ fontSize: 15, color: MT.suave }}>No disponible</span> : <span style={{ color: netoM2Mes < 0 ? MT.malo : undefined }}><Cifra valor={netoM2Mes} f={(v) => signoUsd(v, 0)} /></span>}
             </Kpi>
-            <Kpi retraso={180} etiqueta="Alquiler por m² al mes" formula={`Alquiler pagado en el periodo (${usdM(r.alquiler, 0)}) ÷ m² totales (${numM(m2t)} m², incluye depósito) ÷ meses. Es lo que te cuesta cada metro; tu ganancia bruta por m² debe estar muy por encima.`}
-              pie={<div style={{ fontSize: 12, color: MT.suave }}>{r.alquiler_m2_mes ? `Cubierto ${(Number(r.ganancia_bruta_m2_mes) / Number(r.alquiler_m2_mes)).toFixed(0)}× por la ganancia bruta` : "Sin alquiler registrado en el periodo"}</div>}>
+            <Kpi retraso={180} etiqueta="Alquiler por m² al mes" formula={`Promedio de lo que pagas de alquiler cada mes (${usdM(r.alquiler, 0)} en el periodo, repartido entre los meses con pago registrado) ÷ m² totales (${numM(m2t)} m², incluye depósito). Es lo que te cuesta cada metro al mes.`}
+              pie={<div style={{ fontSize: 12, color: MT.suave }}>{r.alquiler_m2_mes ? (netoTiene ? `La ganancia bruta reciente lo cubre ${((Number(r.neto_ganancia_bruta) / m2v / (diasNeto / 30.4375)) / Number(r.alquiler_m2_mes)).toFixed(1)} veces` : "Alquiler mensual por metro") : "Sin alquiler registrado en el periodo"}</div>}>
               {r.alquiler_m2_mes === null || r.alquiler_m2_mes === undefined ? <span style={{ fontSize: 15, color: MT.suave }}>—</span> : <Cifra valor={Number(r.alquiler_m2_mes)} f={(v) => usdM(v)} />}
             </Kpi>
           </div>
+
+          <EstadoResultadosTienda r={r} />
 
           {serie.length > 0 && (
             <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,430px),1fr))", marginTop: 14 }}>
