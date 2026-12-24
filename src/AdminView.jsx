@@ -2492,16 +2492,38 @@ function AnalyticsPanel() {
   // y se cortaban en 20.000: en una semana o un mes con mas visitas, los numeros salian incompletos.
   // Aqui cada grupo se vuelve a repetir "n" veces para que el resto de la pantalla cuente igual que siempre.
   const cargarEventosCompactos = async (desdeISO, hastaISO) => {
+    const out = [];
+    // Versión compacta (columnas + diccionarios, ~10 veces más liviana y rápida con mes/año/todo).
+    // Si por algo no está disponible, se usa la consulta anterior para que la pantalla no quede vacía.
+    let compacto = null;
+    try { compacto = await rpcConReintento("analitica_eventos_v2", { p_desde: desdeISO, p_hasta: hastaISO }); } catch (_e) { compacto = null; }
+    if (compacto && Array.isArray(compacto.n) && compacto.v === 2) {
+      const dic = compacto.dic || {};
+      const g = (lista, i) => (i >= 0 && lista ? lista[i] ?? null : null);
+      const dias = {};
+      const base = Date.UTC(2020, 0, 1);
+      for (let k = 0; k < compacto.n.length; k++) {
+        const off = compacto.d[k];
+        const dia = dias[off] || (dias[off] = new Date(base + off * 86400000).toISOString().slice(0, 10) + "T00:00:00+00:00");
+        const fila = {
+          tipo: g(dic.tipo, compacto.t[k]), valor: g(dic.valor, compacto.a[k]), valor_nombre: g(dic.nombre, compacto.m[k]),
+          visitante_id: g(dic.visitante, compacto.x[k]), usuario_id: g(dic.usuario, compacto.u[k]), created_at: dia, n: compacto.n[k],
+        };
+        const n = Number(fila.n) || 1;
+        for (let i = 0; i < n; i++) out.push(fila);
+      }
+      return out;
+    }
     // Con "Todo" esta consulta es la más pesada; si la base de datos tarda de más, se reintenta sola.
     const filas = await rpcConReintento("analitica_eventos", { p_desde: desdeISO, p_hasta: hastaISO });
-    const out = [];
     for (const f of filas || []) { const n = Number(f.n) || 1; for (let i = 0; i < n; i++) out.push(f); }
     return out;
   };
   const idPeticionRef = useRef(0);
+  const [errorCarga, setErrorCarga] = useState("");
   const cargarDatos = async (silencioso = false) => {
     const miId = ++idPeticionRef.current;
-    if (silencioso !== true) setCargando(true);
+    if (silencioso !== true) { setCargando(true); setErrorCarga(""); }
     try {
       const desdeISO = `${desde}T00:00:00`, hastaISO = `${hasta}T23:59:59`;
       const desdeAntISO = `${desdeAnt}T00:00:00`, hastaAntISO = `${hastaAnt}T23:59:59`;
@@ -2535,7 +2557,7 @@ function AnalyticsPanel() {
         // Mismo trío, pero del periodo anterior -- para calcular el % de cambio.
         // Con "Todo" no existe periodo anterior (empezaría antes de que existiera el negocio): se
         // omite para no hacer tres consultas pesadas que siempre devuelven vacío.
-        rangoTipo === "todo" ? Promise.resolve([]) : cargarEventosCompactos(desdeAntISO, hastaAntISO),
+        rangoTipo === "todo" ? Promise.resolve([]) : cargarEventosCompactos(desdeAntISO, hastaAntISO).catch(() => []), // si falla, solo se pierde el % de cambio, no toda la pantalla
         rangoTipo === "todo" ? Promise.resolve([]) : sb.get("usuarios", `?created_at=gte.${desdeAntISO}&created_at=lte.${hastaAntISO}&origen_cuenta=eq.web`),
         rangoTipo === "todo" ? Promise.resolve([]) : sb.get("usuarios", `?created_at=gte.${desdeAntISO}&created_at=lte.${hastaAntISO}&origen_cuenta=eq.admin_manual`),
       ]);
@@ -2553,6 +2575,7 @@ function AnalyticsPanel() {
       if (silencioso === true) { if (miId === idPeticionRef.current) setCargando(false); return; }
       setEventos([]); setUsuariosNuevos([]); setClientesManuales([]); setPedidosPres([]); setCotizaciones([]); setEquipoNombres([]);
       setEventosAnterior([]); setUsuariosAnterior([]); setManualesAnterior([]);
+      setErrorCarga(e.message || "La base de datos tardó demasiado en responder.");
     }
     if (miId === idPeticionRef.current) setCargando(false);
   };
@@ -2800,6 +2823,12 @@ function AnalyticsPanel() {
 
       <SelectorRangoAnalytics rangoTipo={rangoTipo} setRangoTipo={setRangoTipo} rangoInicioP={rangoInicioP} setRangoInicioP={setRangoInicioP} rangoFinP={rangoFinP} setRangoFinP={setRangoFinP} />
 
+      {!cargando && errorCarga && (
+        <div style={{ background: "#FFF0EF", border: "1px solid #F5C2C0", borderRadius: 14, padding: "14px 18px", marginBottom: 18, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+          <div style={{ fontSize: 14, color: "#B01519", fontWeight: 700 }}>No se pudieron cargar los datos de este rango, por eso salen en cero. Intenta de nuevo o elige un rango más corto.</div>
+          <button onClick={() => cargarDatos()} style={{ background: RED, color: WHITE, border: "none", borderRadius: 10, padding: "8px 16px", fontWeight: 800, fontSize: 13, cursor: "pointer" }}>Reintentar</button>
+        </div>
+      )}
       {cargando ? <Spinner /> : (
         <>
           {/* 2 WIDGETS GRANDES CON GRÁFICO DE LÍNEA + COMPARACIÓN WEB VS MANUAL */}
