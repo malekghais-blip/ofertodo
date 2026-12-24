@@ -435,6 +435,42 @@ function sugerenciasPara(product, products, cart, max = 8) {
   } catch (e) { return []; }
 }
 
+// ── Precarga de las fotos de "Combínalo con estos" ─────────────────────────────
+// Las fotos se piden ANTES de que el cliente agregue al pedido (al abrir un producto o ver su categoría), con el mismo tamaño
+// que usa el catálogo (400): así el panel las muestra al instante, y las que ya se vieron en el catálogo se reutilizan sin descargar de nuevo.
+const TAM_FOTO_SUGERENCIA = 400;
+const fotosPrecargadas = new Map(); // url -> Image (se guarda la referencia para que el navegador no la descarte)
+function precargarFotos(urls) {
+  try {
+    if (typeof Image === "undefined") return;
+    if (navigator.connection && navigator.connection.saveData) return; // ahorro de datos activado: no se adelanta nada
+    (urls || []).forEach(u => {
+      if (!u || fotosPrecargadas.has(u)) return;
+      const im = new Image();
+      im.decoding = "async";
+      im.src = u;
+      fotosPrecargadas.set(u, im);
+      if (fotosPrecargadas.size > 120) fotosPrecargadas.delete(fotosPrecargadas.keys().next().value); // tope: no crece sin límite
+    });
+  } catch (e) { /* precargar es una mejora: si falla, las fotos cargan normal */ }
+}
+const urlFotoSugerencia = (p) => (p && p.imagen_url ? imagenOptimizada(p.imagen_url, TAM_FOTO_SUGERENCIA) : null);
+function precargarSugerenciasDe(product, products) {
+  try { precargarFotos(sugerenciasPara(product, products, [], 10).map(urlFotoSugerencia)); } catch (e) { /* sin efecto */ }
+}
+// Para tarjetas del catálogo: una sola vez por categoría / Flex Pack, cuando el navegador está libre
+const gruposPrecargados = new Set();
+function precargarSugerenciasDeGrupo(product, products) {
+  try {
+    const k = `${product.flexpack_grupo_id || ""}|${product.categoria_id || ""}`;
+    if (gruposPrecargados.has(k)) return;
+    gruposPrecargados.add(k);
+    const ejecutar = () => precargarSugerenciasDe(product, products);
+    if (typeof window !== "undefined" && window.requestIdleCallback) window.requestIdleCallback(ejecutar, { timeout: 4000 });
+    else setTimeout(ejecutar, 1500);
+  } catch (e) { /* sin efecto */ }
+}
+
 // Precio por pieza más bajo al que se puede comprar ese producto (para mostrar "desde $X c/u")
 function precioPiezaDesde(p) {
   try {
@@ -1389,7 +1425,8 @@ function DistribucionInfo({ product, pres, count }) {
 //  PRODUCT CARD
 // ═══════════════════════════════════════════════════════════════
 function ProductCard({ product }) {
-  const { addToCart, showToast, setQuickView, flexpackGrupos, campanaActiva, setView } = useApp();
+  const { addToCart, showToast, setQuickView, flexpackGrupos, campanaActiva, setView, products } = useApp();
+  useEffect(() => { precargarSugerenciasDeGrupo(product, products); }, [product.categoria_id, product.flexpack_grupo_id]);
   const [pres, setPres] = useState("docena"); // siempre abre en Docena por defecto, incluso si "venta_por_unidad" está activo
   const [count, setCount] = useState(1);
   const [added, setAdded] = useState(false);
@@ -1826,7 +1863,7 @@ function OfertaCompraBox({ ofe, onCerrar }) {
 }
 
 function ProductModal() {
-  const { quickView: product, setQuickView, addToCart, showToast, flexpackGrupos } = useApp();
+  const { quickView: product, setQuickView, addToCart, showToast, flexpackGrupos, products } = useApp();
   const [pres, setPres] = useState("docena"); // siempre abre en Docena por defecto, incluso si "venta_por_unidad" está activo
   const [count, setCount] = useState(1);
   const [added, setAdded] = useState(false);
@@ -1855,6 +1892,13 @@ function ProductModal() {
     });
     return deshacer;
   }, [product]);
+
+  // Mientras el cliente mira el producto, se van descargando las fotos de "Combínalo con estos"
+  useEffect(() => {
+    if (!product?.id) return;
+    const t = setTimeout(() => precargarSugerenciasDe(product, products), 600);
+    return () => clearTimeout(t);
+  }, [product?.id]);
 
   // Registra que se vio este producto (para "productos más vistos" en Analítica),
   // y avisa a los píxeles de marketing (si están configurados)
@@ -2066,7 +2110,7 @@ function PanelAgregado() {
             return (
               <button key={p.id} type="button" onClick={() => abrirSugerido(p)} className="oft-btn-press" style={{ flex: "0 0 104px", textAlign: "left", background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 12, padding: 6, cursor: "pointer" }}>
                 <div style={{ background: GRAY, borderRadius: 8, aspectRatio: "1 / 1", display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden", marginBottom: 6 }}>
-                  {p.imagen_url ? <img src={imagenOptimizada(p.imagen_url, 200)} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "contain" }} /> : <Package size={28} color={GRAY3} strokeWidth={1.4} />}
+                  {p.imagen_url ? <img src={urlFotoSugerencia(p)} alt="" loading="eager" decoding="async" width={92} height={92} style={{ width: "100%", height: "100%", objectFit: "contain" }} /> : <Package size={28} color={GRAY3} strokeWidth={1.4} />}
                 </div>
                 <div style={{ fontSize: 11.5, fontWeight: 700, lineHeight: 1.25, height: 29, overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>{p.nombre}</div>
                 {desde !== null && <div style={{ fontSize: 11, color: RED, fontWeight: 800, marginTop: 3 }}>desde ${desde.toFixed(2)} c/u</div>}
@@ -3613,6 +3657,7 @@ export default function App() {
     if (origen && descartesPanelAgregado < 2) {
       const sugerencias = sugerenciasPara(product, products, cart);
       if (sugerencias.length > 0) {
+        precargarFotos(sugerencias.map(urlFotoSugerencia));
         registrarEvento("sugerencias_vistas", product.id, product.nombre, user?.id);
         setAgregadoPanel({ key: Date.now(), product, piezas: qtyFinal, total: presTotal(product, pres, countFinal), sugerencias });
       }
