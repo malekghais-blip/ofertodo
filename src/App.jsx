@@ -16,7 +16,7 @@ import {
   GRAY3, Logo, ORDER_STATUS_ENVIO, ORDER_STATUS_RETIRO, RED,
   RED_D, S, STATUS_ICONS_ENVIO, STATUS_ICONS_RETIRO, SUPABASE_KEY,
   SUPABASE_URL, Spinner, StatusBadge, WHITE, colorToHex, nombreColorLimpio,
-  idVisitante, registrarEvento, obtenerTokenRecaptcha, notaFragancia,
+  idVisitante, registrarEvento, registrarOrigenSesion, obtenerTokenRecaptcha, notaFragancia,
   cargarMetaPixel, cargarGooglePixel, trackVerProducto, trackAgregarCarrito, trackIniciarCheckout, trackCompra,
   imagenOptimizada, mediaDocenaDesdeDistribucion, parseDistribucion, presLabelPlural, presToPiezas,
   presUnitPrice, presVendible, productoVendible, primeraPresVendible, sb, useApp, useLockBodyScroll,
@@ -1678,11 +1678,17 @@ function CatalogoView() {
   // agrupan todos como una sola búsqueda ("Jeans Hombre"), en vez de aparecer sueltos.
   // Si no coincide con nada, se guarda el texto tal cual lo escribió (útil para saber
   // qué buscan los clientes que tu catálogo todavía no tiene).
+  const nResultadosRef = useRef(0);
+  nResultadosRef.current = filtered.length;
   useEffect(() => {
     if (search.trim().length < 2) return;
     const t = setTimeout(() => {
       if (categoriaSugerida) registrarEvento("busqueda", categoriaSugerida.id, categoriaSugerida.nombre);
-      else registrarEvento("busqueda", null, search.trim());
+      else {
+        registrarEvento("busqueda", null, search.trim());
+        // Lo que buscan y el catálogo no tiene: se guarda aparte para saber qué productos faltan
+        if (nResultadosRef.current === 0) registrarEvento("busqueda_sin_resultados", null, search.trim());
+      }
     }, 900);
     return () => clearTimeout(t);
   }, [search, categoriaSugerida]);
@@ -3828,6 +3834,7 @@ export default function App() {
     const init = async () => {
       // Registra la visita apenas entra a la página (no bloquea nada, es "fire and forget")
       registrarEvento("visita");
+      registrarOrigenSesion(); // fuente (Facebook, Google, directo…) y dispositivo, una vez por sesión
 
       // Los banners se piden desde este mismo instante, en paralelo con todo lo
       // demás -- así el carrusel del inicio no tiene que esperar a que termine de
@@ -3988,6 +3995,11 @@ export default function App() {
     if (["home", "catalogo", "ofertas"].includes(view)) registrarEvento("ver_seccion", view, view === "home" ? "Inicio" : view === "catalogo" ? "Catálogo" : "Ofertas", user?.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
+  // Abrió su pedido (carrito) con productos adentro: paso del embudo de compra en Analítica Web
+  useEffect(() => {
+    if (showCart && cart.length > 0) registrarEvento("ver_carrito", cart.length, null, user?.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showCart]);
   useEffect(() => {
     const latido = setInterval(() => registrarEvento("heartbeat", vistaActualRef.current), 60000);
     // "salida" al cerrar/irse de la página y "activo" al volver: así el contador de visitas en
