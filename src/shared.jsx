@@ -530,6 +530,45 @@ export function registrarEvento(tipo, valor = null, valorNombre = null, usuarioI
   } catch (e) { /* nunca truena la app por esto */ }
 }
 
+// Una vez por sesión: de dónde llegó el visitante (Facebook, Instagram, Google, WhatsApp, directo…) y con qué dispositivo.
+// Sirve para ver qué fuente de visitas trae compradores de verdad. Nunca afecta la tienda: si algo falla, no se guarda nada.
+export function registrarOrigenSesion() {
+  try {
+    if (typeof window === "undefined" || sessionStorage.getItem("oft_sesion_info")) return;
+    sessionStorage.setItem("oft_sesion_info", "1");
+    const q = new URLSearchParams(window.location.search);
+    const ua = navigator.userAgent || "";
+    const limpiar = (t) => String(t || "").toLowerCase().trim().slice(0, 60);
+    const nombreFuente = (t) => {
+      const x = limpiar(t);
+      if (!x) return "";
+      if (/(^|[^a-z])(facebook|fb|meta|messenger|m\.facebook|l\.facebook|lm\.facebook)([^a-z]|$)/.test(x) || x.includes("facebook.com") || x === "fb.com" || x === "fb.me") return "facebook";
+      if (x.includes("instagram") || x === "ig" || x.includes("l.instagram")) return "instagram";
+      if (x.includes("google") || x === "goo.gl") return "google";
+      if (x.includes("tiktok")) return "tiktok";
+      if (x.includes("whatsapp") || x === "wa.me" || x === "wa") return "whatsapp";
+      if (x.includes("youtube") || x === "youtu.be") return "youtube";
+      if (x === "t.co" || x.includes("twitter") || x === "x.com") return "x";
+      return x;
+    };
+    let host = "";
+    try { host = document.referrer ? new URL(document.referrer).hostname.replace(/^www\./, "").toLowerCase() : ""; } catch (e) { host = ""; }
+    const propio = host && host === window.location.hostname.replace(/^www\./, "").toLowerCase();
+    let fuente = nombreFuente(q.get("utm_source"));
+    if (!fuente && q.get("fbclid")) fuente = "facebook";
+    if (!fuente && q.get("gclid")) fuente = "google";
+    if (!fuente && q.get("ttclid")) fuente = "tiktok";
+    if (!fuente && host && !propio) fuente = nombreFuente(host);
+    if (!fuente && /Instagram/i.test(ua)) fuente = "instagram"; // navegador interno de Instagram: casi nunca trae "referrer"
+    if (!fuente && /FBAN|FBAV|FB_IAB/i.test(ua)) fuente = "facebook";
+    if (!fuente) fuente = "directo";
+    const dispositivo = /iPad|Tablet/i.test(ua) || (/Android/i.test(ua) && !/Mobile/i.test(ua)) ? "tablet" : (/Mobi|iPhone|Android/i.test(ua) ? "móvil" : "computadora");
+    registrarEvento("sesion_info", fuente, dispositivo);
+    const campana = limpiar(q.get("utm_campaign"));
+    if (campana) registrarEvento("sesion_campana", campana, fuente);
+  } catch (e) { /* nunca debe afectar la tienda */ }
+}
+
 // ── Carga bajo demanda de librerías pesadas ────────────────────────────────────
 // html2canvas y jsPDF (generar PDF/imagen de facturas y reportes) y el botón de
 // Yappy ya NO se descargan al abrir la tienda: solo cuando de verdad se usan.
@@ -655,6 +694,7 @@ export function trackAgregarCarrito({ id, nombre, precio, cantidad = 1 }) {
 // Iniciar checkout (InitiateCheckout / begin_checkout)
 export function trackIniciarCheckout({ total, items }) {
   const lista = items || [];
+  registrarEvento("iniciar_checkout", Number(total) || 0); // para el embudo de compra en Analítica Web
   try { window.fbq && window.fbq("track", "InitiateCheckout", { value: Number(total) || 0, currency: "USD", content_ids: lista.map(i => String(i.id)), num_items: lista.length }); } catch (e) {}
   try { window.gtag && window.gtag("event", "begin_checkout", { currency: "USD", value: Number(total) || 0, items: lista.map(i => ({ item_id: String(i.id), item_name: i.nombre, price: Number(i.precio) || 0, quantity: i.cantidad || 1 })) }); } catch (e) {}
 }
@@ -662,6 +702,7 @@ export function trackIniciarCheckout({ total, items }) {
 // Compra completada (Purchase / purchase) -- el evento más importante para medir campañas
 export function trackCompra({ codigo, total, items }) {
   const lista = items || [];
+  registrarEvento("compra_web", codigo || null, (Number(total) || 0).toFixed(2)); // para el embudo y las fuentes en Analítica Web (el servidor ignora repetidos del mismo pedido)
   try { window.fbq && window.fbq("track", "Purchase", { value: Number(total) || 0, currency: "USD", content_ids: lista.map(i => String(i.id)) }); } catch (e) {}
   try { window.gtag && window.gtag("event", "purchase", { transaction_id: codigo, currency: "USD", value: Number(total) || 0, items: lista.map(i => ({ item_id: String(i.id), item_name: i.nombre, price: Number(i.precio) || 0, quantity: i.cantidad || 1 })) }); } catch (e) {}
 }
