@@ -2121,6 +2121,313 @@ function CategoriaMasVendida({ desde, hasta }) {
   );
 }
 
+// ── Más métricas de la web: embudo de compra, calidad de la visita, mejores horas, fuentes, interés por producto, ofertas y sugerencias ──
+// Los datos salen del servidor (analitica_web_extra) para el mismo rango de fechas de la pantalla. Los pasos "Abrieron su pedido",
+// "Empezaron el pago" y "Terminaron la compra", la fuente/dispositivo y las búsquedas sin resultado se empezaron a guardar después:
+// antes de esa fecha no hay datos y se avisa en pantalla.
+const FUENTE_NOMBRE = { facebook: "Facebook", instagram: "Instagram", google: "Google", tiktok: "TikTok", whatsapp: "WhatsApp", youtube: "YouTube", x: "X (Twitter)", directo: "Directo (sin origen)" };
+const DIAS_SEMANA_ES = { 1: "lunes", 2: "martes", 3: "miércoles", 4: "jueves", 5: "viernes", 6: "sábado", 0: "domingo" };
+const DIAS_CORTO_ES = { 1: "Lun", 2: "Mar", 3: "Mié", 4: "Jue", 5: "Vie", 6: "Sáb", 0: "Dom" };
+const horaAmPm = (h) => `${((Number(h) + 11) % 12) + 1} ${Number(h) < 12 ? "am" : "pm"}`;
+
+function AnalyticsWebExtra({ desde, hasta, rangoTipo }) {
+  const [d, setD] = useState(null);
+  const [error, setError] = useState("");
+  const [filtroProd, setFiltroProd] = useState("todos");
+  const idRef = useRef(0);
+  const cargar = async (silencioso = false) => {
+    const mi = ++idRef.current;
+    if (!silencioso) { setD(null); setError(""); }
+    try {
+      const r = await rpcConReintento("analitica_web_extra", { p_desde: `${desde}T00:00:00`, p_hasta: `${hasta}T23:59:59` });
+      if (mi !== idRef.current) return;
+      setD(r); setError("");
+    } catch (e) {
+      if (mi !== idRef.current) return;
+      if (!silencioso) setError(String(e.message || e).slice(0, 200));
+    }
+  };
+  useEffect(() => { cargar(); }, [desde, hasta]);
+  useRefrescoPeriodico(() => cargar(true), rangoTipo === "todo" ? 300000 : 120000);
+
+  const fecha = (iso) => (iso ? `${String(iso).slice(8, 10)}/${String(iso).slice(5, 7)}/${String(iso).slice(0, 4)}` : null);
+  const pc = (a, b) => (Number(b) > 0 ? (Number(a) / Number(b)) * 100 : null);
+  const Tarjeta = ({ titulo, Icono, color, children, nota, ancho }) => (
+    <div style={{ background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 14, padding: 20, gridColumn: ancho ? "1 / -1" : undefined }}>
+      <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 14, display: "flex", alignItems: "center", gap: 8 }}><Icono size={17} color={color} /> {titulo}</div>
+      {children}
+      {nota && <p style={{ fontSize: 10.5, color: GRAY3, marginTop: 12, lineHeight: 1.45, marginBottom: 0 }}>{nota}</p>}
+    </div>
+  );
+  const Dato = ({ valor, etiqueta, sub, color }) => (
+    <div style={{ border: `1px solid ${GRAY2}`, borderRadius: 12, padding: "12px 14px", background: WHITE }}>
+      <div style={{ fontSize: 24, fontWeight: 900, color: color || BLACK, lineHeight: 1.1 }}>{valor}</div>
+      <div style={{ fontSize: 12, color: GRAY3, fontWeight: 600, marginTop: 3 }}>{etiqueta}</div>
+      {sub && <div style={{ fontSize: 11, color: GRAY3, marginTop: 3, lineHeight: 1.35 }}>{sub}</div>}
+    </div>
+  );
+  const Vacio = ({ children }) => <p style={{ color: GRAY3, fontSize: 13, margin: 0, lineHeight: 1.5 }}>{children}</p>;
+
+  let cuerpo;
+  if (error) {
+    cuerpo = <div className="met-aviso" style={{ background: "#FDE8E8", borderColor: "#F5B5B5", color: "#B71C1C", padding: 14, borderRadius: 12, fontSize: 13 }}>No se pudieron calcular las métricas adicionales: {error}</div>;
+  } else if (!d) {
+    cuerpo = <div style={{ padding: "30px 0", textAlign: "center", color: GRAY3, fontSize: 13 }}>Calculando más métricas…</div>;
+  } else {
+    const e = d.embudo || {}, c = d.calidad || {};
+    const vis = Number(e.visitantes) || 0;
+    const desdeNuevo = e.datos_nuevos_desde ? String(e.datos_nuevos_desde).slice(0, 10) : null;
+    const pasos = [
+      { txt: "Visitaron la tienda", n: Number(e.visitantes) || 0, color: "#1D4ED8" },
+      { txt: "Abrieron un producto", n: Number(e.vieron_producto) || 0, color: "#856404" },
+      { txt: "Agregaron algo a su pedido", n: Number(e.agregaron) || 0, color: "#0F6E56" },
+      { txt: "Abrieron su pedido", n: Number(e.vieron_carrito) || 0, color: "#B45309", nuevo: true },
+      { txt: "Empezaron el pago", n: Number(e.iniciaron_pago) || 0, color: "#5B21B6", nuevo: true },
+      { txt: "Terminaron la compra", n: Number(e.compraron) || 0, color: RED, nuevo: true },
+    ];
+    const pedidos = Number(e.pedidos_web_n) || 0, monto = Number(e.pedidos_web_monto) || 0;
+
+    // Calidad de la visita
+    const nuevos = Number(c.nuevos) || 0, cv = Number(c.visitantes) || 0;
+    const tiempos = [["Menos de 1 minuto", Number(c.tiempo_0) || 0], ["1 a 2 minutos", Number(c.tiempo_1_2) || 0], ["3 a 9 minutos", Number(c.tiempo_3_9) || 0], ["10 minutos o más", Number(c.tiempo_10) || 0]];
+    const maxT = Math.max(1, ...tiempos.map(([, n]) => n));
+    const promMin = (Number(c.con_tiempo) || 0) > 0 ? (Number(c.minutos_total) || 0) / Number(c.con_tiempo) : null;
+
+    // Mapa de horas (hora de Panamá)
+    const mapa = {}; let maxH = 0; const porDia = {}; const porHora = {};
+    (d.horas || []).forEach(x => { const k = `${x.dow}-${x.h}`; const n = Number(x.n) || 0; mapa[k] = n; if (n > maxH) maxH = n; porDia[x.dow] = (porDia[x.dow] || 0) + n; porHora[x.h] = (porHora[x.h] || 0) + n; });
+    const totalVisitas = Object.values(porDia).reduce((a, b) => a + b, 0);
+    const mejorDia = Object.entries(porDia).sort((a, b) => b[1] - a[1])[0];
+    let mejorVentana = null;
+    for (let h = 0; h <= 21; h++) { const s = (porHora[h] || 0) + (porHora[h + 1] || 0) + (porHora[h + 2] || 0); if (!mejorVentana || s > mejorVentana.s) mejorVentana = { h, s }; }
+    const orden = [1, 2, 3, 4, 5, 6, 0];
+
+    // Interés por producto
+    const prods = d.productos || [];
+    const listaProd = (filtroProd === "sin_agregar"
+      ? prods.filter(p => Number(p.visitantes) >= 15 && Number(p.tasa) < 3).sort((a, b) => b.visitantes - a.visitantes)
+      : filtroProd === "mejores"
+        ? prods.filter(p => Number(p.visitantes) >= 8 && Number(p.tasa) >= 10).sort((a, b) => b.tasa - a.tasa)
+        : prods).slice(0, 15);
+
+    const of = d.ofertas || {}, sg = d.sugerencias || {};
+    const origenTot = (Number(sg.origen_tarjeta) || 0) + (Number(sg.origen_ventana) || 0) + (Number(sg.origen_sugerencia) || 0);
+    const filaFuente = (nombre, f) => (
+      <tr key={nombre} style={{ borderBottom: `1px solid ${GRAY2}` }}>
+        <td style={{ padding: "7px 8px", fontWeight: 600 }}>{nombre}</td>
+        <td style={{ padding: "7px 8px", textAlign: "right" }}>{numM(f.visitantes)}</td>
+        <td style={{ padding: "7px 8px", textAlign: "right" }}>{numM(f.agregaron)} <span style={{ color: GRAY3, fontSize: 11 }}>({pctM(pc(f.agregaron, f.visitantes), 0)})</span></td>
+        <td style={{ padding: "7px 8px", textAlign: "right" }}>{numM(f.compraron)}</td>
+      </tr>
+    );
+    const TablaFuentes = ({ filas, titulo, nombreDe }) => (
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 320 }}>
+          <thead><tr style={{ borderBottom: `2px solid ${GRAY2}` }}>
+            <th style={{ textAlign: "left", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>{titulo}</th>
+            <th style={{ textAlign: "right", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>Personas</th>
+            <th style={{ textAlign: "right", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>Agregaron</th>
+            <th style={{ textAlign: "right", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>Compraron</th>
+          </tr></thead>
+          <tbody>{filas.map(f => filaFuente(nombreDe(f), f))}</tbody>
+        </table>
+      </div>
+    );
+    const desdeSesion = d.sesion_info_desde ? String(d.sesion_info_desde).slice(0, 10) : null;
+    const desdeSinRes = d.sin_resultado_desde ? String(d.sin_resultado_desde).slice(0, 10) : null;
+    const sinRes = d.sin_resultado || [];
+    const maxSin = Math.max(1, ...sinRes.map(x => Number(x.n) || 0));
+
+    cuerpo = (
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 380px), 1fr))", gap: 18 }}>
+        {/* EMBUDO DE COMPRA */}
+        <Tarjeta ancho titulo="Embudo de compra: cuántos avanzan en cada paso" Icono={Target} color={RED}
+          nota={<>Cada barra cuenta personas distintas. Los pasos con asterisco (*) empezaron a guardarse {desdeNuevo ? <>el {fecha(desdeNuevo)}</> : "con esta actualización"}: antes de esa fecha no existen. “Terminaron la compra” es lo que registra el navegador del cliente; el dato oficial son los pedidos pagados de abajo. La conversión mide pedidos pagados entre visitantes, por eso es aproximada (un cliente puede comprar sin haber sido contado como visitante nuevo ese día).</>}>
+          {vis === 0 ? <Vacio>Sin visitas en este rango.</Vacio> : (
+            <div style={{ display: "grid", gap: 10, marginBottom: 18 }}>
+              {pasos.map((p, i) => {
+                const sinDato = p.nuevo && !desdeNuevo;
+                const prev = i > 0 ? pasos[i - 1] : null;
+                const paso = prev && !p.nuevo ? pc(p.n, prev.n) : (prev && desdeNuevo ? pc(p.n, prev.n) : null);
+                return (
+                  <div key={p.txt}>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 13, marginBottom: 4 }}>
+                      <span style={{ fontWeight: 700 }}>{p.txt}{p.nuevo ? " *" : ""}</span>
+                      <span style={{ fontWeight: 800, color: p.color }}>{sinDato ? "—" : numM(p.n)} {!sinDato && <span style={{ fontWeight: 600, color: GRAY3, fontSize: 12 }}>{i === 0 ? "personas" : `· ${pctM(pc(p.n, vis), 1)} de las visitas${paso !== null ? ` · ${pctM(paso, 0)} del paso anterior` : ""}`}</span>}</span>
+                    </div>
+                    <div style={{ height: 9, background: GRAY, borderRadius: 6, overflow: "hidden" }}>
+                      <div className="oft-analytics-bar" style={{ height: "100%", width: `${sinDato ? 0 : Math.max(pc(p.n, vis) || 0, p.n > 0 ? 1.5 : 0)}%`, background: p.color, borderRadius: 6, animationDelay: `${i * 0.05}s` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12 }}>
+            <Dato valor={numM(pedidos)} etiqueta="Pedidos pagados en la web" sub={usdM(monto, 2)} color="#1D4ED8" />
+            <Dato valor={pctM(pc(pedidos, vis), 2)} etiqueta="Conversión de visitas a compra" sub="Pedidos pagados ÷ visitantes" color={RED} />
+            <Dato valor={vis > 0 ? usdM(monto / vis, 2) : "—"} etiqueta="Venta por cada visita" sub="Lo que deja, en promedio, cada persona que entra" color="#0F6E56" />
+            <Dato valor={pctM(pc(pedidos, e.agregaron), 0)} etiqueta="De los que agregan, compran" sub="Aproximado: pedidos pagados ÷ personas que agregaron" color="#B45309" />
+          </div>
+        </Tarjeta>
+
+        {/* CALIDAD DE LA VISITA */}
+        <Tarjeta titulo="Calidad de la visita" Icono={Users} color="#1D4ED8"
+          nota="Nuevos: personas cuyo primer registro en la tienda cae dentro del rango. “Se fueron sin interactuar” son las que no abrieron un producto, categoría, oferta, búsqueda ni WhatsApp. El tiempo se mide con un latido por minuto (empezó a guardarse el 13 de agosto de 2026): una visita de menos de un minuto no suma tiempo.">
+          {cv === 0 ? <Vacio>Sin visitas en este rango.</Vacio> : (
+            <>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 12, marginBottom: 16 }}>
+                <Dato valor={pctM(pc(nuevos, cv), 0)} etiqueta="Visitantes nuevos" sub={`${numM(nuevos)} nuevos · ${numM(cv - nuevos)} que ya habían venido`} color="#1D4ED8" />
+                <Dato valor={pctM(pc(c.sin_interaccion, cv), 0)} etiqueta="Se fueron sin interactuar" sub={`${numM(c.sin_interaccion)} de ${numM(cv)} personas`} color={RED} />
+                <Dato valor={promMin === null ? "—" : `${promMin.toFixed(1)} min`} etiqueta="Tiempo promedio" sub={`De quienes se quedaron 1 minuto o más (${pctM(pc(c.con_tiempo, cv), 0)} de las visitas)`} color="#0F6E56" />
+                <Dato valor={numM(c.recurrentes_periodo)} etiqueta="Volvieron otro día" sub="Entraron en 2 o más días distintos del rango" color="#5B21B6" />
+              </div>
+              <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>¿Cuánto tiempo se quedan?</div>
+              {tiempos.map(([t, n], i) => <BarraTop key={t} etiqueta={t} valor={n} maximo={maxT} color="#1D4ED8" delay={i * 0.04} texto={`${numM(n)} · ${pctM(pc(n, cv), 0)}`} />)}
+            </>
+          )}
+        </Tarjeta>
+
+        {/* CÓMO LLEGAN */}
+        <Tarjeta titulo="Cómo llegan los clientes" Icono={Share2} color="#0F6E56"
+          nota={desdeSesion ? `Se guarda de dónde llegó cada persona y con qué aparato desde el ${fecha(desdeSesion)}. “Directo” incluye a quien escribe la dirección y a quien abre un enlace que no informa su origen. Para ver cada campaña, el enlace del anuncio debe llevar utm_source y utm_campaign.` : undefined}>
+          {(d.fuentes || []).length === 0 ? (
+            <Vacio>Todavía no hay datos de origen. Se empiezan a guardar al subir esta actualización: verás de dónde llegan (Facebook, Instagram, Google, WhatsApp, directo), con qué aparato entran y cuáles de esas fuentes terminan comprando.</Vacio>
+          ) : (
+            <>
+              <TablaFuentes filas={d.fuentes} titulo="Fuente" nombreDe={f => FUENTE_NOMBRE[f.fuente] || f.fuente} />
+              <div style={{ height: 14 }} />
+              <TablaFuentes filas={d.dispositivos || []} titulo="Aparato" nombreDe={f => ({ "móvil": "Celular", computadora: "Computadora", tablet: "Tablet", desconocido: "Desconocido" }[f.dispositivo] || f.dispositivo)} />
+              {(d.campanas || []).length > 0 && (
+                <>
+                  <div style={{ height: 14 }} />
+                  <TablaFuentes filas={d.campanas} titulo="Campaña" nombreDe={f => `${f.campana}${f.fuente ? ` (${FUENTE_NOMBRE[f.fuente] || f.fuente})` : ""}`} />
+                </>
+              )}
+            </>
+          )}
+        </Tarjeta>
+
+        {/* MEJORES HORAS */}
+        <Tarjeta ancho titulo="Mejores días y horas para publicar" Icono={Timer} color="#B45309"
+          nota="Visitas por hora de Panamá. Más oscuro = más visitas. Sirve para elegir cuándo subir un anuncio, una oferta o un mensaje de WhatsApp.">
+          {totalVisitas === 0 ? <Vacio>Sin visitas en este rango.</Vacio> : (
+            <>
+              {mejorDia && mejorVentana && (
+                <p style={{ fontSize: 13, margin: "0 0 12px", lineHeight: 1.5 }}>
+                  Más movimiento los <b>{DIAS_SEMANA_ES[mejorDia[0]].endsWith("s") ? DIAS_SEMANA_ES[mejorDia[0]] : DIAS_SEMANA_ES[mejorDia[0]] + "s"}</b> y, en general, entre las <b>{horaAmPm(mejorVentana.h)}</b> y las <b>{horaAmPm(mejorVentana.h + 3)}</b>.
+                </p>
+              )}
+              <div style={{ overflowX: "auto" }}>
+                <div style={{ minWidth: 520 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "34px repeat(24, 1fr)", gap: 2, marginBottom: 2 }}>
+                    <span />
+                    {Array.from({ length: 24 }, (_, h) => <span key={h} style={{ fontSize: 9, color: GRAY3, textAlign: "center" }}>{h % 3 === 0 ? (h === 0 ? "12a" : h === 12 ? "12p" : h < 12 ? `${h}a` : `${h - 12}p`) : ""}</span>)}
+                  </div>
+                  {orden.map(dw => (
+                    <div key={dw} style={{ display: "grid", gridTemplateColumns: "34px repeat(24, 1fr)", gap: 2, marginBottom: 2 }}>
+                      <span style={{ fontSize: 10.5, color: GRAY3, fontWeight: 700, alignSelf: "center" }}>{DIAS_CORTO_ES[dw]}</span>
+                      {Array.from({ length: 24 }, (_, h) => {
+                        const n = mapa[`${dw}-${h}`] || 0;
+                        return <span key={h} title={`${DIAS_SEMANA_ES[dw]} ${horaAmPm(h)}: ${n} visitas`} style={{ height: 20, borderRadius: 3, background: n > 0 ? `rgba(227,30,36,${Math.max(0.08, n / maxH).toFixed(2)})` : GRAY }} />;
+                      })}
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12, fontSize: 12, color: GRAY3 }}>
+                {orden.map(dw => <span key={dw}><b style={{ color: BLACK }}>{DIAS_CORTO_ES[dw]}</b> {pctM(pc(porDia[dw] || 0, totalVisitas), 0)}</span>)}
+              </div>
+            </>
+          )}
+        </Tarjeta>
+
+        {/* INTERÉS POR PRODUCTO */}
+        <Tarjeta ancho titulo="Productos: cuánto los miran y cuántos los agregan" Icono={MousePointerClick} color="#856404"
+          nota="Solo productos visibles con 10 o más aperturas en el rango. “% que agregó” = personas que lo agregaron ÷ personas que lo abrieron. Un producto muy mirado que casi nadie agrega suele tener un problema de precio, foto, descripción o disponibilidad.">
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+            {[["todos", "Más mirados"], ["sin_agregar", "Mucho interés, casi nadie agrega"], ["mejores", "Los que mejor convierten"]].map(([k, t]) => (
+              <button key={k} onClick={() => setFiltroProd(k)} className="oft-btn-press" aria-pressed={filtroProd === k}
+                style={{ fontSize: 12.5, fontWeight: 700, padding: "6px 14px", borderRadius: 999, border: `1.5px solid ${filtroProd === k ? RED : GRAY2}`, background: filtroProd === k ? "#FDECEC" : WHITE, color: filtroProd === k ? RED : BLACK, cursor: "pointer" }}>{t}</button>
+            ))}
+          </div>
+          {listaProd.length === 0 ? <Vacio>No hay productos que cumplan este filtro en este rango.</Vacio> : (
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 520 }}>
+                <thead><tr style={{ borderBottom: `2px solid ${GRAY2}` }}>
+                  <th style={{ textAlign: "left", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>Producto</th>
+                  <th style={{ textAlign: "right", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>Personas que lo abrieron</th>
+                  <th style={{ textAlign: "right", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>Aperturas</th>
+                  <th style={{ textAlign: "right", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>Lo agregaron</th>
+                  <th style={{ textAlign: "right", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>% que agregó</th>
+                </tr></thead>
+                <tbody>
+                  {listaProd.map(p => {
+                    const t = Number(p.tasa);
+                    return (
+                      <tr key={p.id} style={{ borderBottom: `1px solid ${GRAY2}` }}>
+                        <td style={{ padding: "7px 8px", fontWeight: 600, maxWidth: 300 }}><div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={p.nombre}>{(p.nombre || "").trim()}</div></td>
+                        <td style={{ padding: "7px 8px", textAlign: "right" }}>{numM(p.visitantes)}</td>
+                        <td style={{ padding: "7px 8px", textAlign: "right" }}>{numM(p.clics)}</td>
+                        <td style={{ padding: "7px 8px", textAlign: "right" }}>{numM(p.agregados)}</td>
+                        <td style={{ padding: "7px 8px", textAlign: "right", fontWeight: 800, color: t < 3 && Number(p.visitantes) >= 15 ? RED : t >= 10 ? "#0F6E56" : BLACK }}>{Number.isFinite(t) ? pctM(t, 1) : "—"}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Tarjeta>
+
+        {/* OFERTAS */}
+        <Tarjeta titulo="Ofertas" Icono={Zap} color="#B45309"
+          nota="Personas distintas. “Avisos de oferta en el catálogo” cuenta los clics en el aviso que sale dentro del catálogo (desde el 2 de diciembre de 2026).">
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 12, marginBottom: 14 }}>
+            <Dato valor={numM(of.ver_visitantes)} etiqueta="Visitaron Ofertas" color="#B45309" />
+            <Dato valor={numM(of.agregar_visitantes)} etiqueta="Agregaron una oferta" sub={`${pctM(pc(of.agregar_visitantes, of.ver_visitantes), 0)} de quienes la visitaron · ${numM(of.agregar_n)} veces`} color="#0F6E56" />
+            <Dato valor={numM(of.aviso_catalogo_clics)} etiqueta="Clics en el aviso de oferta del catálogo" color="#1D4ED8" />
+          </div>
+          <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>Ofertas más agregadas</div>
+          {(of.top || []).length === 0 ? <Vacio>Sin ofertas agregadas en este rango.</Vacio> : (() => { const mx = Math.max(1, ...(of.top || []).map(x => Number(x.n) || 0)); return of.top.slice(0, 8).map((x, i) => <BarraTop key={x.nombre + i} etiqueta={(x.nombre || "").trim()} valor={Number(x.n)} maximo={mx} color="#B45309" delay={i * 0.04} texto={`${numM(x.n)} · ${numM(x.visitantes)} personas`} />); })()}
+        </Tarjeta>
+
+        {/* SUGERENCIAS */}
+        <Tarjeta titulo="Sugerencias “Combínalo con estos”" Icono={Sparkles} color="#5B21B6"
+          nota="Desde el 23 de diciembre de 2026. Mide si el panel que sale al agregar un producto se usa. Evalúa con al menos 2 o 3 semanas de datos antes de decidir si se mantiene, se limita o se quita.">
+          {(Number(sg.vistas_n) || 0) === 0 ? <Vacio>Todavía no se mostró el panel de sugerencias en este rango.</Vacio> : (
+            <>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 12, marginBottom: 14 }}>
+                <Dato valor={numM(sg.vistas_n)} etiqueta="Veces que salió el panel" sub={`${numM(sg.vistas_visitantes)} personas`} color="#5B21B6" />
+                <Dato valor={numM(sg.clics_n)} etiqueta="Veces que tocaron una sugerencia" sub={`${pctM(pc(sg.clics_n, sg.vistas_n), 0)} de las veces que salió`} color="#0F6E56" />
+              </div>
+              <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>¿Desde dónde agregan al pedido?</div>
+              {origenTot === 0 ? <Vacio>Sin datos de origen todavía.</Vacio> : [["Desde la tarjeta del catálogo", sg.origen_tarjeta, "#1D4ED8"], ["Desde la ventana del producto", sg.origen_ventana, "#856404"], ["Desde una sugerencia", sg.origen_sugerencia, "#5B21B6"]].map(([t, n, col], i) => (
+                <BarraTop key={t} etiqueta={t} valor={Number(n) || 0} maximo={Math.max(1, origenTot)} color={col} delay={i * 0.04} texto={`${numM(n)} · ${pctM(pc(n, origenTot), 0)}`} />
+              ))}
+            </>
+          )}
+        </Tarjeta>
+
+        {/* BÚSQUEDAS SIN RESULTADO */}
+        <Tarjeta titulo="Búsquedas sin resultado" Icono={Search} color={RED}
+          nota={desdeSinRes ? `Lo que buscaron y el catálogo no tiene. Se guarda desde el ${fecha(desdeSinRes)}. Son productos que podrías conseguir o nombres que los clientes usan distinto.` : "Lo que buscan los clientes y el catálogo no tiene. Se empieza a guardar al subir esta actualización."}>
+          {sinRes.length === 0 ? <Vacio>{desdeSinRes ? "Nadie buscó algo sin resultado en este rango." : "Todavía no hay datos. Cuando un cliente busque algo que no existe, aparecerá aquí."}</Vacio> : sinRes.slice(0, 10).map((x, i) => (
+            <BarraTop key={x.termino} etiqueta={x.termino} valor={Number(x.n)} maximo={maxSin} color={RED} delay={i * 0.04} texto={`${numM(x.n)} · ${numM(x.visitantes)} personas`} />
+          ))}
+        </Tarjeta>
+      </div>
+    );
+  }
+  return (
+    <div style={{ marginTop: 28 }}>
+      <div style={{ fontWeight: 900, fontSize: 18, marginBottom: 4, display: "flex", alignItems: "center", gap: 8 }}><TrendingUp size={20} color={RED} /> Más métricas de la web</div>
+      <p style={{ fontSize: 13, color: GRAY3, margin: "0 0 16px", lineHeight: 1.5, maxWidth: 760 }}>Cuántos visitantes terminan comprando, de dónde llegan, a qué hora entran, qué productos miran sin agregar y si las ofertas y sugerencias funcionan. Usa el mismo rango de fechas de arriba.</p>
+      {cuerpo}
+    </div>
+  );
+}
+
 function AnalyticsPanel() {
   const { showToast } = useApp();
   const [rangoTipo, setRangoTipo] = useState("semana"); // dia | semana | mes | anio | todo | personalizado
@@ -2678,6 +2985,9 @@ function AnalyticsPanel() {
               onClose={() => setListaCompletaModal(null)}
             />
           )}
+
+          {/* MÁS MÉTRICAS: embudo, calidad de la visita, horas, fuentes, interés por producto, ofertas, sugerencias */}
+          <AnalyticsWebExtra desde={desde} hasta={hasta} rangoTipo={rangoTipo} />
 
           {/* ANÁLISIS POR OPERADOR / VENDEDOR */}
           <div style={{ background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 14, padding: 20, marginTop: 18 }}>
