@@ -5267,6 +5267,8 @@ function MetricasPanel({ desde, hasta, filtro }) {
 
           <RendimientoTiendaPanel desde={desde} hasta={hasta} />
 
+          <ZonasTiendaPanel desde={desde} hasta={hasta} />
+
           <CrucePanel desde={desde} hasta={hasta} />
 
           <div style={{ marginTop: 22, fontSize: 12, color: MT.suave, lineHeight: 1.6, maxWidth: 780 }}>
@@ -9103,6 +9105,102 @@ function sugerenciasCat(c) {
   if (wV >= 1000 && wV >= tV * 3) out.push("Se vende sobre todo por la web: cuida el stock para la web.");
   if (tV >= 1000 && tV >= wV * 3 && Number(c.w_catalogo) > 0) out.push("Se vende sobre todo en la tienda: dale buena ubicación.");
   return out.slice(0, 2);
+}
+
+// ── Rendimiento por zona de la tienda (paredes, muebles, círculos de ropa, canastas…) ──
+// Cada venta del punto de venta se asigna a la zona donde está exhibido el producto (zonas y reglas guardadas en el servidor)
+// y se divide entre los metros de esa zona. Los m² de paredes y muebles son superficie FRONTAL; los de círculos y canastas, de piso.
+function ZonasTiendaPanel({ desde, hasta }) {
+  const { datos: r, error, cargando } = useFinDatos("tienda_zonas_rendimiento", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const [abierta, setAbierta] = useState(null);
+  const [orden, setOrden] = useState("gan_m2");
+  const clave = { gan_m2: z => Number(z.ganancia_m2_mes), ganancia: z => Number(z.ganancia_mes), ventas: z => Number(z.ventas_mes) };
+
+  let cuerpo;
+  if (error) cuerpo = <AvisoFin malo>No se pudo calcular el rendimiento por zona: {error}</AvisoFin>;
+  else if (!r) cuerpo = <div style={{ padding: "30px 0", textAlign: "center", color: MT.texto2 }}>Calculando el rendimiento por zona…</div>;
+  else {
+    const zs = (r.zonas || []).filter(z => Number(z.productos) > 0 || Number(z.m2) > 0)
+      .sort((a, b) => (Number.isFinite(clave[orden](b)) ? clave[orden](b) : -1e9) - (Number.isFinite(clave[orden](a)) ? clave[orden](a) : -1e9));
+    const alq = r.alquiler_m2_mes === null || r.alquiler_m2_mes === undefined ? null : Number(r.alquiler_m2_mes);
+    const maxG = Math.max(1, ...zs.map(z => Number(z.ganancia_m2_mes) || 0));
+    const otras = (r.otras || []).filter(o => Number(o.ventas) > 0);
+    const asignado = zs.reduce((a, z) => a + (Number(z.ventas) || 0), 0);
+    const total = Number(r.ventas_total) || 0;
+    const nombreOtra = { sin_zona: "Productos sin zona asignada", otro: "Otro lugar de la tienda" };
+    const Detalle = ({ top }) => (
+      <div style={{ padding: "6px 4px 10px", fontSize: 12.5, color: MT.texto2 }}>
+        <div style={{ fontWeight: 700, marginBottom: 4 }}>Lo que más vende en esta zona</div>
+        {(top || []).length === 0 ? "Sin ventas en el periodo." : (top || []).map((t, i) => (
+          <div key={i} style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "2px 0" }}><span>{t.nombre}</span><span style={{ whiteSpace: "nowrap" }}><b style={{ color: MT.texto }}>{usdM(t.ventas, 0)}</b> · {numM(t.unidades)} uds</span></div>
+        ))}
+      </div>
+    );
+    cuerpo = (
+      <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
+        {zs.length === 0 ? <div className="met-card" style={{ textAlign: "center", color: MT.texto2, padding: 28 }}>No hay zonas con medidas guardadas.</div> : <>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+            <span style={{ fontSize: 12.5, color: MT.texto2, fontWeight: 600 }}>Ordenar por:</span>
+            {[["gan_m2", "Ganancia por m²"], ["ganancia", "Ganancia total"], ["ventas", "Ventas"]].map(([k, t]) => <button key={k} className={"met-chip" + (orden === k ? " on" : "")} onClick={() => setOrden(k)} aria-pressed={orden === k}>{t}</button>)}
+          </div>
+          <div className="met-card" style={{ overflowX: "auto", padding: 0 }}>
+            <table className="met-tabla" style={{ minWidth: 760 }}>
+              <thead><tr><th>Zona</th><th>m²</th><th>Ventas al mes</th><th>Ganancia al mes</th><th>Margen</th><th>Ganancia por m² al mes</th></tr></thead>
+              <tbody>
+                {zs.map(z => {
+                  const g = Number(z.ganancia_m2_mes);
+                  const sinDato = !Number.isFinite(g) || z.ganancia_m2_mes === null;
+                  const bajo = alq !== null && !sinDato && g < alq;
+                  const color = sinDato ? MT.suave : bajo ? MT.malo : MT.bueno;
+                  return (
+                    <Fragment key={z.clave}>
+                      <tr>
+                        <td><button onClick={() => setAbierta(abierta === z.clave ? null : z.clave)} aria-expanded={abierta === z.clave} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", font: "inherit", fontWeight: 700, color: MT.texto, textAlign: "left" }}>{abierta === z.clave ? "▾" : "▸"} {z.nombre}</button>
+                          <div style={{ fontSize: 11.5, color: MT.suave }}>{numM(z.productos)} productos · {pctM(z.pct_ventas, 0)} de las ventas de la tienda</div></td>
+                        <td>{z.m2 === null || z.m2 === undefined ? "—" : Number(z.m2).toFixed(2)}<div style={{ fontSize: 11, color: MT.suave }}>{z.medida === "piso" ? "de piso" : "frontales"}</div></td>
+                        <td>{usdM(z.ventas_mes, 0)}</td>
+                        <td>{z.ganancia_mes === null || z.ganancia_mes === undefined ? "—" : usdM(z.ganancia_mes, 0)}{z.cobertura_costo_pct !== null && z.cobertura_costo_pct !== undefined && Number(z.cobertura_costo_pct) < 90 && <div style={{ fontSize: 11, color: MT.malo }}>costo en {pctM(z.cobertura_costo_pct, 0)} de lo vendido</div>}</td>
+                        <td>{z.margen_pct === null || z.margen_pct === undefined ? "—" : pctM(z.margen_pct, 0)}</td>
+                        <td style={{ minWidth: 190 }}>
+                          <b style={{ color }}>{sinDato ? "—" : usdM(g, 0)}</b>
+                          {!sinDato && <div style={{ height: 6, borderRadius: 6, background: "rgba(17,17,17,0.07)", marginTop: 4 }}><div style={{ width: Math.max(2, Math.min(100, (g / maxG) * 100)) + "%", height: "100%", borderRadius: 6, background: color }} /></div>}
+                          {bajo && <div style={{ fontSize: 11, color: MT.malo, marginTop: 2 }}>No llega a cubrir el alquiler</div>}
+                        </td>
+                      </tr>
+                      {abierta === z.clave && <tr><td colSpan={6} style={{ background: MT.fondo }}><Detalle top={z.top} /></td></tr>}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {otras.length > 0 && (
+            <div className="met-card" style={{ marginTop: 10, fontSize: 12.5, color: MT.texto2 }}>
+              {otras.map(o => (
+                <div key={o.clave} style={{ padding: "4px 0" }}>
+                  <b style={{ color: MT.texto }}>{nombreOtra[o.clave] || o.clave}:</b> {numM(o.productos)} productos, {usdM(o.ventas_mes, 0)} al mes. No entran en el cuadro de arriba.
+                  <details style={{ marginTop: 2 }}><summary style={{ cursor: "pointer", color: MT.suave }}>Ver los que más venden</summary><Detalle top={o.top} /></details>
+                </div>
+              ))}
+            </div>
+          )}
+          <div style={{ marginTop: 12, fontSize: 12, color: MT.suave, lineHeight: 1.6, maxWidth: 820 }}>
+            <b style={{ color: MT.texto2 }}>Cómo leerlo.</b> Se cuentan las ventas del punto de venta de Odoo entre {r.desde} y {r.hasta} ({numM(r.dias)} días), llevadas a un mes. La ganancia es bruta (ventas menos costo), antes de sueldos y otros gastos
+            {alq !== null ? <>; en rojo, las zonas que ganan menos que el alquiler por m² (≈ <b>{usdM(alq, 0)}</b> al mes, tomado de los gastos de Finanzas)</> : ""}.
+            Los m² de paredes y muebles son superficie frontal de exhibición y los de círculos y canastas son de piso: compara paredes con paredes y pisos con pisos.
+            Cubre el {pctM(total > 0 ? (asignado / total) * 100 : null, 0)} de las ventas; el resto son productos sin zona asignada (cada producto se asigna por su categoría y por las zonas que confirmaste).
+            El calzado se asignó entero a sus muebles y los ambientadores a Alya: si hay calzado o ambientadores en otros lugares, esas zonas salen más altas de lo real.
+          </div>
+        </>}
+      </div>
+    );
+  }
+  return (
+    <div style={{ marginTop: 22 }}>
+      <SecT sub="Qué zona de la tienda rinde más por cada metro: paredes, muebles, círculos de ropa y canastas de remate. Sirve para decidir qué ampliar, reducir o cambiar de lugar.">Rendimiento por zona de la tienda</SecT>
+      {cuerpo}
+    </div>
+  );
 }
 
 function CrucePanel({ desde, hasta }) {
