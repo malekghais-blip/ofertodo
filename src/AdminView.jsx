@@ -5269,6 +5269,8 @@ function MetricasPanel({ desde, hasta, filtro }) {
 
           <ZonasTiendaPanel desde={desde} hasta={hasta} />
 
+          <StockRotacionPanel />
+
           <CrucePanel desde={desde} hasta={hasta} />
 
           <div style={{ marginTop: 22, fontSize: 12, color: MT.suave, lineHeight: 1.6, maxWidth: 780 }}>
@@ -9198,6 +9200,200 @@ function ZonasTiendaPanel({ desde, hasta }) {
   return (
     <div style={{ marginTop: 22 }}>
       <SecT sub="Qué zona de la tienda rinde más por cada metro: paredes, muebles, círculos de ropa y canastas de remate. Sirve para decidir qué ampliar, reducir o cambiar de lugar.">Rendimiento por zona de la tienda</SecT>
+      {cuerpo}
+    </div>
+  );
+}
+
+// ── Stock que no rota: estancado, ritmo lento y recién llegado, más el ranking de Belleza ──
+// Usa el stock de Odoo (bodega + showroom juntos) y las ventas del punto de venta y de los pedidos web. Solo lectura.
+function descargarCsvRotacion(nombre, cabeceras, filas) {
+  const csv = [cabeceras, ...filas].map(fila => fila.map(v => `"${String(v === null || v === undefined ? "" : v).replace(/"/g, '""')}"`).join(",")).join("\n");
+  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = nombre;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function StockRotacionPanel() {
+  const [dias, setDias] = useState(90);
+  const [vista, setVista] = useState("estancados");
+  const [grupo, setGrupo] = useState("todos");
+  const [todos, setTodos] = useState(false);
+  const { datos: r, error, cargando } = useFinDatos("tienda_stock_rotacion", { p_dias: dias, p_dias_nuevo: 60 }, [dias]);
+  const fx = (s) => (s ? `${String(s).slice(8, 10)}/${String(s).slice(5, 7)}/${String(s).slice(0, 4)}` : "—");
+  const webTxt = { visible: "Visible", oculto: "Oculto" };
+  // Compra de hace menos de 4 meses: todavía no se le da por perdida; se prueba primero otra ubicación o promoción.
+  const diasCompra = (p) => { const t = p.ult_compra ? Date.parse(String(p.ult_compra).slice(0, 10)) : NaN; return Number.isFinite(t) ? Math.floor((Date.now() - t) / 86400000) : null; };
+  const accion = (p) => {
+    const dc = diasCompra(p);
+    const viejo = p.dias_sin_vender === null || p.dias_sin_vender === undefined || Number(p.dias_sin_vender) > 180;
+    if (viejo && (dc === null || dc > 120)) return "Rematar";
+    return "Reubicar al frente o promoción; si no rota en 30 días, rematar";
+  };
+
+  let cuerpo;
+  if (error) cuerpo = <AvisoFin malo>No se pudo calcular el stock sin rotar: {error}</AvisoFin>;
+  else if (!r) cuerpo = <div style={{ padding: "30px 0", textAlign: "center", color: MT.texto2 }}>Calculando el stock sin rotar…</div>;
+  else {
+    const inv = Number(r.inventario && r.inventario.valor) || 0;
+    const pctInv = (v) => (inv > 0 ? pctM((Number(v) / inv) * 100, 0) : "—");
+    const listas = {
+      estancados: { txt: `Estancados (${numM(r.estancado.n)})`, datos: r.estancados || [] },
+      lentos: { txt: `Ritmo lento (${numM(r.lento.n)})`, datos: r.lentos || [] },
+      nuevos: { txt: `Recién llegados (${numM(r.nuevo.n)})`, datos: r.nuevos || [] },
+    };
+    const esLista = vista !== "belleza";
+    const base = esLista ? listas[vista].datos : [];
+    const grupos = [...new Set(base.map(p => p.grupo))].sort();
+    const filtrados = grupo === "todos" ? base : base.filter(p => p.grupo === grupo);
+    const visibles = todos ? filtrados : filtrados.slice(0, 40);
+    const totalFiltrado = filtrados.reduce((a, p) => a + (Number(p.valor) || 0), 0);
+    const nota = {
+      estancados: `Productos con stock y ninguna venta en ${r.dias} días (tienda y pedidos web), que además no se compraron en los últimos ${r.dias_nuevo} días. “Rematar” es para los que llevan más de 180 días sin venderse (o nunca se vendieron) y se compraron hace más de 4 meses.`,
+      lentos: `Productos que sí se venden, pero con stock para más de 12 meses al ritmo de los últimos ${r.dias} días (solo los de $100 o más a costo). Conviene no volver a comprarlos hasta bajar el stock.`,
+      nuevos: `Productos comprados en los últimos ${r.dias_nuevo} días que todavía no se venden. No son estancados aún: revísalos de nuevo en 30 días.`,
+    }[vista];
+
+    const bel = r.belleza || {};
+    const belProd = bel.productos || [];
+    const belVentas = Number(bel.ventas) || 0;
+    let acum = 0;
+    const belFilas = belProd.map(p => {
+      acum += Number(p.ventas) || 0;
+      const estado = Number(p.vendidas) === 0 ? "Sin ventas" : (p.meses !== null && p.meses !== undefined && Number(p.meses) < 1 ? "Reponer" : "OK");
+      return { ...p, pct: belVentas > 0 ? (Number(p.ventas) / belVentas) * 100 : null, acum: belVentas > 0 ? (acum / belVentas) * 100 : null, estado };
+    });
+    const top30 = belFilas[Math.min(29, belFilas.length - 1)];
+    const reponer = belFilas.filter(p => p.estado === "Reponer").length;
+    const belVisibles = todos ? belFilas : belFilas.slice(0, 40);
+
+    const descargar = () => {
+      if (vista === "belleza") {
+        descargarCsvRotacion("belleza_ranking.csv", ["Referencia", "Producto", "Tipo", "Stock", "Vendidas", "Ventas", "% de ventas", "Acumulado %", "Meses de stock", "Estado"],
+          belFilas.map(p => [p.ref, p.nombre, p.tipo, p.stock, p.vendidas, p.ventas, p.pct === null ? "" : p.pct.toFixed(1), p.acum === null ? "" : p.acum.toFixed(1), p.meses ?? "", p.estado]));
+      } else if (vista === "estancados") {
+        descargarCsvRotacion("stock_estancado.csv", ["Referencia", "Producto", "Categoría", "Stock", "Costo unit.", "Valor a costo", "Última venta", "Días sin vender", "Última compra", "En la web", "Acción sugerida"],
+          filtrados.map(p => [p.ref, p.nombre, p.grupo, p.stock, p.costo, p.valor, p.ult_venta || "Nunca", p.dias_sin_vender ?? "", p.ult_compra || "", webTxt[p.web] || "No está", accion(p)]));
+      } else if (vista === "lentos") {
+        descargarCsvRotacion("stock_ritmo_lento.csv", ["Referencia", "Producto", "Categoría", "Stock", "Vendidas", "Ventas por mes", "Meses de cobertura", "Costo unit.", "Valor a costo", "Última compra", "En la web"],
+          filtrados.map(p => [p.ref, p.nombre, p.grupo, p.stock, p.vendidas, p.por_mes, p.meses, p.costo, p.valor, p.ult_compra || "", webTxt[p.web] || "No está"]));
+      } else {
+        descargarCsvRotacion("stock_recien_llegado.csv", ["Referencia", "Producto", "Categoría", "Stock", "Costo unit.", "Valor a costo", "Última compra", "En la web"],
+          filtrados.map(p => [p.ref, p.nombre, p.grupo, p.stock, p.costo, p.valor, p.ult_compra || "", webTxt[p.web] || "No está"]));
+      }
+    };
+    const celdaProd = (p) => <td title={`Ref. ${p.ref}`} style={{ maxWidth: 340 }}><div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.nombre}</div><div style={{ fontSize: 11, color: MT.suave }}>{p.ref}</div></td>;
+    const cambiar = (k) => { setVista(k); setGrupo("todos"); setTodos(false); };
+
+    cuerpo = (
+      <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+          <span style={{ fontSize: 12.5, color: MT.texto2, fontWeight: 600 }}>Ventas de los últimos:</span>
+          {[60, 90, 180].map(d => <button key={d} className={"met-chip" + (dias === d ? " on" : "")} onClick={() => { setDias(d); setTodos(false); }} aria-pressed={dias === d}>{d} días</button>)}
+        </div>
+        <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(210px,1fr))" }}>
+          <Kpi acento retraso={0} etiqueta="Estancado (a costo)" formula={`Stock de Odoo valorado al costo de productos sin ninguna venta en ${r.dias} días (tienda y pedidos web) y sin compra en los últimos ${r.dias_nuevo} días.`}
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>{numM(r.estancado.n)} productos · {pctInv(r.estancado.valor)} del inventario</div>}><Cifra valor={Number(r.estancado.valor) || 0} f={(v) => usdM(v, 0)} /></Kpi>
+          <Kpi retraso={60} etiqueta="Ritmo lento (a costo)" formula="Productos que sí se venden pero con stock para más de 12 meses al ritmo actual. Solo los de $100 o más a costo."
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>{numM(r.lento.n)} productos · {pctInv(r.lento.valor)} del inventario</div>}><Cifra valor={Number(r.lento.valor) || 0} f={(v) => usdM(v, 0)} /></Kpi>
+          <Kpi retraso={120} etiqueta="Recién llegado sin ventas" formula={`Comprado en los últimos ${r.dias_nuevo} días y todavía sin ventas. Aún no cuenta como estancado.`}
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>{numM(r.nuevo.n)} productos · {pctInv(r.nuevo.valor)} del inventario</div>}><Cifra valor={Number(r.nuevo.valor) || 0} f={(v) => usdM(v, 0)} /></Kpi>
+        </div>
+        <div style={{ fontSize: 12, color: MT.suave, margin: "10px 2px 0", lineHeight: 1.5 }}>Inventario total en Odoo con stock: {usdM(inv, 0)} a costo en {numM(r.inventario.refs)} referencias. Las listas se pueden cruzar entre sí: un producto de ritmo lento no es estancado.</div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "14px 0 10px" }}>
+          {Object.entries(listas).map(([k, l]) => <button key={k} className={"met-chip" + (vista === k ? " on" : "")} onClick={() => cambiar(k)} aria-pressed={vista === k}>{l.txt}</button>)}
+          <button className={"met-chip" + (vista === "belleza" ? " on" : "")} onClick={() => cambiar("belleza")} aria-pressed={vista === "belleza"}>Belleza: ranking</button>
+        </div>
+
+        {esLista && (
+          <div className="met-card">
+            <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>{nota}</div>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+              <label style={{ fontSize: 12.5, color: MT.texto2, fontWeight: 600 }}>Categoría:{" "}
+                <select value={grupo} onChange={e => { setGrupo(e.target.value); setTodos(false); }} style={{ font: "inherit", padding: "4px 8px", borderRadius: 8, border: `1px solid ${MT.rejilla}`, background: "#fff" }}>
+                  <option value="todos">Todas</option>
+                  {grupos.map(g => <option key={g} value={g}>{g}</option>)}
+                </select>
+              </label>
+              <span style={{ fontSize: 12.5, color: MT.texto2 }}>{numM(filtrados.length)} productos · <b style={{ color: MT.texto }}>{usdM(totalFiltrado, 0)}</b> a costo</span>
+              <button className="met-chip" onClick={descargar} style={{ marginLeft: "auto" }}>Descargar lista (CSV)</button>
+            </div>
+            {filtrados.length === 0 ? <div style={{ color: MT.texto2, padding: 14, textAlign: "center" }}>No hay productos en esta lista.</div> : (
+              <div style={{ overflowX: "auto" }}>
+                <table className="met-tabla" style={{ minWidth: vista === "estancados" ? 860 : 700 }}>
+                  <thead><tr>
+                    {(vista === "estancados" ? ["Producto", "Categoría", "Stock", "Valor a costo", "Última venta", "Última compra", "En la web", "Qué hacer"]
+                      : vista === "lentos" ? ["Producto", "Categoría", "Stock", "Ventas por mes", "Meses de stock", "Valor a costo", "En la web"]
+                      : ["Producto", "Categoría", "Stock", "Valor a costo", "Última compra", "En la web"]).map(h => <th key={h}>{h}</th>)}
+                  </tr></thead>
+                  <tbody>
+                    {visibles.map(p => (
+                      <tr key={p.ref}>
+                        {celdaProd(p)}
+                        <td style={{ fontSize: 12.5 }}>{p.grupo}</td>
+                        <td>{numM(Math.round(p.stock))}</td>
+                        {vista === "estancados" && <><td><b>{usdM(p.valor, 0)}</b></td><td>{p.ult_venta ? <>{fx(p.ult_venta)}<div style={{ fontSize: 11, color: MT.suave }}>hace {numM(p.dias_sin_vender)} días</div></> : <span style={{ color: MT.malo }}>Nunca</span>}</td><td>{fx(p.ult_compra)}</td><td>{webTxt[p.web] || "No está"}</td>
+                          <td style={{ textAlign: "left", whiteSpace: "normal", minWidth: 190, fontSize: 12.5, lineHeight: 1.4 }}>{accion(p)}</td></>}
+                        {vista === "lentos" && <><td>{numM(p.por_mes)}</td><td><b style={{ color: Number(p.meses) >= 24 ? MT.malo : MT.texto }}>{numM(p.meses)}</b></td><td><b>{usdM(p.valor, 0)}</b></td><td>{webTxt[p.web] || "No está"}</td></>}
+                        {vista === "nuevos" && <><td><b>{usdM(p.valor, 0)}</b></td><td>{fx(p.ult_compra)}</td><td>{webTxt[p.web] || "No está"}</td></>}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {filtrados.length > 40 && <div style={{ textAlign: "center", marginTop: 10 }}><button className="met-chip" onClick={() => setTodos(!todos)}>{todos ? "Ver solo los primeros 40" : `Ver los ${numM(filtrados.length)}`}</button></div>}
+              </div>
+            )}
+            {vista === "nuevos" && r.nuevo.n > 150 && <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8 }}>Se muestran los 150 de mayor valor.</div>}
+          </div>
+        )}
+
+        {vista === "belleza" && (
+          <div className="met-card">
+            <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>
+              Productos de Belleza y cuidado personal por ventas de los últimos {r.dias} días (tienda y pedidos web). “Acumulado” es la parte de las ventas de la zona que suman los productos hasta esa fila.
+              {top30 && top30.acum !== null ? <> Los {numM(Math.min(30, belFilas.length))} que más venden hacen el <b>{pctM(top30.acum, 0)}</b> de las ventas.</> : null}
+            </div>
+            <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center", marginBottom: 10, fontSize: 12.5, color: MT.texto2 }}>
+              <span><b style={{ color: MT.texto }}>{numM(bel.n)}</b> productos</span>
+              <span>Stock: <b style={{ color: MT.texto }}>{usdM(bel.stock_valor, 0)}</b> a costo</span>
+              <span>Ventas: <b style={{ color: MT.texto }}>{usdM(bel.ventas, 0)}</b></span>
+              <span>{numM(bel.sin_ventas_n)} sin ventas ({usdM(bel.sin_ventas_valor, 0)})</span>
+              {reponer > 0 && <span style={{ color: MT.malo }}><b>{numM(reponer)}</b> por reponer</span>}
+              <button className="met-chip" onClick={descargar} style={{ marginLeft: "auto" }}>Descargar lista (CSV)</button>
+            </div>
+            <div style={{ overflowX: "auto" }}>
+              <table className="met-tabla" style={{ minWidth: 760 }}>
+                <thead><tr>{["Producto", "Tipo", "Stock", "Vendidas", "Ventas", "% de ventas", "Acumulado", "Estado"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                <tbody>
+                  {belVisibles.map(p => (
+                    <tr key={p.ref}>
+                      {celdaProd(p)}
+                      <td style={{ fontSize: 12.5 }}>{p.tipo || "—"}</td>
+                      <td>{numM(Math.round(p.stock))}</td><td>{numM(Math.round(p.vendidas))}</td><td><b>{usdM(p.ventas, 0)}</b></td>
+                      <td>{p.pct === null ? "—" : pctM(p.pct, 1)}</td><td>{p.acum === null ? "—" : pctM(p.acum, 0)}</td>
+                      <td style={{ color: p.estado === "Reponer" ? MT.malo : p.estado === "Sin ventas" ? MT.suave : MT.texto2, fontWeight: p.estado === "OK" ? 400 : 700 }}>{p.estado === "Reponer" ? "Reponer: menos de 1 mes de stock" : p.estado}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {belFilas.length > 40 && <div style={{ textAlign: "center", marginTop: 10 }}><button className="met-chip" onClick={() => setTodos(!todos)}>{todos ? "Ver solo los primeros 40" : `Ver los ${numM(belFilas.length)}`}</button></div>}
+            </div>
+          </div>
+        )}
+
+        <div style={{ marginTop: 12, fontSize: 12, color: MT.suave, lineHeight: 1.6, maxWidth: 820 }}>
+          <b style={{ color: MT.texto2 }}>Cómo leerlo.</b> El stock es el de Odoo y suma bodega y showroom: no dice en qué lugar está cada pieza. Las ventas son las del punto de venta y los pedidos web, desde el {fx(r.historial_desde)} (inicio del historial en el sistema); “Nunca” significa sin ventas desde esa fecha. Los costos son los de Odoo. Es solo lectura: esta pantalla no cambia nada en Odoo.
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div style={{ marginTop: 22 }}>
+      <SecT sub="Qué producto tiene stock y no se vende, para reubicarlo o rematarlo, y qué productos de Belleza justifican su espacio.">Stock que no rota</SecT>
       {cuerpo}
     </div>
   );
