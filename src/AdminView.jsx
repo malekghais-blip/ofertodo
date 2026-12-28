@@ -12158,6 +12158,374 @@ function ReporteVentasOdoo({ desde, hasta, genId }) {
   );
 }
 
+// ═══════════════════════════════════════════════════════════════
+//  DESPACHO DEL DÍA — el empacador pistolea el código de barras de cada paquete antes de
+//  entregarlo a la transportadora. El panel compara lo escaneado contra los pedidos que
+//  están "Listo para envío" y avisa de lo que falta o de lo que no debería salir.
+//  Los escaneos se guardan en la tabla despacho_escaneos (quién, cuándo, resultado).
+//  NO cambia el estado de ningún pedido y no toca Odoo: es solo una verificación.
+// ═══════════════════════════════════════════════════════════════
+const DESPACHO_CAMPOS = "id,codigo,nombre_cliente,estado,retiro_local,pagado,tipo,empresa_envio_nombre,sucursal_nombre,empaque_con_id";
+const DESPACHO_RESULTADOS = {
+  ok: { t: "Verificado", bg: "#D4EDDA", c: "#155724" },
+  repetido: { t: "Repetido", bg: "#E0ECFF", c: "#1D4ED8" },
+  no_listo: { t: "Aún no está listo", bg: "#FFF3CD", c: "#856404" },
+  ya_enviado: { t: "Ya figuraba enviado", bg: "#FFF3CD", c: "#856404" },
+  retiro: { t: "Es retiro en local", bg: "#FFF3CD", c: "#856404" },
+  no_encontrado: { t: "No encontrado", bg: "#F8D7DA", c: "#721C24" },
+};
+function DespachoPanel() {
+  const { showToast, user } = useApp();
+  const hoy = fechaPanama();
+  const [dia, setDia] = useState(hoy);
+  const esHoy = dia === hoy;
+  const [pend, setPend] = useState([]);              // pedidos "Listo para envío" (estado 2) por salir
+  const [escaneos, setEscaneos] = useState([]);      // escaneos del día elegido
+  const [previos, setPrevios] = useState({});        // pedido_id -> día en que se escaneó antes (y sigue sin marcarse enviado)
+  const [cargando, setCargando] = useState(true);
+  const [errorCarga, setErrorCarga] = useState("");
+  const [texto, setTexto] = useState("");
+  const [aviso, setAviso] = useState(null);          // último resultado, grande y a la vista
+  const [verPendientes, setVerPendientes] = useState(true);
+  const inputRef = useRef(null);
+  const escRef = useRef([]);
+  const pendRef = useRef([]);
+  const colaRef = useRef([]);
+  const ocupadoRef = useRef(false);
+  const audioRef = useRef(null);
+
+  const pitar = (tipo) => {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!audioRef.current) audioRef.current = new AC();
+      const ac = audioRef.current;
+      const nota = (f, ini, dur, vol = 0.25) => {
+        const o = ac.createOscillator(); const g = ac.createGain();
+        o.type = "square"; o.frequency.value = f; g.gain.value = vol;
+        o.connect(g); g.connect(ac.destination);
+        o.start(ac.currentTime + ini); o.stop(ac.currentTime + ini + dur);
+      };
+      if (tipo === "ok") nota(1100, 0, 0.12);
+      else if (tipo === "repetido") { nota(700, 0, 0.1); nota(700, 0.16, 0.1); }
+      else { nota(220, 0, 0.35, 0.35); nota(180, 0.4, 0.35, 0.35); }
+    } catch (_e) { /* el sonido es solo una ayuda */ }
+  };
+
+  const cargar = async (silencioso = false) => {
+    if (!silencioso) setCargando(true);
+    try {
+      const [lista, escs] = await Promise.all([
+        sb.get("pedidos", `?estado=eq.2&or=(tipo.is.null,tipo.neq.cotizacion)&select=${DESPACHO_CAMPOS}&order=id.asc&limit=1000`),
+        sb.get("despacho_escaneos", `?dia=eq.${dia}&order=created_at.desc&limit=2000`),
+      ]);
+      const envios = (lista || []).filter(o => !o.retiro_local && o.pagado !== false);
+      pendRef.current = envios; setPend(envios);
+      escRef.current = escs || []; setEscaneos(escRef.current);
+      setErrorCarga("");
+      // ¿Alguno de los que siguen "listos" ya se había escaneado en un día anterior? (se escaneó pero nunca se marcó como enviado)
+      if (dia === hoy && envios.length && envios.length <= 300) {
+        try {
+          const ant = await sb.get("despacho_escaneos", `?resultado=eq.ok&anulado_at=is.null&dia=lt.${dia}&pedido_id=in.(${envios.map(o => o.id).join(",")})&select=pedido_id,dia&order=dia.desc&limit=1000`);
+          const m = {}; (ant || []).forEach(r => { if (!m[r.pedido_id]) m[r.pedido_id] = r.dia; });
+          setPrevios(m);
+        } catch (_e) { setPrevios({}); }
+      } else setPrevios({});
+    } catch (e) {
+      setErrorCarga("No se pudo cargar el despacho. " + (e?.message || "").slice(0, 120));
+    }
+    setCargando(false);
+  };
+  useEffect(() => { cargar(); /* eslint-disable-next-line */ }, [dia]);
+  useEffect(() => {
+    if (!esHoy) return undefined;
+    const t = setInterval(() => { if (!ocupadoRef.current && !colaRef.current.length) cargar(true); }, 60000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line
+  }, [dia]);
+  useEffect(() => { if (esHoy) inputRef.current?.focus(); }, [esHoy, cargando]);
+  // Si la pistola "escribe" con el cursor fuera del campo, el texto igual llega al campo.
+  useEffect(() => {
+    if (!esHoy) return undefined;
+    const h = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
+      const a = document.activeElement;
+      if (a && a !== document.body && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
+      inputRef.current?.focus();
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [esHoy]);
+
+  const nombreUsuario = user?.nombre || "equipo";
+  const hora = (iso) => { try { return new Date(iso).toLocaleTimeString("es-PA", { timeZone: "America/Panama", hour: "2-digit", minute: "2-digit", second: "2-digit" }); } catch (_e) { return ""; } };
+  const fechaCorta = (d) => (d ? String(d).split("-").reverse().slice(0, 2).join("/") : "");
+
+  // Lo verificado hoy, por pedido (varias cajas: el pedido queda completo cuando se escanearon todas)
+  const verif = useMemo(() => {
+    const m = new Map();
+    [...escaneos].reverse().forEach(e => {
+      if (e.anulado_at || e.resultado !== "ok" || !e.pedido_id) return;
+      const v = m.get(e.pedido_id) || { id: e.pedido_id, codigo: e.pedido_codigo, cajas: new Set(), total: null, ultima: e.created_at, mismaCaja: false };
+      v.cajas.add(e.caja || 1);
+      if (e.cajas_total) v.total = Math.max(v.total || 0, e.cajas_total);
+      if (/misma caja/i.test(e.detalle || "")) v.mismaCaja = true;
+      v.ultima = e.created_at;
+      m.set(e.pedido_id, v);
+    });
+    return m;
+  }, [escaneos]);
+  const completo = (v) => !!v && (v.total ? v.cajas.size >= v.total : true);
+  const faltanCajas = (v) => { if (!v || !v.total) return []; const f = []; for (let i = 1; i <= v.total; i++) if (!v.cajas.has(i)) f.push(i); return f; };
+
+  const porId = useMemo(() => { const m = new Map(); pend.forEach(o => m.set(o.id, o)); return m; }, [pend]);
+  const verificados = [...verif.values()].filter(completo);
+  const faltan = useMemo(() => {
+    const filas = pend.filter(o => !completo(verif.get(o.id))).map(o => ({ ...o, v: verif.get(o.id) || null }));
+    verif.forEach((v, id) => { if (!porId.has(id) && !completo(v)) filas.push({ id, codigo: v.codigo, nombre_cliente: "", v }); });
+    return filas;
+  }, [pend, verif, porId]);
+  const totalDia = new Set([...pend.map(o => o.id), ...verificados.map(v => v.id)]).size;
+  const alertas = escaneos.filter(e => !e.anulado_at && !["ok", "repetido"].includes(e.resultado));
+  const pct = totalDia ? Math.round((verificados.length / totalDia) * 100) : 0;
+
+  const procesarUno = async (crudo) => {
+    const leido = String(crudo || "").trim().toUpperCase().replace(/\s+/g, "");
+    if (!leido) return;
+    const m = leido.match(/^(.+?)-C(\d+)-(\d+)$/);
+    const base = m ? m[1] : leido;
+    const caja = m ? Number(m[2]) : null;
+    const total = m ? Number(m[3]) : null;
+    let res = "ok", detalle = "", o = null;
+    if (!/^[A-Z0-9-]{3,40}$/.test(base)) {
+      res = "no_encontrado"; detalle = "El código leído no es de un pedido (revisa la pistola o la etiqueta).";
+    } else {
+      o = pendRef.current.find(x => String(x.codigo || "").toUpperCase() === base) || null;
+      if (!o) {
+        try { const r = await sb.get("pedidos", `?codigo=ilike.${encodeURIComponent(base)}&select=${DESPACHO_CAMPOS}&limit=1`); o = (r && r[0]) || null; } catch (_e) { o = null; }
+      }
+      if (!o) { res = "no_encontrado"; detalle = "No existe un pedido con ese código."; }
+      else if (o.tipo === "cotizacion") { res = "no_encontrado"; detalle = "Es una cotización, no un pedido para enviar."; }
+      else if (o.retiro_local) { res = "retiro"; detalle = "Es un pedido de retiro en el local: no sale por envío."; }
+      else if (o.estado >= 3) { res = "ya_enviado"; detalle = "En el sistema ya figura como enviado."; }
+      else if (o.estado < 2) { res = "no_listo"; detalle = `Todavía está en «${estadosDe(o)[o.estado] || "proceso"}», no en «Listo para envío».`; }
+      else if (o.pagado === false) { res = "no_listo"; detalle = "El pedido está SIN PAGAR."; }
+      else {
+        const dup = escRef.current.find(e => !e.anulado_at && e.resultado === "ok" && e.pedido_id === o.id && (e.caja || 1) === (caja || 1));
+        if (dup) { res = "repetido"; detalle = /misma caja/i.test(dup.detalle || "") ? "Ya se había verificado junto con otro pedido de la misma caja." : "Este paquete ya se había escaneado."; }
+      }
+    }
+    const fila = { codigo_leido: leido, pedido_id: o?.id || null, pedido_codigo: o?.codigo || base, caja, cajas_total: total, resultado: res, detalle: detalle || null, escaneado_por_nombre: nombreUsuario };
+    const filas = [fila];
+    let avisoExtra = "";
+    if (res === "ok") {
+      // Pedidos que viajan en la MISMA CAJA: al verificar uno, quedan verificados los demás del grupo
+      try {
+        const raiz = o.empaque_con_id || o.id;
+        const grupo = await sb.get("pedidos", `?or=(id.eq.${raiz},empaque_con_id.eq.${raiz})&select=${DESPACHO_CAMPOS}`);
+        (grupo || []).filter(g => g.id !== o.id && g.tipo !== "cotizacion").forEach(g => {
+          if (g.estado === 2 && !g.retiro_local && g.pagado !== false) {
+            if (!escRef.current.some(e => !e.anulado_at && e.resultado === "ok" && e.pedido_id === g.id)) {
+              filas.push({ codigo_leido: leido, pedido_id: g.id, pedido_codigo: g.codigo, caja: 1, cajas_total: 1, resultado: "ok", detalle: `Misma caja que ${o.codigo}`, escaneado_por_nombre: nombreUsuario });
+              avisoExtra += (avisoExtra ? ", " : "") + g.codigo;
+            }
+          } else if (g.estado < 2) {
+            avisoExtra += ` · Ojo: ${g.codigo} (misma caja) aún no está listo`;
+          }
+        });
+      } catch (_e) { /* si falla, se verifica solo el pedido escaneado */ }
+    }
+    try {
+      const guardadas = await sb.post("despacho_escaneos", filas);
+      escRef.current = [...(guardadas || []).slice().reverse(), ...escRef.current];
+      setEscaneos(escRef.current);
+    } catch (e) {
+      pitar("error");
+      setAviso({ tipo: "error", titulo: "No se pudo guardar el escaneo", detalle: `${leido}: revisa la conexión y vuelve a pistolear.` });
+      return;
+    }
+    const nombre = o?.nombre_cliente ? ` · ${o.nombre_cliente}` : "";
+    if (res === "ok") {
+      pitar("ok");
+      const v = (() => { const c = new Set(); escRef.current.forEach(e => { if (!e.anulado_at && e.resultado === "ok" && e.pedido_id === o.id) c.add(e.caja || 1); }); return c; })();
+      const falt = total && v.size < total ? `Faltan ${total - v.size} caja(s) de este pedido.` : "";
+      setAviso({ tipo: "ok", titulo: `${o.codigo}${caja && total ? ` · CAJA ${caja}/${total}` : ""}${nombre}`, detalle: [falt || "Verificado", avisoExtra && (avisoExtra.startsWith(" ·") ? avisoExtra.slice(3) : `También verificado (misma caja): ${avisoExtra}`)].filter(Boolean).join(" — "), amarillo: !!falt || /Ojo:/.test(avisoExtra) });
+    } else if (res === "repetido") {
+      pitar("repetido");
+      setAviso({ tipo: "info", titulo: `${o.codigo}${nombre}`, detalle: detalle });
+    } else {
+      pitar("error");
+      setAviso({ tipo: "error", titulo: `${DESPACHO_RESULTADOS[res].t.toUpperCase()}: ${o?.codigo || leido}${nombre}`, detalle });
+    }
+  };
+
+  // Cola: si la pistola manda varios códigos muy seguidos, se procesan uno por uno y en orden
+  const procesarCola = async () => {
+    if (ocupadoRef.current) return;
+    ocupadoRef.current = true;
+    try { while (colaRef.current.length) await procesarUno(colaRef.current.shift()); }
+    finally { ocupadoRef.current = false; }
+  };
+  const enviar = () => {
+    const t = texto.trim();
+    setTexto("");
+    if (t) { colaRef.current.push(t); procesarCola(); }
+    inputRef.current?.focus();
+  };
+
+  const anular = async (e) => {
+    if (!window.confirm(`¿Anular el escaneo de ${e.pedido_codigo || e.codigo_leido} (${hora(e.created_at)})? Quedará registrado como anulado.`)) return;
+    try {
+      await rpcConReintento("despacho_anular", { p_id: e.id }, { soloTimeout: true });
+      escRef.current = escRef.current.map(x => x.id === e.id ? { ...x, anulado_at: new Date().toISOString(), anulado_por_nombre: nombreUsuario } : x);
+      setEscaneos(escRef.current);
+      showToast("Escaneo anulado");
+    } catch (er) { showToast("No se pudo anular: " + (er.message || "error")); }
+  };
+
+  const bajarCsv = () => {
+    descargarCsvEvo(`despacho-${dia}`, ["Hora", "Código leído", "Pedido", "Caja", "Resultado", "Detalle", "Escaneó", "Anulado"],
+      [...escaneos].reverse().map(e => [hora(e.created_at), e.codigo_leido, e.pedido_codigo || "", e.caja ? `${e.caja}/${e.cajas_total || ""}` : "", DESPACHO_RESULTADOS[e.resultado]?.t || e.resultado, e.detalle || "", e.escaneado_por_nombre || "", e.anulado_at ? `Sí (${e.anulado_por_nombre || ""})` : ""]));
+  };
+
+  const avisoEstilo = !aviso ? null : aviso.tipo === "ok" && !aviso.amarillo ? { bg: "#155724", c: "#fff" } : aviso.tipo === "ok" ? { bg: "#B45309", c: "#fff" } : aviso.tipo === "info" ? { bg: "#1D4ED8", c: "#fff" } : { bg: "#B91C1C", c: "#fff" };
+  const tarjeta = (valor, etiqueta, color) => (
+    <div style={{ ...S.statCard, minWidth: 150 }}><div style={{ fontSize: 30, fontWeight: 900, color }}>{valor}</div><div style={{ fontSize: 13, color: GRAY3 }}>{etiqueta}</div></div>
+  );
+
+  return (
+    <div onClick={(ev) => { if (esHoy && !/INPUT|BUTTON|SELECT|A|TEXTAREA/.test(ev.target.tagName)) inputRef.current?.focus(); }}>
+      <div style={{ fontSize: 22, fontWeight: 900, marginBottom: 6, display: "flex", alignItems: "center", gap: 10 }}><ScanLine size={24} color={RED} /> Despacho del día</div>
+      <div style={{ fontSize: 13, color: GRAY3, marginBottom: 18, maxWidth: 720 }}>
+        Antes de entregar los paquetes a la transportadora, pistolea el código de barras de cada etiqueta. Aquí ves cuántos pedidos «Listos para envío» ya fueron verificados y cuáles faltan. Esto solo verifica: no cambia el estado de los pedidos.
+      </div>
+
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 16 }}>
+        <input type="date" value={dia} max={hoy} onChange={e => e.target.value && setDia(e.target.value)} style={{ ...S.input, width: "auto", marginBottom: 0 }} aria-label="Día a revisar" />
+        {!esHoy && <button onClick={() => setDia(hoy)} className="oft-btn-press" style={{ ...S.btnRed, fontSize: 13, padding: "9px 14px" }}>Volver a hoy</button>}
+        <button onClick={() => cargar()} className="oft-btn-press" style={{ ...S.btnOutline, fontSize: 13, padding: "7px 14px", display: "inline-flex", alignItems: "center", gap: 6 }}><RefreshCw size={14} /> Actualizar</button>
+        <button onClick={bajarCsv} disabled={!escaneos.length} className="oft-btn-press" style={{ ...S.btnOutline, fontSize: 13, padding: "7px 14px", display: "inline-flex", alignItems: "center", gap: 6, opacity: escaneos.length ? 1 : 0.5 }}><Download size={14} /> Descargar escaneos (Excel)</button>
+        {!esHoy && <span style={{ fontSize: 12.5, color: GRAY3 }}>Estás viendo un día anterior: solo se puede consultar.</span>}
+      </div>
+
+      {errorCarga && <div role="alert" style={{ background: "#F8D7DA", color: "#721C24", borderRadius: 10, padding: "10px 14px", marginBottom: 14, fontSize: 13.5, fontWeight: 700 }}>{errorCarga} <button onClick={() => cargar()} style={{ marginLeft: 8, fontWeight: 800, cursor: "pointer" }}>Reintentar</button></div>}
+
+      {esHoy && (
+        <div style={{ marginBottom: 18 }}>
+          <div style={{ display: "flex", gap: 10, alignItems: "stretch" }}>
+            <input
+              ref={inputRef} value={texto} autoFocus autoComplete="off" spellCheck={false}
+              onChange={e => setTexto(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); enviar(); } }}
+              placeholder="Pistolea el código de barras aquí…"
+              aria-label="Código de barras"
+              style={{ ...S.input, marginBottom: 0, fontSize: 22, fontWeight: 800, padding: "14px 16px", letterSpacing: 1, border: `2.5px solid ${BLACK}` }}
+            />
+            <button onClick={enviar} className="oft-btn-press" style={{ ...S.btnBlack, padding: "0 22px", fontSize: 15 }}>Verificar</button>
+          </div>
+          {aviso && avisoEstilo && (
+            <div role="status" data-testid="aviso" style={{ marginTop: 12, background: avisoEstilo.bg, color: avisoEstilo.c, borderRadius: 14, padding: "16px 20px" }}>
+              <div style={{ fontSize: 22, fontWeight: 900, lineHeight: 1.2 }}>{aviso.tipo === "ok" ? "✔ " : aviso.tipo === "info" ? "ℹ " : "✖ "}{aviso.titulo}</div>
+              {aviso.detalle && <div style={{ fontSize: 15, marginTop: 4, opacity: 0.95 }}>{aviso.detalle}</div>}
+            </div>
+          )}
+        </div>
+      )}
+
+      {cargando ? <div style={{ padding: 30, textAlign: "center" }}><Spinner /></div> : (
+        <>
+          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 12 }}>
+            {esHoy && tarjeta(totalDia, "Pedidos por enviar hoy", BLACK)}
+            {tarjeta(verificados.length, "Verificados", "#155724")}
+            {esHoy && tarjeta(faltan.length, "Faltan por escanear", faltan.length ? "#B45309" : "#155724")}
+            {tarjeta(alertas.length, "Alertas", alertas.length ? "#B91C1C" : GRAY3)}
+          </div>
+          {esHoy && (
+            <div style={{ marginBottom: 22 }} aria-label={`Avance ${pct}%`}>
+              <div style={{ height: 12, background: "#E5E5E5", borderRadius: 8, overflow: "hidden" }}><div style={{ width: `${pct}%`, height: "100%", background: pct === 100 ? "#155724" : RED, transition: "width .3s" }} /></div>
+              <div style={{ fontSize: 12.5, color: GRAY3, marginTop: 4 }}>{verificados.length} de {totalDia} verificados{totalDia > 0 && pct === 100 ? " — ¡todo lo que estaba listo ya fue escaneado!" : ""}</div>
+            </div>
+          )}
+
+          {alertas.length > 0 && (
+            <div style={{ border: "2px solid #F5C2C7", borderRadius: 14, padding: 14, marginBottom: 20, background: "#FFF5F5" }}>
+              <div style={{ fontWeight: 900, fontSize: 15, marginBottom: 8, color: "#B91C1C", display: "flex", gap: 6, alignItems: "center" }}><AlertTriangle size={17} /> Alertas ({alertas.length})</div>
+              {alertas.map(e => (
+                <div key={e.id} style={{ display: "flex", gap: 10, alignItems: "center", padding: "7px 0", borderTop: "1px solid #F5C2C7", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 12, color: GRAY3, minWidth: 64 }}>{hora(e.created_at)}</span>
+                  <span style={{ fontWeight: 800, minWidth: 110 }}>{e.pedido_codigo || e.codigo_leido}</span>
+                  <span style={{ background: DESPACHO_RESULTADOS[e.resultado]?.bg, color: DESPACHO_RESULTADOS[e.resultado]?.c, fontSize: 11.5, fontWeight: 800, padding: "2px 8px", borderRadius: 6 }}>{DESPACHO_RESULTADOS[e.resultado]?.t}</span>
+                  <span style={{ fontSize: 12.5, flex: 1, minWidth: 180 }}>{e.detalle}</span>
+                  {esHoy && <button onClick={() => anular(e)} title="Anular este escaneo" className="oft-btn-press" style={{ fontSize: 12, fontWeight: 700, cursor: "pointer", border: `1px solid ${GRAY2}`, background: "#fff", borderRadius: 6, padding: "3px 8px", display: "inline-flex", alignItems: "center", gap: 4 }}><Undo2 size={12} /> Quitar</button>}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {esHoy && (
+            <div style={{ marginBottom: 22 }}>
+              <button onClick={() => setVerPendientes(v => !v)} style={{ fontWeight: 900, fontSize: 16, cursor: "pointer", background: "none", border: "none", padding: 0, marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
+                {verPendientes ? <ChevronUp size={18} /> : <ChevronDown size={18} />} Faltan por escanear ({faltan.length})
+              </button>
+              {verPendientes && (faltan.length === 0
+                ? <div style={{ padding: 16, background: "#D4EDDA", color: "#155724", borderRadius: 10, fontWeight: 700, fontSize: 14 }}>{totalDia ? "No falta ningún pedido: todo lo que está listo para envío ya fue verificado." : "Hoy no hay pedidos «Listos para envío»."}</div>
+                : <div style={{ overflowX: "auto", border: `1px solid ${GRAY2}`, borderRadius: 12 }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13.5 }}>
+                    <thead><tr style={{ background: "#F7F7F7", textAlign: "left" }}>{["Pedido", "Cliente", "Enviar por", "Nota"].map(h => <th key={h} style={{ padding: "9px 12px", fontSize: 12, color: GRAY3 }}>{h}</th>)}</tr></thead>
+                    <tbody>
+                      {faltan.map(o => {
+                        const f = faltanCajas(o.v);
+                        return (
+                          <tr key={o.id} style={{ borderTop: `1px solid ${GRAY2}` }}>
+                            <td style={{ padding: "9px 12px", fontWeight: 800 }}>{o.codigo}</td>
+                            <td style={{ padding: "9px 12px" }}>{o.nombre_cliente || "—"}</td>
+                            <td style={{ padding: "9px 12px" }}>{o.empresa_envio_nombre || "—"}{o.sucursal_nombre ? <div style={{ fontSize: 12, color: GRAY3 }}>{o.sucursal_nombre}</div> : null}</td>
+                            <td style={{ padding: "9px 12px", fontSize: 12.5 }}>
+                              {f.length > 0 && <span style={{ background: "#FFF3CD", color: "#856404", fontWeight: 800, padding: "2px 8px", borderRadius: 6 }}>Faltan cajas: {f.join(", ")} de {o.v.total}</span>}
+                              {previos[o.id] && <span style={{ color: GRAY3 }}> Ya se escaneó el {fechaCorta(previos[o.id])} y sigue como «Listo para envío».</span>}
+                              {o.empaque_con_id && <span style={{ color: GRAY3 }}> Va en la misma caja que otro pedido.</span>}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>)}
+            </div>
+          )}
+
+          <div style={{ fontWeight: 900, fontSize: 16, marginBottom: 8 }}>{esHoy ? "Escaneos de hoy" : `Escaneos del ${dia.split("-").reverse().join("/")}`} ({escaneos.filter(e => !e.anulado_at).length})</div>
+          {escaneos.length === 0
+            ? <div style={{ padding: 16, color: GRAY3, fontSize: 14 }}>Todavía no hay escaneos {esHoy ? "hoy" : "ese día"}.</div>
+            : <div style={{ overflowX: "auto", border: `1px solid ${GRAY2}`, borderRadius: 12 }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                <thead><tr style={{ background: "#F7F7F7", textAlign: "left" }}>{["Hora", "Pedido", "Caja", "Resultado", "Escaneó", ""].map(h => <th key={h} style={{ padding: "8px 12px", fontSize: 12, color: GRAY3 }}>{h}</th>)}</tr></thead>
+                <tbody>
+                  {escaneos.map(e => {
+                    const r = DESPACHO_RESULTADOS[e.resultado] || { t: e.resultado, bg: "#eee", c: "#333" };
+                    return (
+                      <tr key={e.id} style={{ borderTop: `1px solid ${GRAY2}`, opacity: e.anulado_at ? 0.45 : 1, textDecoration: e.anulado_at ? "line-through" : "none" }}>
+                        <td style={{ padding: "8px 12px", whiteSpace: "nowrap" }}>{hora(e.created_at)}</td>
+                        <td style={{ padding: "8px 12px", fontWeight: 800 }}>{e.pedido_codigo || e.codigo_leido}</td>
+                        <td style={{ padding: "8px 12px" }}>{e.caja && e.cajas_total ? `${e.caja}/${e.cajas_total}` : "—"}</td>
+                        <td style={{ padding: "8px 12px" }}><span style={{ background: r.bg, color: r.c, fontSize: 11.5, fontWeight: 800, padding: "2px 8px", borderRadius: 6, textDecoration: "none", display: "inline-block" }}>{r.t}</span>{e.detalle && e.resultado === "ok" ? <span style={{ fontSize: 11.5, color: GRAY3 }}> {e.detalle}</span> : null}</td>
+                        <td style={{ padding: "8px 12px", color: GRAY3 }}>{e.escaneado_por_nombre || ""}</td>
+                        <td style={{ padding: "8px 12px", textAlign: "right" }}>
+                          {esHoy && !e.anulado_at && ["ok", "repetido"].includes(e.resultado) && <button onClick={() => anular(e)} title="Anular este escaneo" className="oft-btn-press" style={{ fontSize: 12, fontWeight: 700, cursor: "pointer", border: `1px solid ${GRAY2}`, background: "#fff", borderRadius: 6, padding: "3px 8px", display: "inline-flex", alignItems: "center", gap: 4 }}><Undo2 size={12} /> Quitar</button>}
+                          {e.anulado_at && <span style={{ fontSize: 11, textDecoration: "none" }}>anulado</span>}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>}
+        </>
+      )}
+    </div>
+  );
+}
+
 function AdminView() {
   const { products, setProducts, categories, setCategories, gruposCategorias, setGruposCategorias, banners, setBanners, popups, setPopups, empresas, setEmpresas, sucursales, setSucursales, localesRetiro, setLocalesRetiro, retiroLocalHabilitado, setRetiroLocalHabilitado, showToast, setView, setUser, user } = useApp();
   // Rol del usuario actual: 'admin' = módulo completo, 'operador' = acceso limitado.
@@ -14266,6 +14634,7 @@ function AdminView() {
   const tabs = esOperador ? [
     ["dashboard", "Inicio", BarChart3],
     ["orders", "Pedidos", Package],
+    ["despacho", "Despacho", ScanLine],
     ["crear", "Crear", FilePlus],
     ["muestras", "Muestras", Droplets],
     ["precios", "Precios", DollarSign],
@@ -14277,6 +14646,7 @@ function AdminView() {
     ["metricas", "Métricas", Wallet],
     ["finanzas", "Finanzas", Receipt],
     ["orders", "Pedidos", Package],
+    ["despacho", "Despacho", ScanLine],
     ["crear", "Crear", FilePlus],
     ["fraude", "Fraude", Lock],
     ["products", "Productos", Tag],
@@ -16026,6 +16396,7 @@ function AdminView() {
         {/* ═══════════ BANNERS PROMOCIONALES (CARRUSEL DEL INICIO) ═══════════ */}
         {/* ═══════════ ANALÍTICA WEB ═══════════ */}
         {tab === "analytics" && esAdminCompleto && <AnalyticsPanel />}
+        {tab === "despacho" && <DespachoPanel />}
 
         {tab === "banners" && esAdminCompleto && (
           <>
