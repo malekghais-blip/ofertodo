@@ -9558,11 +9558,77 @@ function descargarCsvRotacion(nombre, cabeceras, filas) {
   URL.revokeObjectURL(url);
 }
 
+// PDF del reporte de stock que no rota (hoja horizontal, tabla con texto nítido que se parte en páginas).
+// Respeta lo que se está viendo: la lista elegida, los días y la categoría. Incluye TODAS las filas, no solo las 40 de la pantalla.
+async function descargarPdfRotacion({ titulo, sub, resumen, nota, cols, filas, tot, nombre }) {
+  if (!(await asegurarLibsPdf())) return false;
+  const { jsPDF } = window.jspdf;
+  const pdf = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+  const M = 10, W = 297, H = 210, RH = 8;
+  const limpia = (t) => String(t ?? "").replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/[—–]/g, "-").replace(/[^\u0000-ÿ]/g, "");
+  let y = 0;
+  const encabezadoTabla = () => {
+    pdf.setFillColor(20, 20, 20); pdf.rect(M, y - 4.2, W - 2 * M, 6.4, "F");
+    pdf.setTextColor(255, 255, 255); pdf.setFont("helvetica", "bold"); pdf.setFontSize(7.5);
+    let x = M; cols.forEach(c => { if (c.a === "r") pdf.text(limpia(c.t), x + c.w - 1.5, y, { align: "right" }); else pdf.text(limpia(c.t), x + 1.5, y); x += c.w; });
+    y += 7;
+  };
+  const cabecera = (primera) => {
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(16); pdf.setTextColor(237, 28, 36); pdf.text("OFERTODO", M, 14);
+    pdf.setTextColor(20, 20, 20); pdf.setFontSize(11); pdf.text(limpia(titulo), M, 20.5);
+    pdf.setFont("helvetica", "normal"); pdf.setFontSize(8); pdf.setTextColor(100, 100, 100);
+    pdf.text(limpia(sub), W - M, 14, { align: "right" }); pdf.text("Generado: " + new Date().toLocaleDateString("es-PA", { timeZone: "America/Panama" }), W - M, 19, { align: "right" });
+    pdf.setDrawColor(237, 28, 36); pdf.setLineWidth(0.6); pdf.line(M, 23.5, W - M, 23.5);
+    y = 29;
+    if (primera) {
+      pdf.setFont("helvetica", "bold"); pdf.setFontSize(9); pdf.setTextColor(20, 20, 20);
+      pdf.text(limpia(resumen), M, y); y += 5;
+      pdf.setFont("helvetica", "normal"); pdf.setFontSize(7.5); pdf.setTextColor(90, 90, 90);
+      const lineas = pdf.splitTextToSize(limpia(nota), W - 2 * M);
+      pdf.text(lineas, M, y); y += lineas.length * 3.4 + 4;
+    }
+    encabezadoTabla();
+  };
+  cabecera(true);
+  const dibujaFila = (celdas, esTotal) => {
+    if (y > H - 14) { pdf.addPage(); cabecera(false); }
+    if (esTotal) { pdf.setDrawColor(20, 20, 20); pdf.setLineWidth(0.4); pdf.line(M, y - 4.2, W - M, y - 4.2); }
+    let x = M;
+    cols.forEach((c, i) => {
+      const v = celdas[i];
+      pdf.setTextColor(20, 20, 20); pdf.setFont("helvetica", esTotal ? "bold" : "normal"); pdf.setFontSize(7.5);
+      if (c.p && !esTotal) {
+        pdf.text(pdf.splitTextToSize(limpia(v[0]), c.w - 3)[0] || "", x + 1.5, y);
+        pdf.setFontSize(6.3); pdf.setTextColor(120, 120, 120); pdf.text(limpia(v[1]), x + 1.5, y + 3.3);
+      } else if (c.a === "r") {
+        pdf.text(limpia(v), x + c.w - 1.5, y, { align: "right" });
+      } else {
+        const ls = pdf.splitTextToSize(limpia(v), c.w - 3).slice(0, 2);
+        pdf.text(ls, x + 1.5, y, { lineHeightFactor: 1.15 });
+      }
+      x += c.w;
+    });
+    if (!esTotal) { pdf.setDrawColor(225, 225, 225); pdf.setLineWidth(0.1); pdf.line(M, y + 4.4, W - M, y + 4.4); }
+    y += RH;
+  };
+  filas.forEach(f => dibujaFila(f, false));
+  dibujaFila(tot, true);
+  const n = pdf.getNumberOfPages();
+  for (let i = 1; i <= n; i++) {
+    pdf.setPage(i); pdf.setFont("helvetica", "normal"); pdf.setFontSize(7); pdf.setTextColor(130, 130, 130);
+    pdf.text("Solo lectura: stock y costos de Odoo, ventas de la tienda y la web. Uso interno.", M, H - 6);
+    pdf.text(`Página ${i} de ${n}`, W - M, H - 6, { align: "right" });
+  }
+  pdf.save(nombre);
+  return true;
+}
+
 function StockRotacionPanel() {
   const [dias, setDias] = useState(90);
   const [vista, setVista] = useState("estancados");
   const [grupo, setGrupo] = useState("todos");
   const [todos, setTodos] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const { datos: r, error, cargando } = useFinDatos("tienda_stock_rotacion", { p_dias: dias, p_dias_nuevo: 60 }, [dias]);
   const fx = (s) => (s ? `${String(s).slice(8, 10)}/${String(s).slice(5, 7)}/${String(s).slice(0, 4)}` : "—");
   const webTxt = { visible: "Visible", oculto: "Oculto" };
@@ -9594,7 +9660,7 @@ function StockRotacionPanel() {
     const totalFiltrado = filtrados.reduce((a, p) => a + (Number(p.valor) || 0), 0);
     const nota = {
       estancados: `Productos con stock y ninguna venta en ${r.dias} días (tienda y pedidos web), que además no se compraron en los últimos ${r.dias_nuevo} días. “Rematar” es para los que llevan más de 180 días sin venderse (o nunca se vendieron) y se compraron hace más de 4 meses.`,
-      lentos: `Productos que sí se venden, pero con stock para más de 12 meses al ritmo de los últimos ${r.dias} días (solo los de $100 o más a costo). Conviene no volver a comprarlos hasta bajar el stock.`,
+      lentos: `Productos que sí se venden, pero con stock para más de 12 meses al ritmo de los últimos ${r.dias} días (solo los de $100 o más a costo). Si un producto llegó hace poco, su ritmo se mide solo desde que llegó (mínimo 30 días), no contra todo el período. “Meses de stock” = cuántos meses duraría el stock actual al ritmo de venta mensual. Conviene no volver a comprarlos hasta bajar el stock.`,
       nuevos: `Productos comprados en los últimos ${r.dias_nuevo} días que todavía no se venden. No son estancados aún: revísalos de nuevo en 30 días.`,
     }[vista];
 
@@ -9626,6 +9692,45 @@ function StockRotacionPanel() {
           filtrados.map(p => [p.ref, p.nombre, p.grupo, p.stock, p.costo, p.valor, p.ult_compra || "", webTxt[p.web] || "No está"]));
       }
     };
+    const descargarPdf = async () => {
+      if (pdfBusy) return;
+      setPdfBusy(true);
+      try {
+        const hoyTxt = fechaPanama();
+        const N = (v) => numM(Math.round(Number(v) || 0));
+        const nombreWeb = (p) => webTxt[p.web] || "No está";
+        let cfg;
+        if (vista === "belleza") {
+          cfg = {
+            titulo: `Belleza: ranking de ventas (últimos ${r.dias} días)`, sub: "Todos los productos de Belleza y cuidado personal",
+            resumen: `${numM(bel.n)} productos · Stock ${usdM(bel.stock_valor, 0)} a costo · Ventas ${usdM(bel.ventas, 0)} · ${numM(bel.sin_ventas_n)} sin ventas (${usdM(bel.sin_ventas_valor, 0)})${reponer > 0 ? ` · ${numM(reponer)} por reponer` : ""}`,
+            nota: `Productos por ventas de los últimos ${r.dias} días (tienda y pedidos web). "Acumulado" es la parte de las ventas de la zona que suman los productos hasta esa fila.${top30 && top30.acum !== null ? ` Los ${numM(Math.min(30, belFilas.length))} que más venden hacen el ${pctM(top30.acum, 0)} de las ventas.` : ""}`,
+            cols: [{ t: "Producto", w: 90, p: 1 }, { t: "Tipo", w: 30 }, { t: "Stock", w: 16, a: "r" }, { t: "Vendidas", w: 18, a: "r" }, { t: "Ventas", w: 22, a: "r" }, { t: "% de ventas", w: 20, a: "r" }, { t: "Acumulado", w: 20, a: "r" }, { t: "Estado", w: 61 }],
+            filas: belFilas.map(p => [[p.nombre, `Ref. ${p.ref}`], p.tipo || "-", N(p.stock), N(p.vendidas), usdM(p.ventas, 0), p.pct === null ? "-" : pctM(p.pct, 1), p.acum === null ? "-" : pctM(p.acum, 0), p.estado === "Reponer" ? "Reponer: menos de 1 mes de stock" : p.estado]),
+            tot: [`Total: ${numM(belFilas.length)} productos`, "", "", "", usdM(bel.ventas, 0), "", "", ""],
+            nombre: `belleza_ranking_${hoyTxt}.pdf`,
+          };
+        } else {
+          const lleva = grupo === "todos" ? "Todas las categorías" : `Categoría: ${grupo}`;
+          const base0 = { sub: `${lleva} · ${filtrados.length} productos`, nota, resumen: `${numM(filtrados.length)} productos · ${usdM(totalFiltrado, 0)} a costo (${pctInv(totalFiltrado)} del inventario de ${usdM(inv, 0)})` };
+          if (vista === "estancados") cfg = { ...base0, titulo: `Stock estancado (sin ventas en ${r.dias} días)`,
+            cols: [{ t: "Producto", w: 84, p: 1 }, { t: "Categoría", w: 30 }, { t: "Stock", w: 16, a: "r" }, { t: "Valor a costo", w: 22, a: "r" }, { t: "Última venta", w: 30 }, { t: "Última compra", w: 22 }, { t: "En la web", w: 18 }, { t: "Qué hacer", w: 55 }],
+            filas: filtrados.map(p => [[p.nombre, `Ref. ${p.ref}`], p.grupo, N(p.stock), usdM(p.valor, 0), p.ult_venta ? `${fx(p.ult_venta)} (hace ${numM(p.dias_sin_vender)} días)` : "Nunca", fx(p.ult_compra), nombreWeb(p), accion(p)]),
+            tot: [`Total: ${numM(filtrados.length)} productos`, "", "", usdM(totalFiltrado, 0), "", "", "", ""], nombre: `stock_estancado_${r.dias}dias_${hoyTxt}.pdf` };
+          else if (vista === "lentos") cfg = { ...base0, titulo: `Stock de ritmo lento (más de 12 meses de stock, ventas de ${r.dias} días)`,
+            cols: [{ t: "Producto", w: 100, p: 1 }, { t: "Categoría", w: 36 }, { t: "Stock", w: 18, a: "r" }, { t: "Ventas por mes", w: 24, a: "r" }, { t: "Meses de stock", w: 24, a: "r" }, { t: "Valor a costo", w: 26, a: "r" }, { t: "En la web", w: 49 }],
+            filas: filtrados.map(p => [[p.nombre, `Ref. ${p.ref}`], p.grupo, N(p.stock), numM(p.por_mes), numM(p.meses), usdM(p.valor, 0), nombreWeb(p)]),
+            tot: [`Total: ${numM(filtrados.length)} productos`, "", "", "", "", usdM(totalFiltrado, 0), ""], nombre: `stock_ritmo_lento_${r.dias}dias_${hoyTxt}.pdf` };
+          else cfg = { ...base0, titulo: `Recién llegados sin ventas (comprados en los últimos ${r.dias_nuevo} días)`,
+            cols: [{ t: "Producto", w: 112, p: 1 }, { t: "Categoría", w: 44 }, { t: "Stock", w: 20, a: "r" }, { t: "Valor a costo", w: 28, a: "r" }, { t: "Última compra", w: 36 }, { t: "En la web", w: 37 }],
+            filas: filtrados.map(p => [[p.nombre, `Ref. ${p.ref}`], p.grupo, N(p.stock), usdM(p.valor, 0), fx(p.ult_compra), nombreWeb(p)]),
+            tot: [`Total: ${numM(filtrados.length)} productos`, "", "", usdM(totalFiltrado, 0), "", ""], nombre: `stock_recien_llegado_${hoyTxt}.pdf` };
+        }
+        if (!cfg.filas.length) { alert("No hay productos en esta lista para el PDF."); }
+        else await descargarPdfRotacion(cfg);
+      } catch (e) { alert("No se pudo generar el PDF: " + (e?.message || "error")); }
+      setPdfBusy(false);
+    };
     const celdaProd = (p) => <td title={`Ref. ${p.ref}`} style={{ maxWidth: 340 }}><div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.nombre}</div><div style={{ fontSize: 11, color: MT.suave }}>{p.ref}</div></td>;
     const cambiar = (k) => { setVista(k); setGrupo("todos"); setTodos(false); };
 
@@ -9638,7 +9743,7 @@ function StockRotacionPanel() {
         <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(210px,1fr))" }}>
           <Kpi acento retraso={0} etiqueta="Estancado (a costo)" formula={`Stock de Odoo valorado al costo de productos sin ninguna venta en ${r.dias} días (tienda y pedidos web) y sin compra en los últimos ${r.dias_nuevo} días.`}
             pie={<div style={{ fontSize: 12, color: MT.suave }}>{numM(r.estancado.n)} productos · {pctInv(r.estancado.valor)} del inventario</div>}><Cifra valor={Number(r.estancado.valor) || 0} f={(v) => usdM(v, 0)} /></Kpi>
-          <Kpi retraso={60} etiqueta="Ritmo lento (a costo)" formula="Productos que sí se venden pero con stock para más de 12 meses al ritmo actual. Solo los de $100 o más a costo."
+          <Kpi retraso={60} etiqueta="Ritmo lento (a costo)" formula="Productos que sí se venden pero con stock para más de 12 meses al ritmo actual. Solo los de $100 o más a costo. Si el producto llegó hace poco, su ritmo se mide solo desde que llegó (mínimo 30 días)."
             pie={<div style={{ fontSize: 12, color: MT.suave }}>{numM(r.lento.n)} productos · {pctInv(r.lento.valor)} del inventario</div>}><Cifra valor={Number(r.lento.valor) || 0} f={(v) => usdM(v, 0)} /></Kpi>
           <Kpi retraso={120} etiqueta="Recién llegado sin ventas" formula={`Comprado en los últimos ${r.dias_nuevo} días y todavía sin ventas. Aún no cuenta como estancado.`}
             pie={<div style={{ fontSize: 12, color: MT.suave }}>{numM(r.nuevo.n)} productos · {pctInv(r.nuevo.valor)} del inventario</div>}><Cifra valor={Number(r.nuevo.valor) || 0} f={(v) => usdM(v, 0)} /></Kpi>
@@ -9661,7 +9766,7 @@ function StockRotacionPanel() {
                 </select>
               </label>
               <span style={{ fontSize: 12.5, color: MT.texto2 }}>{numM(filtrados.length)} productos · <b style={{ color: MT.texto }}>{usdM(totalFiltrado, 0)}</b> a costo</span>
-              <button className="met-chip" onClick={descargar} style={{ marginLeft: "auto" }}>Descargar lista (CSV)</button>
+              <span style={{ marginLeft: "auto", display: "inline-flex", gap: 8, flexWrap: "wrap" }}><button className="met-chip" onClick={descargarPdf} disabled={pdfBusy}>{pdfBusy ? "Generando PDF…" : "Descargar PDF"}</button><button className="met-chip" onClick={descargar}>Descargar lista (CSV)</button></span>
             </div>
             {filtrados.length === 0 ? <div style={{ color: MT.texto2, padding: 14, textAlign: "center" }}>No hay productos en esta lista.</div> : (
               <div style={{ overflowX: "auto" }}>
@@ -9704,7 +9809,7 @@ function StockRotacionPanel() {
               <span>Ventas: <b style={{ color: MT.texto }}>{usdM(bel.ventas, 0)}</b></span>
               <span>{numM(bel.sin_ventas_n)} sin ventas ({usdM(bel.sin_ventas_valor, 0)})</span>
               {reponer > 0 && <span style={{ color: MT.malo }}><b>{numM(reponer)}</b> por reponer</span>}
-              <button className="met-chip" onClick={descargar} style={{ marginLeft: "auto" }}>Descargar lista (CSV)</button>
+              <span style={{ marginLeft: "auto", display: "inline-flex", gap: 8, flexWrap: "wrap" }}><button className="met-chip" onClick={descargarPdf} disabled={pdfBusy}>{pdfBusy ? "Generando PDF…" : "Descargar PDF"}</button><button className="met-chip" onClick={descargar}>Descargar lista (CSV)</button></span>
             </div>
             <div style={{ overflowX: "auto" }}>
               <table className="met-tabla" style={{ minWidth: 760 }}>
