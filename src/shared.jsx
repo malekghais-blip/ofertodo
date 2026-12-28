@@ -3057,6 +3057,39 @@ export function LetraChicaEnvio() {
   );
 }
 
+// ── CÓDIGO DE BARRAS (Code 128, subconjunto B) ──
+// Lo leen todos los lectores de paquetes/pistolas. Se dibuja como SVG propio (sin librerías ni internet),
+// así sale igual en pantalla, en el PDF y en la etiqueta del rollo. Solo admite texto ASCII (letras, números, guiones).
+const C128_PATRONES = ["212222","222122","222221","121223","121322","131222","122213","122312","132212","221213","221312","231212","112232","122132","122231","113222","123122","123221","223211","221132","221231","213212","223112","312131","311222","321122","321221","312212","322112","322211","212123","212321","232121","111323","131123","131321","112313","132113","132311","211313","231113","231311","112133","112331","132131","113123","113321","133121","313121","211331","231131","213113","213311","213131","311123","311321","331121","312113","312311","332111","314111","221411","431111","111224","111422","121124","121421","141122","141221","112214","112412","122114","122411","142112","142211","241211","221114","413111","241112","134111","111242","121142","121241","114212","124112","124211","411212","421112","421211","212141","214121","412121","111143","111341","131141","114113","114311","411113","411311","113141","114131","311141","411131","211412","211214","211232","2331112"];
+export function code128Svg(texto, { altoMm = 12, moduloMm = 0.5, color = "#000" } = {}) {
+  const t = String(texto ?? "").replace(/[^\x20-\x7E]/g, "");
+  if (!t) return "";
+  const valores = [104]; // inicio B
+  let suma = 104;
+  for (let i = 0; i < t.length; i++) { const v = t.charCodeAt(i) - 32; valores.push(v); suma += v * (i + 1); }
+  valores.push(suma % 103); // dígito de control
+  valores.push(106);        // fin
+  const anchos = valores.map(v => C128_PATRONES[v]).join("").split("").map(Number);
+  const silencio = 10;      // margen en blanco a cada lado (módulos), exigido por los lectores
+  const total = anchos.reduce((a, b) => a + b, 0) + silencio * 2;
+  let x = silencio, barra = true, rects = "";
+  for (const w of anchos) { if (barra) rects += `<rect x="${x}" y="0" width="${w}" height="1" />`; x += w; barra = !barra; }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} 1" preserveAspectRatio="none" shape-rendering="crispEdges" width="${(total * moduloMm).toFixed(2)}mm" height="${altoMm}mm" style="display:block;fill:${color}">${rects}</svg>`;
+}
+// Valor que lleva el código de barras de una etiqueta. Una sola caja: solo el código del pedido (OFT-1234).
+// Varias cajas: OFT-1234-C2-3 (caja 2 de 3), así la pantalla de despacho sabe cuántas cajas faltan por escanear.
+export const valorCodigoBarras = (codigo, caja = 1, total = 1) => total > 1 ? `${codigo}-C${caja}-${total}` : String(codigo);
+export function CodigoBarras({ valor, altoMm = 12, moduloMm = 0.5, mostrarTexto = true, style }) {
+  const svg = code128Svg(valor, { altoMm, moduloMm });
+  if (!svg) return null;
+  return (
+    <div style={{ display: "inline-block", textAlign: "center", ...style }}>
+      <div dangerouslySetInnerHTML={{ __html: svg }} />
+      {mostrarTexto && <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: 1.5, marginTop: 2, fontFamily: "monospace" }}>{String(valor)}</div>}
+    </div>
+  );
+}
+
 // Escapa texto antes de meterlo en el HTML de una etiqueta que se imprime: el nombre y la
 // dirección los escribe el cliente, y NO deben poder colar código dentro del panel.
 const escHtml = (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -3262,6 +3295,7 @@ ${order.retiro_local ? `
         <div style="font-size:16pt;font-weight:900;color:#111;margin-bottom:0.14in;flex-shrink:0;">${escHtml(dest.cedula)}</div>` : ""}
         <div style="font-size:10.5pt;font-weight:800;color:#999;letter-spacing:1px;margin-bottom:0.06in;flex-shrink:0;">DIRECCIÓN:</div>
         <div style="font-size:${tamDireccion}pt;font-weight:700;color:#111;line-height:1.32;flex:1;overflow:hidden;word-break:break-word;">${escHtml(direccionCompleta || "Retiro en local")}</div>`}
+        <div style="text-align:center;flex-shrink:0;margin:0.05in 0 0.06in;">${code128Svg(valorCodigoBarras(order.codigo), { altoMm: 10, moduloMm: 0.42 }).replace("display:block", "display:block;margin:0 auto")}<div style="font-family:monospace;font-size:9pt;font-weight:700;letter-spacing:1.5px;margin-top:1px;">${escHtml(order.codigo)}</div></div>
         <div style="border-top:2px solid #ccc;padding-top:0.1in;font-size:9pt;color:#999;text-align:center;flex-shrink:0;">${dest.esOtro && !order.retiro_local ? `Pedido de ${escHtml(dest.cliente)} · ` : ""}ofertodo.com.pa</div>
       </div>`;
     const estilos = `
@@ -3336,6 +3370,7 @@ ${order.retiro_local ? `
         <div style="font-size:10.5pt;font-weight:800;color:#999;letter-spacing:1px;margin-bottom:0.05in;flex-shrink:0;">DESTINO</div>
         <div style="font-size:${tamDestino}pt;font-weight:900;color:#111;line-height:1.15;word-break:break-word;flex-shrink:0;">${escHtml(destinoGrande)}</div>
         ${destinoChico ? `<div style="font-size:11pt;font-weight:600;color:#444;line-height:1.3;margin-top:0.07in;overflow:hidden;word-break:break-word;flex:1;">${escHtml(destinoChico)}</div>` : `<div style="flex:1;"></div>`}
+        <div style="text-align:center;flex-shrink:0;margin:0.08in 0;">${code128Svg(valorCodigoBarras(order.codigo, i, n), { altoMm: 11, moduloMm: 0.4 }).replace("display:block", "display:block;margin:0 auto")}<div style="font-family:monospace;font-size:9pt;font-weight:700;letter-spacing:1.5px;margin-top:1px;">${escHtml(order.codigo)}${n > 1 ? ` · CAJA ${i}/${n}` : ""}</div></div>
         <div style="background:#111;color:#fff;border-radius:8px;padding:0.14in 0.18in;text-align:center;flex-shrink:0;">
           <div style="font-size:9.5pt;font-weight:700;letter-spacing:1.5px;opacity:0.8;">ENVIAR POR</div>
           <div style="font-size:${tamEmpresa}pt;font-weight:900;line-height:1.1;margin-top:2px;">${escHtml(empresa)}</div>
@@ -3443,6 +3478,7 @@ ${order.retiro_local ? `
               <div style={{ textAlign: "right" }}>
                 <div style={{ fontWeight: 900, fontSize: 18 }}>{order.codigo}</div>
                 <div style={{ fontSize: 11, color: GRAY3, marginTop: 2 }}>{fecha.toLocaleDateString("es-PA", { day: "2-digit", month: "long", year: "numeric" })}</div>
+                <CodigoBarras valor={order.codigo} altoMm={9} moduloMm={0.38} mostrarTexto={false} style={{ marginTop: 6 }} />
               </div>
             </div>
 
