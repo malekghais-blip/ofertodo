@@ -2132,6 +2132,7 @@ const horaAmPm = (h) => `${((Number(h) + 11) % 12) + 1} ${Number(h) < 12 ? "am" 
 
 function AnalyticsWebExtra({ desde, hasta, rangoTipo }) {
   const [d, setD] = useState(null);
+  const [embNuevo, setEmbNuevo] = useState(null); // embudo medido solo desde que se guardan los pasos 4 y 5 (para compararlos con visitas del mismo período)
   const [error, setError] = useState("");
   const [filtroProd, setFiltroProd] = useState("todos");
   const idRef = useRef(0);
@@ -2141,7 +2142,15 @@ function AnalyticsWebExtra({ desde, hasta, rangoTipo }) {
     try {
       const r = await rpcConReintento("analitica_web_extra", { p_desde: `${desde}T00:00:00`, p_hasta: `${hasta}T23:59:59` });
       if (mi !== idRef.current) return;
-      setD(r); setError("");
+      // Si el rango empieza antes de que se guardaran los pasos 4 y 5, se pide también el embudo de ese período corto
+      // para poder dibujar la barra con una base justa. Si esto falla, el embudo se ve igual (sin barra en esos dos pasos).
+      let en = null;
+      const dn = r && r.embudo && r.embudo.datos_nuevos_desde ? String(r.embudo.datos_nuevos_desde).slice(0, 10) : null;
+      if (dn && String(desde) < dn) {
+        try { en = await rpcConReintento("analitica_embudo_nuevo", { p_desde: `${desde}T00:00:00`, p_hasta: `${hasta}T23:59:59` }); } catch (_e) { en = null; }
+        if (mi !== idRef.current) return;
+      }
+      setEmbNuevo(en); setD(r); setError("");
     } catch (e) {
       if (mi !== idRef.current) return;
       if (!silencioso) setError(String(e.message || e).slice(0, 200));
@@ -2188,6 +2197,7 @@ function AnalyticsWebExtra({ desde, hasta, rangoTipo }) {
     const pedidos = Number(e.pedidos_web_n) || 0, monto = Number(e.pedidos_web_monto) || 0;
     // Los pasos 4 y 5 solo existen desde que se empezaron a guardar: si el rango empieza antes, el número es parcial
     const parcial = !!desdeNuevo && String(desde) < desdeNuevo;
+    const en = parcial && embNuevo && Number(embNuevo.visitantes) > 0 ? embNuevo : null; // base comparable: visitas desde que se guardan esos pasos
 
     // Calidad de la visita
     const nuevos = Number(c.nuevos) || 0, cv = Number(c.visitantes) || 0;
@@ -2244,21 +2254,27 @@ function AnalyticsWebExtra({ desde, hasta, rangoTipo }) {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 380px), 1fr))", gap: 18 }}>
         {/* EMBUDO DE COMPRA */}
         <Tarjeta ancho titulo="Embudo de compra: cuántos avanzan en cada paso" Icono={Target} color={RED}
-          nota={<>Cada barra cuenta personas distintas. Los pasos con asterisco (*) empezaron a guardarse {desdeNuevo ? <>el {fecha(desdeNuevo)}</> : "con esta actualización"}: antes de esa fecha no existen. “Terminaron la compra” son los pedidos web pagados del rango (dato oficial, incluye las compras de antes). Si el rango empieza antes de esa fecha, los pasos 4 y 5 solo muestran lo ocurrido desde entonces y no se comparan con el resto. La conversión mide pedidos pagados entre visitantes, por eso es aproximada (un cliente puede comprar sin haber sido contado como visitante nuevo ese día).</>}>
+          nota={<>Cada barra cuenta personas distintas. Los pasos con asterisco (*) empezaron a guardarse {desdeNuevo ? <>el {fecha(desdeNuevo)}</> : "con esta actualización"}: antes de esa fecha no existen. “Terminaron la compra” son los pedidos web pagados del rango (dato oficial, incluye las compras de antes). Si el rango empieza antes de esa fecha, los pasos 4 y 5 solo cuentan lo ocurrido desde entonces y su barra se calcula contra las visitas de ese mismo período corto (no contra todas las del rango). La conversión mide pedidos pagados entre visitantes, por eso es aproximada (un cliente puede comprar sin haber sido contado como visitante nuevo ese día).</>}>
           {vis === 0 ? <Vacio>Sin visitas en este rango.</Vacio> : (
             <div style={{ display: "grid", gap: 10, marginBottom: 18 }}>
               {pasos.map((p, i) => {
                 const sinDato = p.nuevo && !desdeNuevo;
                 const prev = i > 0 ? pasos[i - 1] : null;
-                const paso = !prev || p.nuevo || prev.nuevo ? (prev && p.nuevo && desdeNuevo && !parcial ? pc(p.n, prev.n) : null) : pc(p.n, prev.n);
+                const enNuevo = p.nuevo && !!en; // paso 4 o 5 con rango parcial: se compara con las visitas de ese período
+                const baseN = enNuevo ? Number(en.visitantes) : vis;
+                const prevN = enNuevo ? Number(i === 3 ? en.agregaron : en.vieron_carrito) : null;
+                let paso = !prev || p.nuevo || prev.nuevo ? (prev && p.nuevo && desdeNuevo && !parcial ? pc(p.n, prev.n) : null) : pc(p.n, prev.n);
+                if (enNuevo) { paso = pc(p.n, prevN); if (paso !== null && paso > 100) paso = null; }
+                const sinBarra = sinDato || (p.nuevo && parcial && !enNuevo);
+                const anchoBarra = sinBarra ? 0 : Math.min(100, Math.max(pc(p.n, baseN) || 0, p.n > 0 ? 1.5 : 0));
                 return (
                   <div key={p.txt}>
                     <div style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 13, marginBottom: 4 }}>
                       <span style={{ fontWeight: 700 }}>{p.txt}{p.nuevo ? " *" : ""}</span>
-                      <span style={{ fontWeight: 800, color: p.color }}>{sinDato ? "—" : numM(p.n)} {!sinDato && <span style={{ fontWeight: 600, color: GRAY3, fontSize: 12 }}>{i === 0 ? "personas" : (p.nuevo && parcial) ? `· solo desde el ${fecha(desdeNuevo)} (antes no se guardaba)` : `· ${pctM(pc(p.n, vis), 1)} de las visitas${paso !== null ? ` · ${pctM(paso, 0)} del paso anterior` : ""}`}</span>}</span>
+                      <span style={{ fontWeight: 800, color: p.color }}>{sinDato ? "—" : numM(p.n)} {!sinDato && <span style={{ fontWeight: 600, color: GRAY3, fontSize: 12 }}>{i === 0 ? "personas" : enNuevo ? `· ${pctM(pc(p.n, baseN), 1)} de las visitas desde el ${fecha(desdeNuevo)}${paso !== null ? ` · ${pctM(paso, 0)} del paso anterior` : ""}` : (p.nuevo && parcial) ? `· solo desde el ${fecha(desdeNuevo)} (antes no se guardaba)` : `· ${pctM(pc(p.n, vis), 1)} de las visitas${paso !== null ? ` · ${pctM(paso, 0)} del paso anterior` : ""}`}</span>}</span>
                     </div>
                     <div style={{ height: 9, background: GRAY, borderRadius: 6, overflow: "hidden" }}>
-                      <div className="oft-analytics-bar" style={{ height: "100%", width: `${sinDato || (p.nuevo && parcial) ? 0 : Math.max(pc(p.n, vis) || 0, p.n > 0 ? 1.5 : 0)}%`, background: p.color, borderRadius: 6, animationDelay: `${i * 0.05}s` }} />
+                      <div className="oft-analytics-bar" style={{ height: "100%", width: `${anchoBarra}%`, background: p.color, borderRadius: 6, animationDelay: `${i * 0.05}s` }} />
                     </div>
                   </div>
                 );
