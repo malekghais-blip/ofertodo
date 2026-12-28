@@ -10423,6 +10423,16 @@ function ProveedoresOdoo({ proveedoresWeb, onCambio }) {
 const MOTIVOS_RETORNO = ["Talla o modelo incorrecto", "Producto dañado o defectuoso", "El cliente se arrepintió", "Error en el pedido", "Pedido cancelado antes de entregar", "Otro"];
 const retornosDePedido = (retornos, o) => (retornos || []).filter(r => r.estado !== "rechazado" && ((r.pedido_id && r.pedido_id === o.id) || (r.codigo_pedido && r.codigo_pedido === o.codigo)));
 
+// Aviso para quien empaca: este pedido va en la MISMA CAJA que otro(s) (se unieron al crear el pedido nuevo)
+function InsigniaCaja({ codigos }) {
+  if (!codigos || codigos.length === 0) return null;
+  return (
+    <div style={{ marginTop: 3 }} title="Estos pedidos van empacados juntos en una sola caja">
+      <span style={{ display: "inline-flex", alignItems: "center", gap: 4, background: "#1E3A8A", color: "#fff", fontSize: 10.5, fontWeight: 800, padding: "3px 8px", borderRadius: 6 }}>📦 MISMA CAJA: {codigos.join(" + ")}</span>
+    </div>
+  );
+}
+
 function InsigniaRetorno({ retornos, o }) {
   const rs = retornosDePedido(retornos, o);
   if (rs.length === 0) return null;
@@ -12566,6 +12576,19 @@ function AdminView() {
   // Las cotizaciones NO cuentan como ventas ni en métricas.
   // Los pedidos SIN PAGAR (pagado === false) tampoco cuentan como ventas (esperan el pago de Yappy).
   const cotizaciones = orders.filter(o => o.tipo === "cotizacion");
+  // Pedidos que se empacan juntos: cada uno muestra con cuáles comparte caja
+  const codigosMismaCaja = (() => {
+    const porId = new Map(); const hijos = {};
+    orders.forEach(x => { porId.set(x.id, x); if (x.empaque_con_id) (hijos[x.empaque_con_id] = hijos[x.empaque_con_id] || []).push(x); });
+    return (o) => {
+      if (!o.empaque_con_id && !hijos[o.id]) return [];
+      const principal = o.empaque_con_id || o.id;
+      const lista = [];
+      if (o.empaque_con_id) { const pr = porId.get(o.empaque_con_id); if (pr) lista.push(pr.codigo); }
+      (hijos[principal] || []).forEach(x => { if (x.id !== o.id) lista.push(x.codigo); });
+      return lista;
+    };
+  })();
   const pedidosRealesTodos = orders.filter(o => o.tipo !== "cotizacion" && o.pagado !== false);
 
   // ── FILTRO POR PERIODO ─────────────────────────────────────────
@@ -14793,6 +14816,7 @@ function AdminView() {
                               : <span style={{ display: "inline-flex", alignItems: "center", gap: 3, background: "#DBEAFE", color: "#1D4ED8", fontSize: 10, fontWeight: 800, padding: "2px 6px", borderRadius: 6 }}><Zap size={10} /> WEB</span>}
                           </div>
                           <InsigniaRetorno retornos={retornos} o={o} />
+                          <InsigniaCaja codigos={codigosMismaCaja(o)} />
                         </td>
                         <td style={S.td}>{o.nombre_cliente}</td>
                         <td style={S.td}>{o.telefono}</td>
@@ -14876,6 +14900,7 @@ function AdminView() {
                           ? <span style={{ display: "inline-block", marginTop: 4, background: GRAY, color: GRAY3, fontSize: 10, fontWeight: 800, padding: "2px 7px", borderRadius: 6 }}>MANUAL</span>
                           : <span style={{ display: "inline-flex", alignItems: "center", gap: 3, marginTop: 4, background: "#DBEAFE", color: "#1D4ED8", fontSize: 10, fontWeight: 800, padding: "2px 7px", borderRadius: 6 }}><Zap size={10} /> WEB</span>}
                         <InsigniaRetorno retornos={retornos} o={o} />
+                        <InsigniaCaja codigos={codigosMismaCaja(o)} />
                       </div>
                       <div style={{ textAlign: "right" }}>
                         <div style={{ fontWeight: 900, fontSize: 18 }}>{money(o.total)}</div>
