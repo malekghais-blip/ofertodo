@@ -1220,6 +1220,11 @@ export function CrearPedidoView({ onCreado } = {}) {
   const [redondeo, setRedondeo] = useState("arriba"); // "arriba" | "abajo" | "no"
   const [saving, setSaving] = useState(false);
   const [invoice, setInvoice] = useState(null); // datos de la factura generada
+  // "Misma caja": pedidos del cliente que aún no salieron, para unir este pedido nuevo a uno anterior (ya facturado/con guía)
+  const [pedidosAbiertos, setPedidosAbiertos] = useState([]);
+  const [unirCon, setUnirCon] = useState(null); // pedido anterior elegido (fila de pedidos) o null
+  const [codigoUnir, setCodigoUnir] = useState("");
+  const [buscandoUnir, setBuscandoUnir] = useState(false);
   // ── FLEXPACK: armar docena/media mezclando referencias ──
   const [flexPacks, setFlexPacks] = useState([]); // [{ id, modo:'docena'|'media', lineas:[{product, piezas}] }]
   const [flexSearch, setFlexSearch] = useState("");
@@ -1267,6 +1272,38 @@ export function CrearPedidoView({ onCreado } = {}) {
       .catch(() => {});
     return () => { vivo = false; };
   }, [cliente.id]);
+
+  // ── MISMA CAJA: pedidos del cliente que todavía no salieron (para agregarle este pedido a la misma caja) ──
+  const COLS_UNIR = "id,codigo,estado,total,created_at,num_factura,guia_impresa,pagado,retiro_local,empaque_con_id,tipo,nombre_cliente,direccion,empresa_envio_id,empresa_envio_nombre,sucursal_id,sucursal_nombre,local_retiro_id,local_retiro_nombre,retiro_nombre_autorizado";
+  useEffect(() => {
+    setPedidosAbiertos([]); setUnirCon(null);
+    if (!cliente.id) return;
+    let vivo = true;
+    sb.get("pedidos", `?usuario_id=eq.${cliente.id}&tipo=neq.cotizacion&estado=lt.3&select=${COLS_UNIR}&order=created_at.desc&limit=10`)
+      .then(rows => { if (vivo) setPedidosAbiertos(rows || []); })
+      .catch(() => {});
+    return () => { vivo = false; };
+  }, [cliente.id]);
+  const elegirUnirCon = (row) => {
+    setUnirCon(row);
+    // Misma caja = mismo destino: se carga el envío de ese pedido (el vendedor lo puede cambiar abajo)
+    const d = destinosDeEnvio([row], empresas, sucursales, localesRetiro)[0];
+    if (d) { aplicarDestino(d, true); setEnvioPrecargado(null); }
+  };
+  const buscarPedidoParaUnir = async () => {
+    const cod = codigoUnir.trim().toUpperCase();
+    if (!cod) return;
+    setBuscandoUnir(true);
+    try {
+      const rows = await sb.get("pedidos", `?codigo=eq.${encodeURIComponent(cod)}&select=${COLS_UNIR}&limit=1`);
+      const r = rows && rows[0];
+      if (!r) alert("No se encontró ningún pedido con el código " + cod + ".");
+      else if (r.tipo === "cotizacion") alert(cod + " es una cotización: solo se pueden unir pedidos.");
+      else if (Number(r.estado) >= 3) alert(cod + " ya fue " + (r.retiro_local ? "retirado" : "enviado") + ": ya no se puede agregar a su caja.");
+      else { elegirUnirCon(r); setCodigoUnir(""); }
+    } catch (e) { alert("No se pudo buscar el pedido: " + e.message); }
+    setBuscandoUnir(false);
+  };
 
   // Precio por pieza de un producto según el modo del pack (docena ÷12, media ÷6)
   const flexUnitPrice = (product, modo) => modo === "media" ? Number(product.precio_media_docena) / 6 : Number(product.precio_docena) / 12;
@@ -1666,6 +1703,7 @@ export function CrearPedidoView({ onCreado } = {}) {
         recibe_cedula: otraPersona && modoEnvio !== null ? (recibe.cedula.replace(/\s+/g, "").toUpperCase() || null) : null,
         local_retiro_id: localElegidoAdmin?.id || null, local_retiro_nombre: localElegidoAdmin?.nombre || null,
         tipo, num_factura: numFactura, creado_por_admin: true, costo_envio: costoEnvio,
+        empaque_con_id: (tipo === "pedido" && !reservar && unirCon) ? unirCon.id : null,
         creado_por_usuario_id: user?.id || null,
         metodo_pago: metodoPago || null,
         reservada: reservar && tipo === "cotizacion",
@@ -1894,14 +1932,14 @@ export function CrearPedidoView({ onCreado } = {}) {
       // cotización nuevo -- ya con sus productos reales (no una lista vacía), así
       // aparece completo de una vez, sin tener que refrescar la página.
       if (onCreado && Array.isArray(pedido) && pedido[0]) onCreado({ ...pedido[0], items: itemsCreados });
-      showToast(reservar ? "Reserva creada: esas piezas ya no se pueden vender" : tipo === "cotizacion" ? "Cotización creada" : "Pedido creado");
+      showToast(reservar ? "Reserva creada: esas piezas ya no se pueden vender" : tipo === "cotizacion" ? "Cotización creada" : (unirCon ? `Pedido creado · va en la misma caja que ${unirCon.codigo}` : "Pedido creado"));
     } catch(e) { alert("Error al crear: " + e.message); }
     setSaving(false);
   };
 
   const resetForm = () => {
     muestrasAceptadas.current = new Set(); setItems([]); setFlexPacks([]); setFlexActiveId(null); setCliente({ nombre: "", telefono: "", direccion: "" }); setNotas("");
-    setEmpresaId(null); setSucursalId(null); setModoEnvio(null); setBusquedaSuc(""); setEnvioManual(false); setOtraPersona(false); setRecibe(personaVacia()); setLocalRetiroId(null); setTipo("pedido"); setReservar(false); setReservaVence(""); setMetodoPago(""); setDescuento(""); setEnvio(""); setRedondeo("arriba"); setInvoice(null);
+    setEmpresaId(null); setSucursalId(null); setModoEnvio(null); setBusquedaSuc(""); setEnvioManual(false); setOtraPersona(false); setRecibe(personaVacia()); setLocalRetiroId(null); setTipo("pedido"); setReservar(false); setReservaVence(""); setMetodoPago(""); setDescuento(""); setEnvio(""); setRedondeo("arriba"); setInvoice(null); setUnirCon(null); setCodigoUnir("");
   };
 
   return (
@@ -2508,6 +2546,55 @@ export function CrearPedidoView({ onCreado } = {}) {
             />
           )}
 
+          {/* MISMA CAJA QUE UN PEDIDO ANTERIOR */}
+          {tipo === "pedido" && !reservar && (
+            <div style={{ background: WHITE, borderRadius: 16, padding: 20, border: `1px solid ${unirCon ? "#93C5FD" : GRAY2}` }}>
+              <div style={{ fontWeight: 800, marginBottom: 4, display: "flex", alignItems: "center", gap: 8 }}><Package size={18} color={RED} /> ¿Va en la misma caja que un pedido anterior? <span style={{ fontSize: 12, color: GRAY3, fontWeight: 600 }}>(opcional)</span></div>
+              <div style={{ fontSize: 12, color: GRAY3, marginBottom: 12, lineHeight: 1.45 }}>Si el cliente agrega cosas a un pedido que ya se facturó, úsalo: el empacador verá en los dos pedidos que van juntos en una sola caja. No cambia la factura anterior.</div>
+              {unirCon ? (
+                <div style={{ background: "#EFF6FF", border: "1px solid #BFDBFE", borderRadius: 12, padding: 12 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                    <div style={{ fontWeight: 800, fontSize: 14, color: "#1E3A8A" }}>📦 Irá en la misma caja que {unirCon.codigo}</div>
+                    <button type="button" onClick={() => setUnirCon(null)} className="oft-btn-press" style={{ background: "none", border: `1.5px solid ${GRAY2}`, borderRadius: 8, padding: "5px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Quitar</button>
+                  </div>
+                  <div style={{ fontSize: 12, color: "#1E40AF", marginTop: 6, lineHeight: 1.45 }}>
+                    {money(unirCon.total)} · {(unirCon.retiro_local ? ORDER_STATUS_RETIRO : ORDER_STATUS_ENVIO)[unirCon.estado] || "En proceso"}{unirCon.guia_impresa ? " · su guía ya está impresa" : ""}. Se cargó el mismo envío de ese pedido (puedes cambiarlo abajo).
+                  </div>
+                  {Number(unirCon.total) > 0 && costoEnvio > 0 && (
+                    <div style={{ marginTop: 8, fontSize: 12, color: "#92400E", background: "#FFF8E1", borderRadius: 8, padding: "7px 10px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                      <span>Este pedido suma {money(costoEnvio)} de envío. Si el envío ya se cobró en {unirCon.codigo}, no lo cobres otra vez.</span>
+                      <button type="button" onClick={() => { setEnvioManual(true); setEnvio("0"); }} className="oft-btn-press" style={{ background: "#92400E", color: WHITE, border: "none", borderRadius: 8, padding: "5px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Poner envío en $0</button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {pedidosAbiertos.length > 0 ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 10 }}>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: GRAY3 }}>Pedidos de {cliente.nombre || "este cliente"} que aún no salen:</div>
+                      {pedidosAbiertos.map(r => (
+                        <button key={r.id} type="button" className="oft-btn-press" onClick={() => elegirUnirCon(r)}
+                          style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, textAlign: "left", width: "100%", padding: "9px 12px", borderRadius: 10, cursor: "pointer", border: `1.5px solid ${GRAY2}`, background: WHITE }}>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontWeight: 800, fontSize: 13, color: BLACK }}>{r.codigo} · {money(r.total)}</div>
+                            <div style={{ fontSize: 11.5, color: GRAY3 }}>{(r.retiro_local ? ORDER_STATUS_RETIRO : ORDER_STATUS_ENVIO)[r.estado] || "En proceso"}{r.guia_impresa ? " · guía impresa" : ""}{r.empaque_con_id ? " · ya va con otro pedido" : ""}</div>
+                          </div>
+                          <div style={{ fontSize: 11, fontWeight: 800, color: GRAY3, whiteSpace: "nowrap" }}>{r.created_at ? new Date(r.created_at).toLocaleDateString("es-PA", { day: "numeric", month: "short" }) : ""}</div>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 12, color: GRAY3, marginBottom: 10 }}>{cliente.id ? "Este cliente no tiene pedidos pendientes de salir." : "Elige un cliente registrado arriba para ver sus pedidos, o escribe el código del pedido."}</div>
+                  )}
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <input style={{ ...S.input, marginBottom: 0, flex: 1 }} placeholder="O escribe el código (ej. OFT-1234)" value={codigoUnir} onChange={e => setCodigoUnir(e.target.value)} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); buscarPedidoParaUnir(); } }} />
+                    <button type="button" onClick={buscarPedidoParaUnir} disabled={buscandoUnir || !codigoUnir.trim()} className="oft-btn-press" style={{ ...S.btnOutline, padding: "8px 14px", fontSize: 13, opacity: (buscandoUnir || !codigoUnir.trim()) ? 0.6 : 1 }}>{buscandoUnir ? "..." : "Buscar"}</button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
           <div style={{ background: WHITE, borderRadius: 16, padding: 20, border: `1px solid ${GRAY2}` }}>
             <div style={{ fontWeight: 800, marginBottom: 12, display: "flex", alignItems: "center", gap: 8 }}><Truck size={18} color={RED} /> Envío (opcional)</div>
             {/* ENVÍOS ANTERIORES DEL CLIENTE */}
@@ -2984,6 +3071,23 @@ export function ShippingLabelModal({ order, onClose, onGuiaImpresa }) {
   // Empresa que se imprime en la etiqueta de caja: arranca con la del pedido, pero se puede escribir cualquiera (a veces se envía con otra)
   const [empresaCaja, setEmpresaCaja] = useState(order.retiro_local ? "" : (order.empresa_envio_nombre || ""));
   const fecha = order.created_at ? new Date(order.created_at) : new Date();
+  // Otros pedidos que van en la MISMA CAJA que este (con sus productos), para que quien empaca vea todo lo que lleva la caja
+  const [grupoCaja, setGrupoCaja] = useState([]);
+  useEffect(() => {
+    if (!order.id) return;
+    let vivo = true;
+    const principal = order.empaque_con_id || order.id;
+    (async () => {
+      try {
+        const peds = await sb.get("pedidos", `?or=(id.eq.${principal},empaque_con_id.eq.${principal})&select=id,codigo,estado,total,created_at,num_factura,guia_impresa,empaque_con_id&order=created_at.asc`);
+        const otros = (peds || []).filter(x => x.id !== order.id);
+        if (!otros.length) { if (vivo) setGrupoCaja([]); return; }
+        const its = await sb.get("pedido_items", `?pedido_id=in.(${otros.map(x => x.id).join(",")})&select=pedido_id,producto_id,nombre_producto,cantidad`).catch(() => []);
+        if (vivo) setGrupoCaja(otros.map(x => ({ ...x, esPrincipal: x.id === principal, items: (its || []).filter(i => i.pedido_id === x.id) })));
+      } catch (e) { /* si falla, la guía se ve igual que siempre */ }
+    })();
+    return () => { vivo = false; };
+  }, [order.id, order.empaque_con_id]);
 
   // Marca el pedido como "guía ya impresa" -- se llama sola al usar cualquiera de
   // los botones de imprimir/descargar, para poder saber después cuáles quedaron
@@ -3104,6 +3208,7 @@ export function ShippingLabelModal({ order, onClose, onGuiaImpresa }) {
   const printEtiquetaCliente = () => {
     const direccionCompleta = [order.direccion, order.sucursal_nombre ? `Sucursal: ${order.sucursal_nombre}` : null].filter(Boolean).join(" — ");
     const envioPagado = Number(order.costo_envio || 0) > 0;
+    const envioConPrincipal = !envioPagado && !!order.empaque_con_id; // misma caja que otro pedido: el envío va en el principal
     // Ajusta el tamaño de letra según qué tan largo sea el texto -- así, un nombre o
     // dirección muy largos no empujan el contenido a una segunda hoja; se van
     // achicando solos en vez de desbordarse. "umbrales" va de menor a mayor: usa el
@@ -3134,8 +3239,8 @@ export function ShippingLabelModal({ order, onClose, onGuiaImpresa }) {
           <span style="font-size:${tamEmpresa}pt;font-weight:900;text-align:right;">${escHtml(order.empresa_envio_nombre || (order.retiro_local ? "RETIRO EN LOCAL" : "—"))}</span>
         </div>
         ${!order.retiro_local ? `
-        <div style="background:${envioPagado ? "#155724" : "#856404"};color:#fff;padding:0.07in 0.13in;border-radius:6px;margin-bottom:0.16in;text-align:center;flex-shrink:0;">
-          <span style="font-size:11.5pt;font-weight:900;letter-spacing:0.5px;">${envioPagado ? "✓ ENVÍO PAGADO" : "⚠ COBRAR ENVÍO AL ENTREGAR"}</span>
+        <div style="background:${envioConPrincipal ? "#1E3A8A" : envioPagado ? "#155724" : "#856404"};color:#fff;padding:0.07in 0.13in;border-radius:6px;margin-bottom:0.16in;text-align:center;flex-shrink:0;">
+          <span style="font-size:11.5pt;font-weight:900;letter-spacing:0.5px;">${envioConPrincipal ? "📦 ENVÍO CON EL PEDIDO PRINCIPAL" : envioPagado ? "✓ ENVÍO PAGADO" : "⚠ COBRAR ENVÍO AL ENTREGAR"}</span>
         </div>` : `<div style="margin-bottom:0.08in;flex-shrink:0;"></div>`}
 ${order.retiro_local ? `
         <div style="font-size:10.5pt;font-weight:800;color:#999;letter-spacing:1px;margin-bottom:0.06in;flex-shrink:0;">PEDIDO DE:</div>
@@ -3310,6 +3415,19 @@ ${order.retiro_local ? `
           </div>
         )}
 
+        {/* MISMA CAJA -- aviso para quien imprime (no sale en la hoja) */}
+        {grupoCaja.length > 0 && (() => {
+          const soyHijo = !!order.empaque_con_id;
+          const principal = grupoCaja.find(x => x.esPrincipal);
+          return (
+            <div style={{ padding: "9px 16px", background: "#EFF6FF", borderBottom: `1px solid ${GRAY2}`, fontSize: 12.5, fontWeight: 700, color: "#1E3A8A", lineHeight: 1.45 }}>
+              📦 {soyHijo
+                ? <>Este pedido va en la misma caja que <b>{grupoCaja.map(x => x.codigo).join(" + ")}</b>.{principal?.guia_impresa ? " La guía de envío de ese pedido ya está impresa: no imprimas otra guía ni etiqueta de caja, solo usa esta hoja para empacar." : " Imprime una sola guía/etiqueta de caja (la del pedido principal)."}</>
+                : <>Se unió a esta caja: <b>{grupoCaja.map(x => x.codigo).join(" + ")}</b>.{impresa ? " Si ya habías impreso esta hoja, vuelve a imprimirla: ahora muestra todo lo que lleva la caja." : ""}</>}
+            </div>
+          );
+        })()}
+
         {/* GUÍA (lo que se exporta) */}
         <div style={{ padding: 20, maxHeight: "80vh", overflowY: "auto" }}>
           <div ref={ref} style={{ background: WHITE, padding: 26, fontFamily: "Helvetica, Arial, sans-serif", color: BLACK, border: `2px solid ${BLACK}` }}>
@@ -3327,6 +3445,18 @@ ${order.retiro_local ? `
                 <div style={{ fontSize: 11, color: GRAY3, marginTop: 2 }}>{fecha.toLocaleDateString("es-PA", { day: "2-digit", month: "long", year: "numeric" })}</div>
               </div>
             </div>
+
+            {/* UNA SOLA CAJA con otro(s) pedido(s) */}
+            {grupoCaja.length > 0 && (() => {
+              const piezasOtros = grupoCaja.reduce((t, x) => t + (x.items || []).reduce((a, i) => a + Number(i.cantidad || 0), 0), 0);
+              return (
+                <div style={{ background: BLACK, color: WHITE, borderRadius: 10, padding: "12px 18px", marginBottom: 12 }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, opacity: 0.85, letterSpacing: 1 }}>EMPAQUE CONJUNTO</div>
+                  <div style={{ fontSize: 20, fontWeight: 900, lineHeight: 1.15, marginTop: 2 }}>📦 UNA SOLA CAJA con {grupoCaja.map(x => x.codigo).join(" + ")}</div>
+                  <div style={{ fontSize: 13, fontWeight: 600, marginTop: 6, opacity: 0.92 }}>Va todo junto: {totalPiezas + piezasOtros} piezas en total ({totalPiezas} de este pedido + {piezasOtros} {grupoCaja.length === 1 ? "del otro" : "de los otros"}). Abajo está lo que trae cada uno.</div>
+                </div>
+              );
+            })()}
 
             {/* EMPRESA DE ENVÍO, o RETIRO EN EL LOCAL — lo más importante, bien grande */}
             {order.retiro_local ? (
@@ -3351,6 +3481,19 @@ ${order.retiro_local ? `
             {/* ESTADO DEL PAGO DEL ENVÍO -- no aplica en retiro en el local, ahí nunca hay costo de envío que cobrar */}
             {!order.retiro_local && (() => {
               const envioPagado = Number(order.costo_envio || 0) > 0;
+              // Pedido agregado a la caja de otro, sin envío propio: el envío se maneja con el pedido principal (no es "pendiente de cobro")
+              if (!envioPagado && order.empaque_con_id) {
+                const pr = grupoCaja.find(x => x.esPrincipal);
+                return (
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, borderRadius: 10, padding: "12px 16px", marginBottom: 16, border: "2px solid #1E3A8A", background: "#EFF6FF" }}>
+                    <div style={{ width: 38, height: 38, borderRadius: "50%", background: "#1E3A8A", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><Package size={22} color="#fff" /></div>
+                    <div>
+                      <div style={{ fontSize: 16, fontWeight: 900, color: "#1E3A8A", lineHeight: 1.1 }}>ENVÍO CON EL PEDIDO{pr ? ` ${pr.codigo}` : " PRINCIPAL"}</div>
+                      <div style={{ fontSize: 12, color: "#1E3A8A", marginTop: 2 }}>Va en la misma caja: este pedido no lleva cobro de envío aparte</div>
+                    </div>
+                  </div>
+                );
+              }
               return (
                 <div style={{ display: "flex", alignItems: "center", gap: 10, borderRadius: 10, padding: "12px 16px", marginBottom: 16, border: `2px solid ${envioPagado ? "#155724" : "#856404"}`, background: envioPagado ? "#E6F4EA" : "#FFF8E1" }}>
                   <div style={{ width: 38, height: 38, borderRadius: "50%", background: envioPagado ? "#155724" : "#856404", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
@@ -3437,6 +3580,28 @@ ${order.retiro_local ? `
                 })}
               </tbody>
             </table>
+
+            {/* TAMBIÉN VA EN ESTA CAJA */}
+            {grupoCaja.map(x => {
+              const mapa = {}; const orden = [];
+              (x.items || []).forEach(i => { const k = `${i.producto_id ?? "sin"}|||${i.nombre_producto}`; if (!mapa[k]) { mapa[k] = { nombre: i.nombre_producto, cantidad: 0 }; orden.push(k); } mapa[k].cantidad += Number(i.cantidad) || 0; });
+              return (
+                <div key={x.id} style={{ marginTop: 16, border: `2px solid ${BLACK}`, borderRadius: 8, overflow: "hidden" }}>
+                  <div style={{ background: BLACK, color: WHITE, padding: "7px 12px", fontSize: 12.5, fontWeight: 800 }}>📦 TAMBIÉN VA EN ESTA CAJA · {x.codigo}{x.num_factura ? ` · Factura N° ${x.num_factura}` : ""}</div>
+                  <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                    <tbody>
+                      {orden.length === 0 && <tr><td style={{ padding: "8px 12px", fontSize: 12, color: GRAY3 }}>No se pudo cargar la lista de ese pedido: revísala en su propia hoja.</td></tr>}
+                      {orden.map(k => (
+                        <tr key={k} style={{ borderBottom: `1px solid ${GRAY2}` }}>
+                          <td style={{ padding: "7px 12px", fontSize: 13, fontWeight: 600 }}>{mapa[k].nombre}</td>
+                          <td style={{ padding: "7px 12px", fontSize: 14, fontWeight: 900, textAlign: "right", whiteSpace: "nowrap" }}>× {mapa[k].cantidad}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })}
 
             {/* NOTAS */}
             {order.notas && (
