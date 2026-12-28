@@ -12308,6 +12308,11 @@ function DespachoPanel() {
   const [texto, setTexto] = useState("");
   const [aviso, setAviso] = useState(null);          // último resultado, grande y a la vista
   const [verPendientes, setVerPendientes] = useState(true);
+  const [camaraOn, setCamaraOn] = useState(false);
+  const [flashCam, setFlashCam] = useState("");
+  const [errorCam, setErrorCam] = useState("");
+  const videoRef = useRef(null);
+  const camaraDisponible = typeof navigator !== "undefined" && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
   const inputRef = useRef(null);
   const escRef = useRef([]);
   const pendRef = useRef([]);
@@ -12364,7 +12369,7 @@ function DespachoPanel() {
     return () => clearInterval(t);
     // eslint-disable-next-line
   }, [dia]);
-  useEffect(() => { if (esHoy) inputRef.current?.focus(); }, [esHoy, cargando]);
+  useEffect(() => { if (esHoy && !camaraOn) inputRef.current?.focus(); }, [esHoy, cargando, camaraOn]);
   // Si la pistola "escribe" con el cursor fuera del campo, el texto igual llega al campo.
   useEffect(() => {
     if (!esHoy) return undefined;
@@ -12494,6 +12499,79 @@ function DespachoPanel() {
     inputRef.current?.focus();
   };
 
+  // Cámara del celular o la computadora: lee el código de barras de la etiqueta y lo manda por la misma cola que la pistola.
+  // Usa el lector del navegador si lo tiene; si no, descarga uno de respaldo (igual que en Muestras).
+  useEffect(() => {
+    if (!camaraOn || !esHoy) return undefined;
+    let parar = false, stream = null, timer = null, lector = null, ultCod = "", ultT = 0;
+    const leido = (cod) => {
+      if (!cod || parar) return;
+      const c = String(cod).trim();
+      const ahora = Date.now();
+      // Mientras el mismo código siga enfrente de la cámara NO es una lectura nueva: hay que sacarlo de cuadro (más de 2.5 s) para volver a leerlo
+      const mismo = c === ultCod; const hace = ahora - ultT;
+      ultCod = c; ultT = ahora;
+      if (mismo && hace < 2500) return;
+      try { if (navigator.vibrate) navigator.vibrate(60); } catch (_e) { /* no todos vibran */ }
+      setFlashCam(c); setTimeout(() => setFlashCam(f => (f === c ? "" : f)), 1200);
+      colaRef.current.push(c); procesarCola();
+    };
+    const fallar = (e) => {
+      if (parar) return;
+      setCamaraOn(false);
+      const nombre = e && e.name;
+      setErrorCam(nombre === "NotAllowedError" || nombre === "SecurityError"
+        ? "El navegador no dio permiso a la cámara. Toca el candado de la barra de direcciones, permite la cámara y vuelve a intentar."
+        : nombre === "NotFoundError" || nombre === "OverconstrainedError" ? "Este equipo no tiene una cámara disponible."
+        : (e && /lector|descargar/.test(String(e.message))) ? "No se pudo cargar el lector de códigos. Revisa tu conexión a internet o usa la pistola."
+        : "No se pudo abrir la cámara. Usa la pistola o escribe el código.");
+    };
+    (async () => {
+      try {
+        let det = null;
+        if (typeof window !== "undefined" && "BarcodeDetector" in window) { try { det = new window.BarcodeDetector({ formats: ["code_128"] }); } catch (_e) { det = null; } }
+        const v = videoRef.current; if (!v) return;
+        if (det) {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+          if (parar) { stream.getTracks().forEach(t => t.stop()); return; }
+          v.srcObject = stream; await v.play();
+          timer = setInterval(async () => {
+            if (parar || v.readyState < 2) return;
+            try { const r = await det.detect(v); if (r && r[0] && r[0].rawValue) leido(r[0].rawValue); } catch (_e) { /* un cuadro sin código */ }
+          }, 300);
+        } else {
+          // Lector de respaldo: se toma un cuadro del video cada 250 ms y se busca el código en la imagen.
+          const Z = await cargarZxing();
+          if (parar) return;
+          const hints = new Map();
+          hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.CODE_128]);
+          hints.set(Z.DecodeHintType.TRY_HARDER, true);
+          lector = new Z.MultiFormatReader(); lector.setHints(hints);
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+          if (parar) { stream.getTracks().forEach(t => t.stop()); return; }
+          v.srcObject = stream; await v.play();
+          const lienzo = document.createElement("canvas");
+          timer = setInterval(() => {
+            if (parar || v.readyState < 2 || !v.videoWidth) return;
+            try {
+              lienzo.width = v.videoWidth; lienzo.height = v.videoHeight;
+              lienzo.getContext("2d", { willReadFrequently: true }).drawImage(v, 0, 0);
+              const res = lector.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(lienzo))));
+              if (res) leido(res.getText());
+            } catch (_e) { /* un cuadro sin código */ }
+          }, 250);
+        }
+      } catch (e) { fallar(e); }
+    })();
+    return () => {
+      parar = true;
+      if (timer) clearInterval(timer);
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      lector = null;
+    };
+    // eslint-disable-next-line
+  }, [camaraOn, esHoy]);
+
   const anular = async (e) => {
     if (!window.confirm(`¿Anular el escaneo de ${e.pedido_codigo || e.codigo_leido} (${hora(e.created_at)})? Quedará registrado como anulado.`)) return;
     try {
@@ -12515,7 +12593,7 @@ function DespachoPanel() {
   );
 
   return (
-    <div onClick={(ev) => { if (esHoy && !/INPUT|BUTTON|SELECT|A|TEXTAREA/.test(ev.target.tagName)) inputRef.current?.focus(); }}>
+    <div onClick={(ev) => { if (esHoy && !camaraOn && !/INPUT|BUTTON|SELECT|A|TEXTAREA|VIDEO/.test(ev.target.tagName)) inputRef.current?.focus(); }}>
       <div style={{ fontSize: 22, fontWeight: 900, marginBottom: 6, display: "flex", alignItems: "center", gap: 10 }}><ScanLine size={24} color={RED} /> Despacho del día</div>
       <div style={{ fontSize: 13, color: GRAY3, marginBottom: 18, maxWidth: 720 }}>
         Antes de entregar los paquetes a la transportadora, pistolea el código de barras de cada etiqueta. Aquí ves cuántos pedidos «Listos para envío» ya fueron verificados y cuáles faltan. Esto solo verifica: no cambia el estado de los pedidos.
@@ -12544,6 +12622,29 @@ function DespachoPanel() {
             />
             <button onClick={enviar} className="oft-btn-press" style={{ ...S.btnBlack, padding: "0 22px", fontSize: 15 }}>Verificar</button>
           </div>
+          {camaraDisponible && (
+            <div style={{ marginTop: 10 }}>
+              <button onClick={() => { setErrorCam(""); setFlashCam(""); setCamaraOn(v => !v); }} className="oft-btn-press" aria-pressed={camaraOn}
+                style={{ display: "inline-flex", alignItems: "center", gap: 8, border: `2px solid ${camaraOn ? RED : BLACK}`, background: camaraOn ? RED : WHITE, color: camaraOn ? WHITE : BLACK, borderRadius: 10, padding: "10px 16px", fontWeight: 800, fontSize: 14, cursor: "pointer", fontFamily: "inherit" }}>
+                <Camera size={18} /> {camaraOn ? "Apagar la cámara" : "Escanear con la cámara"}
+              </button>
+              <span style={{ fontSize: 12.5, color: GRAY3, marginLeft: 10 }}>{camaraOn ? "Apunta al código de barras de la etiqueta, a unos 15 cm y con buena luz." : "Para celular o tablet. Con la pistola no hace falta."}</span>
+              {camaraOn && (
+                <div style={{ position: "relative", marginTop: 10, maxWidth: 520 }}>
+                  <video ref={videoRef} playsInline muted data-testid="video-cam" style={{ display: "block", width: "100%", maxHeight: 280, borderRadius: 12, background: "#000", objectFit: "cover" }} />
+                  <div aria-hidden="true" style={{ position: "absolute", left: "8%", right: "8%", top: "50%", height: 2, background: "rgba(237,28,36,0.85)", boxShadow: "0 0 6px rgba(237,28,36,0.8)" }} />
+                  {flashCam && (
+                    <div role="status" aria-live="assertive" style={{ position: "absolute", inset: 0, borderRadius: 12, background: "rgba(21,87,36,0.82)", border: "4px solid #4ADE80", color: WHITE, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 4, textAlign: "center", padding: 10, pointerEvents: "none" }}>
+                      <CheckCircle2 size={40} />
+                      <div style={{ fontWeight: 900, fontSize: 20 }}>¡Código leído!</div>
+                      <div style={{ fontSize: 13, wordBreak: "break-all" }}>{flashCam}</div>
+                    </div>
+                  )}
+                </div>
+              )}
+              {errorCam && <div role="alert" style={{ marginTop: 10, background: "#F8D7DA", color: "#721C24", borderRadius: 10, padding: "10px 14px", fontSize: 13.5, fontWeight: 700 }}>{errorCam}</div>}
+            </div>
+          )}
           {aviso && avisoEstilo && (
             <div role="status" data-testid="aviso" style={{ marginTop: 12, background: avisoEstilo.bg, color: avisoEstilo.c, borderRadius: 14, padding: "16px 20px" }}>
               <div style={{ fontSize: 22, fontWeight: 900, lineHeight: 1.2 }}>{aviso.tipo === "ok" ? "✔ " : aviso.tipo === "info" ? "ℹ " : "✖ "}{aviso.titulo}</div>
