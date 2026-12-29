@@ -10839,6 +10839,10 @@ const HISTORIAL_EVENTOS = {
   guia_foto: { t: "Foto de guía asignada", c: "#1D4ED8", bg: "#E0ECFF" },
   guia_enviada_cliente: { t: "Guía enviada al cliente", c: "#155724", bg: "#D4EDDA" },
   despacho_ok: { t: "Despacho verificado", c: "#155724", bg: "#D4EDDA" },
+  mensajero_recibido: { t: "Recibido por el mensajero", c: "#155724", bg: "#D4EDDA" },
+  mensajero_alerta: { t: "Alerta del mensajero", c: "#B91C1C", bg: "#F8D7DA" },
+  despacho_cierre: { t: "Entregado a la transportadora", c: "#1E3A8A", bg: "#E0ECFF" },
+  guia_subida: { t: "Foto de la guía subida", c: "#1D4ED8", bg: "#E0ECFF" },
   despacho_anulado: { t: "Verificación quitada", c: "#856404", bg: "#FFF3CD" },
   despacho_alerta: { t: "Alerta en despacho", c: "#B91C1C", bg: "#F8D7DA" },
   cambio_envio: { t: "Cambio de sucursal de envío", c: "#333", bg: "#EEE" },
@@ -10869,6 +10873,9 @@ function HistorialPedidoModal({ pedido, onClose }) {
     ...((filas || []).some(f => f.evento === "cotizacion_convertida") ? [["Convertida en pedido por", quien(ultimo("cotizacion_convertida"))]] : []),
     ["Guía y etiqueta impresas por", ultimo("guia_impresa") ? quien(ultimo("guia_impresa")) : "Todavía no se ha impreso"],
     ["Despacho validado por", ultimo("despacho_ok") ? quien(ultimo("despacho_ok")) : "Todavía no se ha verificado"],
+    ["Recibido por el mensajero", ultimo("mensajero_recibido") ? quien(ultimo("mensajero_recibido")) : "Todavía no lo ha escaneado el mensajero"],
+    ...(ultimo("despacho_cierre") ? [["Lo lleva a la transportadora", (/^Entregado a (.+?) para llevarlo/.exec(ultimo("despacho_cierre").detalle || "") || [])[1] || "No registrado"]] : []),
+    ...(ultimo("guia_subida") ? [["Foto de la guía subida por", quien(ultimo("guia_subida"))]] : []),
   ] : [];
   return createPortal(
     <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={onClose}>
