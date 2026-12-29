@@ -12307,6 +12307,8 @@ function DespachoPanel() {
   const [dia, setDia] = useState(hoy);
   const esHoy = dia === hoy;
   const [pend, setPend] = useState([]);              // pedidos "Listo para envío" (estado 2) por salir
+  const [enProceso, setEnProceso] = useState([]);    // pagados, por envío, que aún están en "Pedido realizado" / "Empacando" (no cuentan en "por enviar" hasta marcarse listos)
+  const [verProceso, setVerProceso] = useState(true);
   const [escaneos, setEscaneos] = useState([]);      // escaneos del día elegido
   const [previos, setPrevios] = useState({});        // pedido_id -> día en que se escaneó antes (y sigue sin marcarse enviado)
   const [cargando, setCargando] = useState(true);
@@ -12347,10 +12349,13 @@ function DespachoPanel() {
   const cargar = async (silencioso = false) => {
     if (!silencioso) setCargando(true);
     try {
-      const [lista, escs] = await Promise.all([
+      const [lista, escs, proceso] = await Promise.all([
         sb.get("pedidos", `?estado=eq.2&or=(tipo.is.null,tipo.neq.cotizacion)&select=${DESPACHO_CAMPOS}&order=id.asc&limit=1000`),
         sb.get("despacho_escaneos", `?dia=eq.${dia}&order=created_at.desc&limit=2000`),
+        // Solo informativo: si falla, el despacho sigue funcionando igual
+        sb.get("pedidos", `?estado=in.(0,1)&pagado=eq.true&retiro_local=eq.false&or=(tipo.is.null,tipo.neq.cotizacion)&select=${DESPACHO_CAMPOS},guia_impresa,created_at&order=id.desc&limit=200`).catch(() => []),
       ]);
+      setEnProceso(proceso || []);
       const envios = (lista || []).filter(o => !o.retiro_local && o.pagado !== false);
       pendRef.current = envios; setPend(envios);
       escRef.current = escs || []; setEscaneos(escRef.current);
@@ -12719,6 +12724,36 @@ function DespachoPanel() {
                     </tbody>
                   </table>
                 </div>)}
+            </div>
+          )}
+
+          {esHoy && enProceso.length > 0 && (
+            <div style={{ marginBottom: 22 }}>
+              <button onClick={() => setVerProceso(v => !v)} style={{ fontWeight: 900, fontSize: 16, cursor: "pointer", background: "none", border: "none", padding: 0, marginBottom: 4, display: "flex", alignItems: "center", gap: 6 }}>
+                {verProceso ? <ChevronUp size={18} /> : <ChevronDown size={18} />} Pagados, aún sin marcar «Listo para envío» ({enProceso.length})
+              </button>
+              <div style={{ fontSize: 12.5, color: GRAY3, marginBottom: 8 }}>Estos pedidos todavía no cuentan en «Por enviar hoy». Cuando estén empacados, cámbialos a «Listo para envío» en Pedidos para poder verificarlos aquí.</div>
+              {verProceso && (
+                <div style={{ overflowX: "auto", border: `1px solid ${GRAY2}`, borderRadius: 12 }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13.5 }}>
+                    <thead><tr style={{ background: "#F7F7F7", textAlign: "left" }}>{["Pedido", "Cliente", "Estado", "Guía", "Creado"].map(h => <th key={h} style={{ padding: "9px 12px", fontSize: 12, color: GRAY3 }}>{h}</th>)}</tr></thead>
+                    <tbody>
+                      {enProceso.map(o => {
+                        const dias = o.created_at ? Math.floor((Date.now() - new Date(o.created_at).getTime()) / 86400000) : 0;
+                        return (
+                          <tr key={o.id} style={{ borderTop: `1px solid ${GRAY2}` }}>
+                            <td style={{ padding: "9px 12px", fontWeight: 800 }}>{o.codigo}</td>
+                            <td style={{ padding: "9px 12px" }}>{o.nombre_cliente || "—"}</td>
+                            <td style={{ padding: "9px 12px" }}>{estadosDe(o)[o.estado] || "En proceso"}</td>
+                            <td style={{ padding: "9px 12px" }}>{o.guia_impresa ? <span style={{ background: "#D4EDDA", color: "#155724", fontWeight: 800, fontSize: 11.5, padding: "2px 8px", borderRadius: 6 }}>Impresa</span> : <span style={{ color: GRAY3 }}>Sin imprimir</span>}</td>
+                            <td style={{ padding: "9px 12px", fontSize: 12.5 }}>{o.created_at ? fechaCorta(fechaPanama(new Date(o.created_at))) : "—"}{dias >= 3 ? <span style={{ marginLeft: 6, background: "#FFF3CD", color: "#856404", fontWeight: 800, padding: "2px 7px", borderRadius: 6, fontSize: 11.5 }}>hace {dias} días</span> : null}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
 
