@@ -12469,6 +12469,7 @@ function DespachoPanel() {
   const [notaCierre, setNotaCierre] = useState("");
   const [cerrando, setCerrando] = useState(false);
   const [verCierre, setVerCierre] = useState(null);
+  const [cruce, setCruce] = useState(null);           // cruce empacador ↔ mensajero del día (lo escaneado por el empacador contra lo recibido por el mensajero)
   const [cargando, setCargando] = useState(true);
   const [errorCarga, setErrorCarga] = useState("");
   const [texto, setTexto] = useState("");
@@ -12507,13 +12508,15 @@ function DespachoPanel() {
   const cargar = async (silencioso = false) => {
     if (!silencioso) setCargando(true);
     try {
-      const [lista, escs, cier] = await Promise.all([
+      const [lista, escs, cier, cr] = await Promise.all([
         // Todo lo pagado que está por enviarse: "Pedido realizado", "Empacando" y "Listo para envío"
         sb.get("pedidos", `?estado=in.(0,1,2)&pagado=not.is.false&retiro_local=not.is.true&or=(tipo.is.null,tipo.neq.cotizacion)&select=${DESPACHO_CAMPOS}&order=id.asc&limit=1000`),
         sb.get("despacho_escaneos", `?dia=eq.${dia}&order=created_at.desc&limit=2000`),
         sb.get("despacho_cierres", `?dia=eq.${dia}&order=cerrado_at.asc&limit=50`).catch(() => []),
+        rpcConReintento("despacho_cruce", { p_dia: dia }).catch(() => null),
       ]);
       setCierres(cier || []);
+      setCruce(cr && typeof cr === "object" ? cr : null);
       const envios = (lista || []).filter(o => !o.retiro_local && o.pagado !== false);
       const limite = Date.now() - DESPACHO_DIAS_ANTIGUO * 86400000;
       const esViejo = (o) => !!o.created_at && new Date(o.created_at).getTime() < limite;
@@ -12783,7 +12786,12 @@ function DespachoPanel() {
     if (!sinCerrar.length || cerrando) return;
     const lista = sinCerrar.map(v => v.codigo).join(", ");
     const msjFaltan = faltan.length ? `\n\nOJO: faltan ${faltan.length} pedido(s) sin escanear (${faltan.slice(0, 8).map(o => o.codigo).join(", ")}${faltan.length > 8 ? "…" : ""}). NO se marcarán como enviados y seguirán pendientes.` : "";
-    if (!window.confirm(`¿Confirmas que estos ${sinCerrar.length} pedido(s) (${paquetesSinCerrar} paquete(s)) ya fueron entregados a ${quien} para llevarlos a la transportadora?\n\n${lista}${msjFaltan}\n\nQuedarán como «Enviado» y el cierre queda registrado.`)) return;
+    const cFalta = (cruce && Array.isArray(cruce.filas)) ? cruce.filas.filter(f => f.estado === "falta_mensajero") : [];
+    const cExtra = (cruce && Array.isArray(cruce.filas)) ? cruce.filas.filter(f => f.estado === "sin_empacador") : [];
+    const msjCruce = (cFalta.length || cExtra.length)
+      ? `\n\nCRUCE CON EL MENSAJERO:${cFalta.length ? `\n• El empacador los escaneó pero el mensajero NO los ha escaneado (${cFalta.length}): ${cFalta.slice(0, 8).map(f => f.codigo).join(", ")}${cFalta.length > 8 ? "…" : ""}` : ""}${cExtra.length ? `\n• El mensajero tiene paquetes que el empacador NO verificó (${cExtra.length}): ${cExtra.slice(0, 8).map(f => f.codigo).join(", ")}${cExtra.length > 8 ? "…" : ""}` : ""}`
+      : "";
+    if (!window.confirm(`¿Confirmas que estos ${sinCerrar.length} pedido(s) (${paquetesSinCerrar} paquete(s)) ya fueron entregados a ${quien} para llevarlos a la transportadora?\n\n${lista}${msjFaltan}${msjCruce}\n\nQuedarán como «Enviado» y el cierre queda registrado.`)) return;
     setCerrando(true);
     try {
       try { localStorage.setItem("despacho_mensajero", quien); } catch (_e) { /* no pasa nada */ }
@@ -12978,6 +12986,28 @@ function DespachoPanel() {
                       {cerrando ? "Cerrando…" : `Confirmar envío de ${sinCerrar.length} pedido(s)`}
                     </button>
                   </div>
+                  {cruce && (
+                    <div style={{ marginTop: 12, border: `1px solid ${GRAY2}`, borderRadius: 10, padding: 12, background: WHITE }}>
+                      <div style={{ fontWeight: 800, fontSize: 13.5, marginBottom: 4 }}>Cruce empacador ↔ mensajero</div>
+                      <div style={{ fontSize: 13, display: "flex", gap: 8, flexWrap: "wrap" }}>
+                        <span style={{ background: "#D4EDDA", color: "#155724", fontWeight: 800, padding: "2px 9px", borderRadius: 6 }}>{cruce.ok || 0} cuadran</span>
+                        <span style={{ background: (cruce.falta_mensajero || 0) ? "#FFF3CD" : "#EEE", color: (cruce.falta_mensajero || 0) ? "#856404" : GRAY3, fontWeight: 800, padding: "2px 9px", borderRadius: 6 }}>{cruce.falta_mensajero || 0} sin recibir por el mensajero</span>
+                        <span style={{ background: (cruce.sin_empacador || 0) ? "#F8D7DA" : "#EEE", color: (cruce.sin_empacador || 0) ? "#721C24" : GRAY3, fontWeight: 800, padding: "2px 9px", borderRadius: 6 }}>{cruce.sin_empacador || 0} que el empacador no verificó</span>
+                      </div>
+                      {Array.isArray(cruce.filas) && cruce.filas.length > 0 && (
+                        <div style={{ marginTop: 8, fontSize: 12.5, lineHeight: 1.7 }}>
+                          {cruce.filas.map(f => (
+                            <div key={f.codigo + f.estado}>
+                              <b>{f.codigo}</b>{" "}
+                              {f.estado === "falta_mensajero"
+                                ? <span style={{ color: "#856404" }}>escaneado por {f.empacador || "el empacador"}; el mensajero aún no lo ha escaneado{f.cajas_total ? ` (${f.cajas_mensajero}/${f.cajas_empacador} cajas)` : ""}</span>
+                                : <span style={{ color: "#721C24" }}>{f.mensajero || "El mensajero"} lo escaneó pero el empacador no lo había verificado</span>}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div style={{ fontSize: 12.5, color: GRAY3, marginTop: 8 }}>
                     {sinCerrar.length ? `${sinCerrar.length} pedido(s) · ${paquetesSinCerrar} paquete(s) escaneados esperando confirmación.` : "No hay escaneos pendientes de confirmar."}
                     {faltan.length > 0 && sinCerrar.length > 0 && <span style={{ color: "#B45309", fontWeight: 700 }}> Faltan {faltan.length} por escanear: quedarán pendientes.</span>}
@@ -13005,6 +13035,12 @@ function DespachoPanel() {
                           <div style={{ fontSize: 12.5, marginTop: 6, lineHeight: 1.6 }}>
                             <div><b>Enviados:</b> {(c.pedidos || []).map(x => x.codigo + (x.cajas > 1 ? ` (${x.cajas} cajas)` : "")).join(", ") || "—"}</div>
                             <div><b>Faltaban por escanear al cerrar:</b> {falt.length ? falt.join(", ") : "ninguno"}</div>
+                            {c.cruce && (
+                              <div><b>Cruce con el mensajero al cerrar:</b> {c.cruce.ok || 0} cuadraban
+                                {(c.cruce.falta_mensajero || 0) > 0 && <span style={{ color: "#856404" }}> · {c.cruce.falta_mensajero} sin recibir por el mensajero ({(c.cruce.filas || []).filter(f => f.estado === "falta_mensajero").map(f => f.codigo).join(", ")})</span>}
+                                {(c.cruce.sin_empacador || 0) > 0 && <span style={{ color: "#721C24" }}> · {c.cruce.sin_empacador} que el empacador no verificó ({(c.cruce.filas || []).filter(f => f.estado === "sin_empacador").map(f => f.codigo).join(", ")})</span>}
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
