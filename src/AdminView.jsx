@@ -13422,19 +13422,30 @@ function GuiasPanel({ esAdminCompleto }) {
       const msg = `¡Hola ${nombre}! 🚚\n\nTu pedido *${p.codigo}* ha sido *enviado* 📨\n\nTe adjuntamos la foto de tu guía${transp ? ` de ${transp}` : ""}${guiaTxt} para que puedas darle seguimiento.\n\n¡Gracias por comprar en Ofertodo! ❤️`;
       const link = `https://wa.me/${tel}?text=${encodeURIComponent(msg)}`;
       if (ventana && !ventana.closed) ventana.location.href = link; else window.open(link, "_blank");
-      await descargarFoto(g);
-      showToast("El sistema no pudo enviarlo solo" + (errEnvio ? ` (${errEnvio.slice(0, 110)})` : "") + ". Abrí WhatsApp con el mensaje y descargué la foto: adjúntala y envía.");
+      await descargarFoto(g, { compartir: false });
+      showToast("El sistema no pudo enviarlo solo" + (errEnvio ? ` (${errEnvio.slice(0, 110)})` : "") + ". Abrí WhatsApp con el mensaje y descargué la foto: adjúntala y envía. En el celular, para guardarla en tu galería pulsa «Descargar foto».");
     } catch (_e) { cerrarVentana(); showToast("No se pudo enviar por WhatsApp"); }
     finally { marcar(g.id, false); cargar(); }
   };
-  const descargarFoto = async (g) => {
+  // En el celular abre «Compartir» para guardar la foto en la galería (Fotos), igual que con facturas y cotizaciones.
+  // En computadora (o si el celular no lo permite) la descarga como archivo.
+  const descargarFoto = async (g, { compartir = true } = {}) => {
     const url = fotos[g.foto_path];
     if (!url) { showToast("La foto todavía está cargando"); return; }
+    const nombreArchivo = `guia-${g.pedido_codigo || g.id.slice(0, 8)}.jpg`;
     try {
       const blob = await (await fetch(url)).blob();
+      const movil = typeof window !== "undefined" && (window.innerWidth <= 768 || /iPhone|iPad|Android/i.test(navigator.userAgent || ""));
+      if (compartir && movil && navigator.canShare) {
+        const file = new File([blob], nombreArchivo, { type: blob.type && blob.type.startsWith("image/") ? blob.type : "image/jpeg" });
+        if (navigator.canShare({ files: [file] })) {
+          try { await navigator.share({ files: [file], title: g.pedido_codigo || "Guía de envío" }); return; }
+          catch (e) { if (e && e.name === "AbortError") return; /* si falla, se descarga normal */ }
+        }
+      }
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `guia-${g.pedido_codigo || g.id.slice(0, 8)}.jpg`;
+      a.download = nombreArchivo;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     } catch (_e) { window.open(url, "_blank"); }
