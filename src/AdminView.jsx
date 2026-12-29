@@ -612,7 +612,7 @@ function EquipoFormModal({ onClose, onSaved, showToast }) {
         showToast("Error: " + (data.error || "no se pudo crear"));
       } else {
         onSaved(data.usuario);
-        showToast(`${form.rol === "admin" ? "Administrador" : form.rol === "empacador" ? "Empacador" : "Operador"} agregado al equipo`);
+        showToast(`${form.rol === "admin" ? "Administrador" : form.rol === "empacador" ? "Empacador" : form.rol === "mensajero" ? "Mensajero" : "Operador"} agregado al equipo`);
         onClose();
       }
     } catch(e) {
@@ -645,7 +645,7 @@ function EquipoFormModal({ onClose, onSaved, showToast }) {
 
         <label style={S.label}>Función</label>
         <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
-          {[["admin", "Administrador", "Módulo completo"], ["operador", "Operador", "Acceso limitado"], ["empacador", "Empacador", "Pedidos y despacho"]].map(([val, label, sub]) => (
+          {[["admin", "Administrador", "Módulo completo"], ["operador", "Operador", "Acceso limitado"], ["empacador", "Empacador", "Pedidos y despacho"], ["mensajero", "Mensajero", "Fotos de guías"]].map(([val, label, sub]) => (
             <button
               key={val} type="button" onClick={() => setForm({ ...form, rol: val })}
               className="oft-btn-press"
@@ -660,6 +660,11 @@ function EquipoFormModal({ onClose, onSaved, showToast }) {
         {form.rol === "empacador" && (
           <div style={{ background: GRAY, borderRadius: 10, padding: 12, fontSize: 12, color: GRAY3, marginBottom: 16 }}>
             El empacador (encargado de empacar y despachar) solo verá los pedidos pendientes por empacar (con su guía, etiquetas y factura) y el módulo de Despacho para escanear los paquetes. No verá ventas, clientes, productos, finanzas, CRM ni configuración, y no puede eliminar ni retornar pedidos.
+          </div>
+        )}
+        {form.rol === "mensajero" && (
+          <div style={{ background: GRAY, borderRadius: 10, padding: 12, fontSize: 12, color: GRAY3, marginBottom: 16 }}>
+            El mensajero (delivery) solo verá una pantalla para tomar y subir las fotos de las guías de envío. No ve pedidos, clientes, ventas ni nada más. El sistema reconoce de qué cliente es cada guía y se la envía por WhatsApp.
           </div>
         )}
         {form.rol === "operador" && (
@@ -707,7 +712,7 @@ function PromoverClienteModal({ onClose, onSaved, showToast, users }) {
   const [guardando, setGuardando] = useState(false);
 
   const coincidencias = busqueda.trim().length >= 2
-    ? users.filter(u => !u.es_admin && (
+    ? users.filter(u => !u.es_admin && !u.es_mensajero && (
         (u.nombre || "").toLowerCase().includes(busqueda.toLowerCase()) ||
         (u.email || "").toLowerCase().includes(busqueda.toLowerCase())
       )).slice(0, 6)
@@ -717,9 +722,10 @@ function PromoverClienteModal({ onClose, onSaved, showToast, users }) {
     if (!seleccionado) { showToast("Busca y elige una cuenta primero"); return; }
     setGuardando(true);
     try {
-      await sb.patch("usuarios", seleccionado.id, { es_admin: true, rol });
-      onSaved({ ...seleccionado, es_admin: true, rol });
-      showToast(`${seleccionado.nombre} ahora es ${rol === "admin" ? "Administrador" : rol === "empacador" ? "Empacador" : "Operador"}`);
+      const cambios = rol === "mensajero" ? { es_admin: false, es_mensajero: true, rol: "mensajero" } : { es_admin: true, es_mensajero: false, rol };
+      await sb.patch("usuarios", seleccionado.id, cambios);
+      onSaved({ ...seleccionado, ...cambios });
+      showToast(`${seleccionado.nombre} ahora es ${rol === "admin" ? "Administrador" : rol === "empacador" ? "Empacador" : rol === "mensajero" ? "Mensajero" : "Operador"}`);
       onClose();
     } catch(e) {
       showToast("Error: " + (e.message || "no se pudo actualizar"));
@@ -768,6 +774,7 @@ function PromoverClienteModal({ onClose, onSaved, showToast, users }) {
             <select style={S.input} value={rol} onChange={e => setRol(e.target.value)}>
               <option value="operador">Operador</option>
               <option value="empacador">Empacador (pedidos y despacho)</option>
+              <option value="mensajero">Mensajero (fotos de guías)</option>
               <option value="admin">Administrador</option>
             </select>
           </>
@@ -3953,7 +3960,7 @@ const esCorreoReal = (email) => !!email && !String(email).includes("@ofertodo.lo
 
 // Estado de cuenta de un cliente para mostrar en la lista
 function estadoCuentaCliente(u) {
-  if (u.es_admin) return { texto: "Equipo", color: "#4a2c82", bg: "#ece4fa" };
+  if (u.es_admin || u.es_mensajero) return { texto: "Equipo", color: "#4a2c82", bg: "#ece4fa" };
   if (u.cuenta_web) return { texto: "Con cuenta", color: "#155724", bg: "#d4edda" };
   if (u.origen_cuenta === "web_invitado") return { texto: "Invitado (sin cuenta)", color: "#856404", bg: "#fff3cd" };
   if (u.origen_cuenta === "admin_manual") return { texto: "Sin cuenta · interno", color: "#555", bg: "#eee" };
@@ -3975,7 +3982,7 @@ function filtrarClientes(users, busqueda, filtro) {
   const qDigitos = q.replace(/\D/g, "");
   return users.filter(u => {
     if (filtro === "con_cuenta" && !u.cuenta_web) return false;
-    if (filtro === "sin_cuenta" && (u.cuenta_web || u.es_admin)) return false;
+    if (filtro === "sin_cuenta" && (u.cuenta_web || u.es_admin || u.es_mensajero)) return false;
     if (!q) return true;
     if ((u.nombre || "").toLowerCase().includes(q)) return true;
     if ((u.email || "").toLowerCase().includes(q)) return true;
@@ -3992,7 +3999,7 @@ function agruparDuplicados(users, orders) {
   orders.forEach(o => { if (o.usuario_id) pedidosPor[o.usuario_id] = (pedidosPor[o.usuario_id] || 0) + 1; });
   const grupos = {};
   users.forEach(u => {
-    if (u.es_admin) return;
+    if (u.es_admin || u.es_mensajero) return;
     if (!u.telefono_norm || u.telefono_norm.length !== 8) return;
     (grupos[u.telefono_norm] = grupos[u.telefono_norm] || []).push(u);
   });
@@ -10827,13 +10834,15 @@ const HISTORIAL_EVENTOS = {
   estado: { t: "Cambio de estado", c: "#856404", bg: "#FFF3CD" },
   guia_impresa: { t: "Guía y etiqueta impresas", c: "#155724", bg: "#D4EDDA" },
   guia_reiniciada: { t: "Guía reiniciada", c: "#856404", bg: "#FFF3CD" },
+  guia_foto: { t: "Foto de guía asignada", c: "#1D4ED8", bg: "#E0ECFF" },
+  guia_enviada_cliente: { t: "Guía enviada al cliente", c: "#155724", bg: "#D4EDDA" },
   despacho_ok: { t: "Despacho verificado", c: "#155724", bg: "#D4EDDA" },
   despacho_anulado: { t: "Verificación quitada", c: "#856404", bg: "#FFF3CD" },
   despacho_alerta: { t: "Alerta en despacho", c: "#B91C1C", bg: "#F8D7DA" },
   cambio_envio: { t: "Cambio de sucursal de envío", c: "#333", bg: "#EEE" },
   cambio_entrega: { t: "Cambio de entrega", c: "#333", bg: "#EEE" },
 };
-const HISTORIAL_ROLES = { admin: "Administrador", operador: "Operador", empacador: "Empacador", cliente: "Cliente", sistema: "Sistema" };
+const HISTORIAL_ROLES = { admin: "Administrador", operador: "Operador", empacador: "Empacador", mensajero: "Mensajero", cliente: "Cliente", sistema: "Sistema" };
 function HistorialPedidoModal({ pedido, onClose }) {
   const [filas, setFilas] = useState(null);
   const [error, setError] = useState("");
@@ -13046,6 +13055,223 @@ function DespachoPanel() {
   );
 }
 
+// ═══════════ GUÍAS DE ENVÍO — fotos que sube el mensajero; el sistema reconoce el cliente y se las manda por WhatsApp ═══════════
+const GUIA_ESTADOS = {
+  recibida: { t: "Procesando…", c: "#6b7280", bg: "#EEE" },
+  por_revisar: { t: "Por revisar", c: "#856404", bg: "#FFF3CD" },
+  asignada: { t: "Asignada", c: "#1D4ED8", bg: "#E0ECFF" },
+  enviada: { t: "Enviada al cliente", c: "#155724", bg: "#D4EDDA" },
+  error_envio: { t: "No se pudo enviar", c: "#B91C1C", bg: "#F8D7DA" },
+  descartada: { t: "Descartada", c: "#6b7280", bg: "#EEE" },
+};
+
+async function llamarProcesarGuia(guia_id, accion, extra = {}) {
+  await sb.ensureFreshToken();
+  const r = await fetch(`${SUPABASE_URL}/functions/v1/procesar-guia`, { method: "POST", headers: sb.functionHeaders(), body: JSON.stringify({ guia_id, accion, ...extra }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok && !d.error) d.error = "Error " + r.status;
+  return d;
+}
+
+function GuiasPanel({ esAdminCompleto }) {
+  const { showToast } = useApp();
+  const [filas, setFilas] = useState([]);
+  const [fotos, setFotos] = useState({});            // path -> url firmada
+  const [cargando, setCargando] = useState(true);
+  const [errorCarga, setErrorCarga] = useState("");
+  const [filtro, setFiltro] = useState("atender");   // atender | todas
+  const [auto, setAuto] = useState(null);
+  const [trabajando, setTrabajando] = useState({});  // guia id -> true
+  const [buscar, setBuscar] = useState({});          // guia id -> { q, res }
+
+  const cargar = async () => {
+    try {
+      const desde = new Date(Date.now() - 7 * 86400000).toISOString();
+      const d = await sb.get("guias_envio", `?select=*&created_at=gte.${desde}&order=created_at.desc&limit=120`);
+      const lista = Array.isArray(d) ? d : [];
+      setFilas(lista); setErrorCarga("");
+      const faltan = lista.map(g => g.foto_path).filter(p => p && !fotos[p]);
+      if (faltan.length) {
+        try {
+          await sb.ensureFreshToken();
+          const r = await fetch(`${SUPABASE_URL}/storage/v1/object/sign/guias-envio`, { method: "POST", headers: sb.functionHeaders(), body: JSON.stringify({ expiresIn: 3600, paths: faltan }) });
+          const arr = await r.json();
+          if (Array.isArray(arr)) {
+            const nuevo = {};
+            arr.forEach(x => { if (x.signedURL && x.path) nuevo[x.path] = `${SUPABASE_URL}/storage/v1${x.signedURL}`; });
+            setFotos(prev => ({ ...prev, ...nuevo }));
+          }
+        } catch (_e) { /* las fotos se reintentan en la próxima carga */ }
+      }
+    } catch (e) { setErrorCarga("No se pudieron cargar las guías."); }
+    setCargando(false);
+  };
+  useEffect(() => { cargar(); /* eslint-disable-next-line */ }, []);
+  useRefrescoPeriodico(cargar, 20000);
+  useEffect(() => {
+    rpcConReintento("guias_config_leer").then(d => setAuto(d?.auto !== false)).catch(() => setAuto(null));
+  }, []);
+
+  const marcar = (id, v) => setTrabajando(p => ({ ...p, [id]: v }));
+  const correr = async (id, fn, okMsg) => {
+    marcar(id, true);
+    try { await fn(); if (okMsg) showToast(okMsg); }
+    catch (e) { showToast("Error: " + String(e?.message || e).slice(0, 120)); }
+    marcar(id, false);
+    cargar();
+  };
+
+  const asignar = (g, pedidoId) => correr(g.id, async () => {
+    await rpcConReintento("guia_asignar", { p_id: g.id, p_pedido_id: pedidoId }, { soloTimeout: true });
+  }, "Guía asignada al pedido");
+  const enviar = (g) => correr(g.id, async () => {
+    const d = await llamarProcesarGuia(g.id, "enviar");
+    if (!d.ok) throw new Error(d.error || "No se pudo enviar");
+  }, "Guía enviada al cliente por WhatsApp");
+  const desasignar = (g) => correr(g.id, async () => { await rpcConReintento("guia_desasignar", { p_id: g.id }, { soloTimeout: true }); }, "Guía desasignada");
+  const descartar = (g) => { if (!window.confirm("¿Descartar esta foto? No se enviará a ningún cliente.")) return; correr(g.id, async () => { await rpcConReintento("guia_descartar", { p_id: g.id }, { soloTimeout: true }); }, "Foto descartada"); };
+  const reprocesar = (g) => correr(g.id, async () => {
+    const d = await llamarProcesarGuia(g.id, "procesar", { forzar: true });
+    if (!d.ok) throw new Error(d.error || "No se pudo procesar");
+  }, "Guía vuelta a leer");
+
+  const buscarPedido = async (g, q) => {
+    setBuscar(p => ({ ...p, [g.id]: { q, res: p[g.id]?.res || [] } }));
+    const limpio = q.replace(/[,()*%]/g, " ").trim();
+    if (limpio.length < 3) { setBuscar(p => ({ ...p, [g.id]: { q, res: [] } })); return; }
+    try {
+      const res = await sb.get("pedidos", `?select=id,codigo,nombre_cliente,recibe_nombre,empresa_envio_nombre,estado&or=(codigo.ilike.*${encodeURIComponent(limpio)}*,nombre_cliente.ilike.*${encodeURIComponent(limpio)}*,recibe_nombre.ilike.*${encodeURIComponent(limpio)}*)&order=id.desc&limit=8`);
+      setBuscar(p => ({ ...p, [g.id]: { q, res: Array.isArray(res) ? res : [] } }));
+    } catch (_e) { /* sin resultados */ }
+  };
+
+  const cambiarAuto = async (v) => {
+    try { await rpcConReintento("guias_config_guardar", { p_auto: v }, { soloTimeout: true }); setAuto(v); showToast(v ? "Envío automático activado" : "Envío automático desactivado: tú confirmas cada envío"); }
+    catch (e) { showToast("Error: " + String(e?.message || e).slice(0, 100)); }
+  };
+
+  const hora = (iso) => { try { return new Date(iso).toLocaleString("es-PA", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "America/Panama" }); } catch { return ""; } };
+  const pendientes = filas.filter(g => ["recibida", "por_revisar", "error_envio", "asignada"].includes(g.estado));
+  const visibles = filtro === "atender" ? pendientes : filas;
+  const sinIA = filas.some(g => g.lectura && g.lectura.ia === false && g.lectura.motivo === "sin_clave");
+
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12, marginBottom: 14 }}>
+        <div>
+          <h2 style={{ fontSize: 22, fontWeight: 800, margin: 0, display: "flex", alignItems: "center", gap: 8 }}><Truck size={22} color={RED} /> Guías de envío</h2>
+          <p style={{ fontSize: 13, color: GRAY3, margin: "4px 0 0", maxWidth: 560 }}>
+            El mensajero sube la foto de cada guía. El sistema reconoce de qué cliente es y se la envía por WhatsApp. Si no está seguro, queda aquí para que la asignes con un clic.
+          </p>
+        </div>
+        {esAdminCompleto && auto !== null && (
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 700, cursor: "pointer", background: GRAY, padding: "8px 12px", borderRadius: 10 }}>
+            <input type="checkbox" checked={auto} onChange={e => cambiarAuto(e.target.checked)} />
+            Enviar sola al cliente cuando el sistema esté seguro
+          </label>
+        )}
+      </div>
+
+      {sinIA && (
+        <div style={{ background: "#FFF3CD", color: "#856404", borderRadius: 10, padding: 12, fontSize: 12.5, marginBottom: 12 }}>
+          <strong>Lectura automática de fotos no activada.</strong> Sin ella el sistema solo puede reconocer al cliente por el nombre que escribe el mensajero. Para que lea la guía sola hay que activar la clave de IA (Malek puede pedírmelo).
+        </div>
+      )}
+
+      <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+        {[["atender", `Por atender (${pendientes.length})`], ["todas", `Últimos 7 días (${filas.length})`]].map(([k, l]) => (
+          <button key={k} onClick={() => setFiltro(k)} className="oft-btn-press" style={{ padding: "7px 14px", borderRadius: 20, border: `2px solid ${filtro === k ? RED : GRAY2}`, background: filtro === k ? "#FFF5F5" : WHITE, color: filtro === k ? RED : BLACK, fontWeight: 700, fontSize: 13, cursor: "pointer" }}>{l}</button>
+        ))}
+        <button onClick={cargar} className="oft-btn-press" style={{ marginLeft: "auto", background: "none", border: "none", cursor: "pointer", color: GRAY3, display: "flex", alignItems: "center", gap: 4, fontSize: 12 }}><RefreshCw size={13} /> Actualizar</button>
+      </div>
+
+      {errorCarga && <div style={{ color: "#B91C1C", fontSize: 13, marginBottom: 10 }}>{errorCarga}</div>}
+      {cargando ? <Spinner /> : visibles.length === 0 ? (
+        <div style={{ textAlign: "center", padding: 40, color: GRAY3, border: `1px dashed ${GRAY2}`, borderRadius: 12 }}>
+          {filtro === "atender" ? "No hay guías pendientes. Todo al día." : "Aún no hay guías en los últimos 7 días."}
+        </div>
+      ) : (
+        <div style={{ display: "grid", gap: 12 }}>
+          {visibles.map(g => {
+            const e = GUIA_ESTADOS[g.estado] || GUIA_ESTADOS.recibida;
+            const url = fotos[g.foto_path];
+            const L = g.lectura || {};
+            const ocupado = !!trabajando[g.id];
+            const cands = Array.isArray(g.candidatos) ? g.candidatos : [];
+            const b = buscar[g.id] || { q: "", res: [] };
+            const puedeAsignar = !["enviada", "descartada"].includes(g.estado);
+            return (
+              <div key={g.id} style={{ background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 12, padding: 12, display: "flex", gap: 12, flexWrap: "wrap", opacity: ocupado ? 0.6 : 1 }}>
+                <div style={{ width: 120, flexShrink: 0 }}>
+                  {url ? (
+                    <a href={url} target="_blank" rel="noreferrer"><img src={url} alt="Guía" style={{ width: 120, height: 150, objectFit: "cover", borderRadius: 8, border: `1px solid ${GRAY2}` }} /></a>
+                  ) : <div style={{ width: 120, height: 150, borderRadius: 8, background: GRAY, display: "flex", alignItems: "center", justifyContent: "center", color: GRAY3 }}><Camera size={22} /></div>}
+                </div>
+                <div style={{ flex: 1, minWidth: 240 }}>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 800, padding: "3px 10px", borderRadius: 12, background: e.bg, color: e.c }}>{e.t}</span>
+                    {g.pedido_codigo && <span style={{ fontWeight: 800, fontSize: 14 }}>{g.pedido_codigo}</span>}
+                    {g.asignacion === "auto" && <span style={{ fontSize: 11, color: GRAY3 }}>reconocida sola</span>}
+                    <span style={{ fontSize: 11, color: GRAY3, marginLeft: "auto" }}>{hora(g.created_at)} · {g.subida_por_nombre || "Mensajero"}</span>
+                  </div>
+                  <div style={{ fontSize: 12.5, color: GRAY3, lineHeight: 1.6 }}>
+                    {L.destinatario_nombre && <div>Recibe: <strong style={{ color: BLACK }}>{L.destinatario_nombre}</strong></div>}
+                    {g.nota_mensajero && <div>Nombre anotado por el mensajero: <strong style={{ color: BLACK }}>{g.nota_mensajero}</strong></div>}
+                    {(g.transportadora || g.numero_guia) && <div>{g.transportadora || "Transportadora"}{g.numero_guia ? ` · guía ${g.numero_guia}` : ""}</div>}
+                    {L.ia === false && L.motivo === "error_ia" && <div style={{ color: "#B91C1C" }}>No se pudo leer la foto automáticamente.</div>}
+                  </div>
+                  {g.estado === "error_envio" && g.envio_error && (
+                    <div style={{ background: "#F8D7DA", color: "#B91C1C", borderRadius: 8, padding: "8px 10px", fontSize: 12.5, marginTop: 8 }}>{g.envio_error}</div>
+                  )}
+
+                  {puedeAsignar && !g.pedido_id && cands.length > 0 && (
+                    <div style={{ marginTop: 10 }}>
+                      <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 4 }}>Posibles pedidos:</div>
+                      <div style={{ display: "grid", gap: 6 }}>
+                        {cands.map(c => (
+                          <button key={c.pedido_id} disabled={ocupado} onClick={() => asignar(g, c.pedido_id)} className="oft-btn-press" style={{ textAlign: "left", padding: "8px 10px", borderRadius: 8, border: `1.5px solid ${GRAY2}`, background: WHITE, cursor: "pointer", fontSize: 12.5 }}>
+                            <strong>{c.codigo}</strong> · {c.cliente || "—"}{c.recibe && c.recibe !== c.cliente ? ` (recibe ${c.recibe})` : ""} <span style={{ color: GRAY3 }}>· {c.empresa || "sin transportadora"} · {Math.round((c.puntaje || 0) * 100)}% por {c.por}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {puedeAsignar && !g.pedido_id && (
+                    <div style={{ marginTop: 10 }}>
+                      <input value={b.q} onChange={ev => buscarPedido(g, ev.target.value)} placeholder="Buscar pedido por código o nombre del cliente…" style={{ ...S.input, marginBottom: 6, fontSize: 13, padding: "8px 10px" }} />
+                      {b.res.map(p => (
+                        <button key={p.id} disabled={ocupado} onClick={() => asignar(g, p.id)} className="oft-btn-press" style={{ display: "block", width: "100%", textAlign: "left", padding: "7px 10px", borderRadius: 8, border: `1px solid ${GRAY2}`, background: GRAY, cursor: "pointer", fontSize: 12.5, marginBottom: 4 }}>
+                          <strong>{p.codigo}</strong> · {p.nombre_cliente || "—"}{p.recibe_nombre ? ` (recibe ${p.recibe_nombre})` : ""} <span style={{ color: GRAY3 }}>· {p.empresa_envio_nombre || ""}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+                    {g.pedido_id && ["asignada", "error_envio"].includes(g.estado) && (
+                      <button disabled={ocupado} onClick={() => enviar(g)} className="oft-btn-press" style={{ ...S.btnRed, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><Send size={14} /> {g.estado === "error_envio" ? "Reintentar envío" : "Enviar al cliente"}</button>
+                    )}
+                    {g.pedido_id && ["asignada", "error_envio"].includes(g.estado) && (
+                      <button disabled={ocupado} onClick={() => desasignar(g)} className="oft-btn-press" style={{ ...S.btnOutline, padding: "8px 14px", fontSize: 13 }}>Cambiar pedido</button>
+                    )}
+                    {puedeAsignar && !g.pedido_id && (
+                      <button disabled={ocupado} onClick={() => reprocesar(g)} className="oft-btn-press" style={{ ...S.btnOutline, padding: "8px 14px", fontSize: 13 }}>Volver a leer</button>
+                    )}
+                    {puedeAsignar && (
+                      <button disabled={ocupado} onClick={() => descartar(g)} className="oft-btn-press" style={{ background: "none", border: "none", color: GRAY3, cursor: "pointer", fontSize: 12.5, textDecoration: "underline" }}>Descartar</button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AdminView() {
   const { products, setProducts, categories, setCategories, gruposCategorias, setGruposCategorias, banners, setBanners, popups, setPopups, empresas, setEmpresas, sucursales, setSucursales, localesRetiro, setLocalesRetiro, retiroLocalHabilitado, setRetiroLocalHabilitado, showToast, setView, setUser, user } = useApp();
   // Rol del usuario actual: 'admin' = módulo completo, 'operador' = acceso limitado.
@@ -13207,6 +13433,14 @@ function AdminView() {
   };
   useEffect(() => { cargarRiesgos(); }, []);
   useRefrescoPeriodico(cargarRiesgos, 60000);
+  // Guías de envío que necesitan atención (para el globito de la pestaña)
+  const [guiasPend, setGuiasPend] = useState(0);
+  const cargarGuiasPend = async () => {
+    if (esEmpacador) return;
+    try { const d = await sb.get("guias_envio", "?select=id&estado=in.(recibida,por_revisar,error_envio)&limit=100"); setGuiasPend(Array.isArray(d) ? d.length : 0); } catch (_e) { /* sin globito */ }
+  };
+  useEffect(() => { cargarGuiasPend(); /* eslint-disable-next-line */ }, []);
+  useRefrescoPeriodico(cargarGuiasPend, 60000);
   const fraudePend = Object.values(riesgosPedidos).filter(r => r.revision_estado === "pendiente").length;
   // Cambios de sucursal de envío (bitácora): para marcar los pedidos cuyo envío se cambió y para el modal de cambio
   const [cambiarEnvio, setCambiarEnvio] = useState(null); // pedido al que se le va a cambiar el envío
@@ -15163,6 +15397,7 @@ function AdminView() {
     ["dashboard", "Inicio", BarChart3],
     ["orders", "Pedidos", Package],
     ["despacho", "Despacho", ScanLine],
+    ["guias", "Guías de envío", Truck],
     ["crear", "Crear", FilePlus],
     ["muestras", "Muestras", Droplets],
     ["precios", "Precios", DollarSign],
@@ -15175,6 +15410,7 @@ function AdminView() {
     ["finanzas", "Finanzas", Receipt],
     ["orders", "Pedidos", Package],
     ["despacho", "Despacho", ScanLine],
+    ["guias", "Guías de envío", Truck],
     ["crear", "Crear", FilePlus],
     ["fraude", "Fraude", Lock],
     ["products", "Productos", Tag],
@@ -15209,6 +15445,7 @@ function AdminView() {
           {tabs.map(([k,l,Icon]) => (
             <div key={k} className={"oft-admin-tab" + (tab === k ? " active" : "")} onClick={() => setTab(k)} style={{ padding: "11px 16px", marginBottom: 4, cursor: "pointer", fontWeight: tab === k ? 800 : 600, fontSize: 14, color: tab === k ? WHITE : GRAY3, background: tab === k ? RED : "transparent", borderRadius: 10, display: "flex", alignItems: "center", gap: 11, transition: "all 0.18s ease" }}>
               <Icon size={18} strokeWidth={tab === k ? 2.4 : 2} /> {l}
+              {k === "guias" && guiasPend > 0 && <span style={{ marginLeft: "auto", background: tab === k ? WHITE : RED, color: tab === k ? RED : WHITE, borderRadius: 20, fontSize: 11, fontWeight: 900, padding: "1px 8px" }}>{guiasPend}</span>}
               {k === "fraude" && fraudePend > 0 && <span style={{ marginLeft: "auto", background: tab === k ? WHITE : RED, color: tab === k ? RED : WHITE, borderRadius: 20, fontSize: 11, fontWeight: 900, padding: "1px 8px" }}>{fraudePend}</span>}
             </div>
           ))}
@@ -16141,8 +16378,8 @@ function AdminView() {
                 <button
                   onClick={async () => {
                     try {
-                      await sb.patch("usuarios", miembroAQuitar.id, { es_admin: false, rol: null });
-                      setUsers(prev => prev.map(u => u.id === miembroAQuitar.id ? { ...u, es_admin: false, rol: null } : u));
+                      await sb.patch("usuarios", miembroAQuitar.id, { es_admin: false, es_mensajero: false, rol: null });
+                      setUsers(prev => prev.map(u => u.id === miembroAQuitar.id ? { ...u, es_admin: false, es_mensajero: false, rol: null } : u));
                       showToast("Se quitó del equipo");
                     } catch(e) {
                       showToast("Error: " + (e.message || "no se pudo quitar"));
@@ -16930,6 +17167,7 @@ function AdminView() {
         {/* ═══════════ ANALÍTICA WEB ═══════════ */}
         {tab === "analytics" && esAdminCompleto && <AnalyticsPanel />}
         {tab === "despacho" && <DespachoPanel />}
+        {tab === "guias" && !esEmpacador && <GuiasPanel esAdminCompleto={esAdminCompleto} />}
 
         {tab === "banners" && esAdminCompleto && (
           <>
@@ -18217,8 +18455,8 @@ function AdminView() {
               {[
                 ["Total clientes", users.length, Users, RED],
                 ["Con pedidos", new Set(orders.map(o => o.usuario_id).filter(Boolean)).size, ShoppingBag, "#155724"],
-                ["Con cuenta web", users.filter(u => u.cuenta_web && !u.es_admin).length, CheckCircle2, "#155724"],
-                ["Sin cuenta", users.filter(u => !u.cuenta_web && !u.es_admin).length, User, "#856404"],
+                ["Con cuenta web", users.filter(u => u.cuenta_web && !u.es_admin && !u.es_mensajero).length, CheckCircle2, "#155724"],
+                ["Sin cuenta", users.filter(u => !u.cuenta_web && !u.es_admin && !u.es_mensajero).length, User, "#856404"],
               ].map(([l,n,Icon,c]) => (
                 <div key={l} style={S.statCard}><Icon size={20} color={c} strokeWidth={1.8} /><div style={{ fontSize: 28, fontWeight: 900, color: c }}>{n}</div><div style={{ fontSize: 13, color: GRAY3 }}>{l}</div></div>
               ))}
@@ -18331,7 +18569,7 @@ function AdminView() {
               {" "}Si la persona ya tiene una cuenta de cliente, usa "Promover cliente existente" — "Agregar al equipo" es solo para crear una cuenta desde cero.
             </p>
             {loadingData ? <Spinner /> : (() => {
-              const miembros = users.filter(u => u.es_admin);
+              const miembros = users.filter(u => u.es_admin || u.es_mensajero);
               return miembros.length === 0 ? (
                 <div style={{ textAlign: "center", padding: 40, color: GRAY3 }}>Aún no hay miembros en el equipo</div>
               ) : (
@@ -18348,7 +18586,7 @@ function AdminView() {
                           <td style={S.td}>{m.telefono || "-"}</td>
                           <td style={S.td}>
                             <span style={{ fontSize: 11, fontWeight: 800, padding: "3px 10px", borderRadius: 12, background: m.rol === "admin" ? "#FFD9DB" : "#FFF3CD", color: m.rol === "admin" ? RED : "#856404" }}>
-                              {m.rol === "admin" ? "Administrador" : m.rol === "operador" ? "Operador" : m.rol === "empacador" ? "Empacador" : "Admin (antiguo)"}
+                              {m.rol === "admin" ? "Administrador" : m.rol === "operador" ? "Operador" : m.rol === "empacador" ? "Empacador" : m.rol === "mensajero" ? "Mensajero" : "Admin (antiguo)"}
                             </span>
                           </td>
                           <td style={S.td}>
@@ -18377,7 +18615,7 @@ function AdminView() {
                           <div style={{ fontSize: 12, color: GRAY3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.email}</div>
                         </div>
                         <span style={{ fontSize: 11, fontWeight: 800, padding: "3px 10px", borderRadius: 12, background: m.rol === "admin" ? "#FFD9DB" : "#FFF3CD", color: m.rol === "admin" ? RED : "#856404", flexShrink: 0 }}>
-                          {m.rol === "admin" ? "Admin" : m.rol === "operador" ? "Operador" : m.rol === "empacador" ? "Empacador" : "Admin"}
+                          {m.rol === "admin" ? "Admin" : m.rol === "operador" ? "Operador" : m.rol === "empacador" ? "Empacador" : m.rol === "mensajero" ? "Mensajero" : "Admin"}
                         </span>
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 12, paddingTop: 12, borderTop: `1px solid ${GRAY2}`, fontSize: 12, color: GRAY3 }}>
