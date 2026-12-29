@@ -612,7 +612,7 @@ function EquipoFormModal({ onClose, onSaved, showToast }) {
         showToast("Error: " + (data.error || "no se pudo crear"));
       } else {
         onSaved(data.usuario);
-        showToast(`${form.rol === "admin" ? "Administrador" : "Operador"} agregado al equipo`);
+        showToast(`${form.rol === "admin" ? "Administrador" : form.rol === "empacador" ? "Empacador" : "Operador"} agregado al equipo`);
         onClose();
       }
     } catch(e) {
@@ -645,7 +645,7 @@ function EquipoFormModal({ onClose, onSaved, showToast }) {
 
         <label style={S.label}>Función</label>
         <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
-          {[["admin", "Administrador", "Módulo completo"], ["operador", "Operador", "Acceso limitado"]].map(([val, label, sub]) => (
+          {[["admin", "Administrador", "Módulo completo"], ["operador", "Operador", "Acceso limitado"], ["empacador", "Empacador", "Pedidos y despacho"]].map(([val, label, sub]) => (
             <button
               key={val} type="button" onClick={() => setForm({ ...form, rol: val })}
               className="oft-btn-press"
@@ -657,6 +657,11 @@ function EquipoFormModal({ onClose, onSaved, showToast }) {
           ))}
         </div>
 
+        {form.rol === "empacador" && (
+          <div style={{ background: GRAY, borderRadius: 10, padding: 12, fontSize: 12, color: GRAY3, marginBottom: 16 }}>
+            El empacador (encargado de empacar y despachar) solo verá los pedidos pendientes por empacar (con su guía, etiquetas y factura) y el módulo de Despacho para escanear los paquetes. No verá ventas, clientes, productos, finanzas, CRM ni configuración, y no puede eliminar ni retornar pedidos.
+          </div>
+        )}
         {form.rol === "operador" && (
           <div style={{ background: GRAY, borderRadius: 10, padding: 12, fontSize: 12, color: GRAY3, marginBottom: 16 }}>
             El operador podrá ver: Inicio (ventas del día, pedidos y cotizaciones recientes), Pedidos, Crear pedido/cotización, Retornos, y Clientes (solo crear, no editar). No verá Productos, Categorías, Descuentos, Análisis de Stock, Envíos ni Equipo.
@@ -714,7 +719,7 @@ function PromoverClienteModal({ onClose, onSaved, showToast, users }) {
     try {
       await sb.patch("usuarios", seleccionado.id, { es_admin: true, rol });
       onSaved({ ...seleccionado, es_admin: true, rol });
-      showToast(`${seleccionado.nombre} ahora es ${rol === "admin" ? "Administrador" : "Operador"}`);
+      showToast(`${seleccionado.nombre} ahora es ${rol === "admin" ? "Administrador" : rol === "empacador" ? "Empacador" : "Operador"}`);
       onClose();
     } catch(e) {
       showToast("Error: " + (e.message || "no se pudo actualizar"));
@@ -762,6 +767,7 @@ function PromoverClienteModal({ onClose, onSaved, showToast, users }) {
             <label style={S.label}>Función</label>
             <select style={S.input} value={rol} onChange={e => setRol(e.target.value)}>
               <option value="operador">Operador</option>
+              <option value="empacador">Empacador (pedidos y despacho)</option>
               <option value="admin">Administrador</option>
             </select>
           </>
@@ -12755,7 +12761,10 @@ function AdminView() {
   // compatibilidad, si es_admin es true y no tiene rol, se trata como admin completo.
   const esAdminCompleto = user?.rol === "admin" || (user?.es_admin && !user?.rol);
   const esOperador = user?.rol === "operador";
-  const [tab, setTab] = useState("dashboard");
+  // Empacador (despachos): solo ve los pedidos pendientes y el módulo de Despacho. Nada de ventas, clientes, costos ni configuración.
+  const esEmpacador = user?.rol === "empacador";
+  const [tabSel, setTab] = useState(esEmpacador ? "orders" : "dashboard");
+  const tab = esEmpacador && !["orders", "despacho"].includes(tabSel) ? "orders" : tabSel;
   const [, setCostosVer] = useState(0); // fuerza redibujar cuando cambian los costos privados (Finanzas)
   useEffect(() => { if (esAdminCompleto) finCargarCostos().then(() => setCostosVer(v => v + 1)).catch(() => {}); }, [esAdminCompleto]);
   // "created_at" de los pedidos se guarda en la base como UTC pero SIN la "Z" al final, y el navegador lo leía
@@ -12919,13 +12928,13 @@ function AdminView() {
   useEffect(() => { cargarCambiosEnvio(); }, []);
   useRefrescoPeriodico(cargarCambiosEnvio, 120000);
   const cambiosDe = (pedidoId) => cambiosEnvio.filter(c => c.pedido_id === pedidoId);
-  const puedeCambiarEnvio = (o) => o.tipo !== "cotizacion" && !o.retiro_local && !!o.sucursal_id; // solo pedidos que van a una sucursal
+  const puedeCambiarEnvio = (o) => !esEmpacador && o.tipo !== "cotizacion" && !o.retiro_local && !!o.sucursal_id; // solo pedidos que van a una sucursal
   // Pedidos MANUALES (los crea el equipo): se puede pasar de retiro en el local a envío y cambiar quién recibe/retira
   const [pasarAEnvio, setPasarAEnvio] = useState(null);
   const [cambiarDest, setCambiarDest] = useState(null);
   const esManualEditable = (o) => !!o.creado_por_admin && o.tipo !== "cotizacion" && Number(o.estado) < 3;
-  const puedePasarAEnvio = (o) => esManualEditable(o) && !!o.retiro_local;
-  const puedeCambiarDest = (o) => esManualEditable(o);
+  const puedePasarAEnvio = (o) => !esEmpacador && esManualEditable(o) && !!o.retiro_local;
+  const puedeCambiarDest = (o) => !esEmpacador && esManualEditable(o);
   const fusionarPedido = (act) => setOrders(prev => prev.map(o => o.id === act.id ? { ...o, ...act } : o));
   const [soloSinImprimir, setSoloSinImprimir] = useState(false); // filtro rápido: solo pedidos con la guía pendiente de imprimir
   const [fechaPersonalizada, setFechaPersonalizada] = useState(null); // Date seleccionada en el calendario
@@ -13214,7 +13223,8 @@ function AdminView() {
     if (rangoVentas === "rango" && rangoInicio && rangoFin) { const a = aStr(rangoInicio), b = aStr(rangoFin); if (a && b) return [a, b]; }
     return ["2000-01-01", hoyStr]; // "todo"
   })();
-  const pedidosReales = pedidosRealesTodos.filter(o => enRango(o.created_at));
+  // El empacador ve todo lo pendiente (sin importar la fecha); el resto del equipo ve el período elegido.
+  const pedidosReales = esEmpacador ? pedidosRealesTodos.filter(o => o.estado < 3) : pedidosRealesTodos.filter(o => enRango(o.created_at));
   // Filtra por # de pedido o nombre de cliente -- solo afecta la lista de la pestaña
   // "Pedidos", no los números del Dashboard ni del Reporte de Ventas
   const pedidosFiltrados = pedidosReales.filter(o => {
@@ -14853,7 +14863,10 @@ function AdminView() {
     return { mapa, comp };
   })();
 
-  const tabs = esOperador ? [
+  const tabs = esEmpacador ? [
+    ["orders", "Pedidos por empacar", Package],
+    ["despacho", "Despacho", ScanLine],
+  ] : esOperador ? [
     ["dashboard", "Inicio", BarChart3],
     ["orders", "Pedidos", Package],
     ["despacho", "Despacho", ScanLine],
@@ -15349,14 +15362,16 @@ function AdminView() {
         {/* ═══════════ PEDIDOS ═══════════ */}
         {tab === "orders" && (
           <>
-            <div style={{ fontSize: 22, fontWeight: 900, marginBottom: 24, display: "flex", alignItems: "center", gap: 10 }}><Package size={24} color={RED} /> Pedidos Recibidos</div>
+            <div style={{ fontSize: 22, fontWeight: 900, marginBottom: 24, display: "flex", alignItems: "center", gap: 10 }}><Package size={24} color={RED} /> {esEmpacador ? "Pedidos por empacar" : "Pedidos Recibidos"}</div>
             <div style={{ display: "flex", gap: 16, marginBottom: 28, flexWrap: "wrap" }}>
-              {[["Total",pedidosReales.length,RED,ClipboardList],["En proceso",pedidosReales.filter(o=>o.estado<3).length,"#856404",RefreshCw],["Entregados",pedidosReales.filter(o=>o.estado===3).length,"#155724",CheckCircle2]].map(([l,n,c,Icon]) => (
+              {(esEmpacador
+                ? [["Por empacar",pedidosReales.filter(o=>o.estado<2).length,"#856404",RefreshCw],["Listos para envío",pedidosReales.filter(o=>o.estado===2).length,"#155724",CheckCircle2]]
+                : [["Total",pedidosReales.length,RED,ClipboardList],["En proceso",pedidosReales.filter(o=>o.estado<3).length,"#856404",RefreshCw],["Entregados",pedidosReales.filter(o=>o.estado===3).length,"#155724",CheckCircle2]]).map(([l,n,c,Icon]) => (
                 <div key={l} style={S.statCard}><Icon size={20} color={c} strokeWidth={1.8} /><div style={{ fontSize: 28, fontWeight: 900, color: c }}>{n}</div><div style={{ fontSize: 13, color: GRAY3 }}>{l}</div></div>
               ))}
             </div>
             {/* Periodo: para ver/enviar guías de días anteriores (Día, Semana, Mes, Año, Todo o una fecha / rango en el calendario) */}
-            {renderFiltroPeriodo()}
+            {!esEmpacador && renderFiltroPeriodo()}
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 20 }}>
               <div style={{ position: "relative", maxWidth: 360, flex: 1, minWidth: 220 }}>
                 <Search size={16} color={GRAY3} style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)" }} />
@@ -15367,7 +15382,7 @@ function AdminView() {
                   style={{ ...S.input, marginBottom: 0, paddingLeft: 36 }}
                 />
               </div>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              <div style={{ display: esEmpacador ? "none" : "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                 {[["todos", "Todos", null], ...Object.entries(METODOS_PAGO).map(([k, m]) => [k, m.label, m]), ["sin", "Sin registrar", null]].map(([k, label, m]) => {
                   const n = k === "todos" ? pedidosReales.length : k === "sin" ? pedidosReales.filter(o => !METODOS_PAGO[o.metodo_pago]).length : pedidosReales.filter(o => o.metodo_pago === k).length;
                   if (k === "sin" && n === 0 && filtroMetodo !== "sin") return null;
@@ -15390,7 +15405,7 @@ function AdminView() {
               {/* TABLA (solo escritorio) */}
               <div className="oft-table-wrap oft-only-desktop" style={{ background: WHITE, borderRadius: 12, overflow: "auto" }}>
                 <table style={S.table}>
-                  <thead><tr>{["#Pedido","Cliente","Teléfono","Envío","Total","Estado","Cambiar","Avisar"].map(h=><th key={h} style={S.th}>{h}</th>)}</tr></thead>
+                  <thead><tr>{["#Pedido","Cliente","Teléfono","Envío","Total","Estado","Cambiar","Avisar"].filter(h => !(esEmpacador && h === "Total")).map(h=><th key={h} style={S.th}>{h}</th>)}</tr></thead>
                   <tbody>
                     {pedidosFiltrados.length === 0 && (
                       <tr><td colSpan={8} style={{ ...S.td, textAlign: "center", padding: 30, color: GRAY3 }}>{busquedaPedidos ? "No se encontró ningún pedido" : rangoVentas !== "todo" ? `No hay pedidos en este periodo (${etiquetaRango}). Prueba con otro periodo o con Todo.` : "No hay pedidos aún"}</td></tr>
@@ -15401,7 +15416,7 @@ function AdminView() {
                           {o.codigo}
                           {o.pagado === false && <div style={{ marginTop: 3, display: "inline-block", background: "#FFF3CD", color: "#856404", fontSize: 10, fontWeight: 800, padding: "2px 6px", borderRadius: 6 }}>SIN PAGAR</div>}
                           {o.pagado === true && <div style={{ marginTop: 3, display: "inline-block", background: "#D4EDDA", color: "#155724", fontSize: 10, fontWeight: 800, padding: "2px 6px", borderRadius: 6 }}>PAGADO</div>}
-                          <div style={{ marginTop: 3 }}><BadgeMetodoPago metodo={o.metodo_pago} sinRegistrar={o.pagado !== false} /><SelectorMetodoPago value={o.metodo_pago} onChange={v => cambiarMetodoPago(o.id, v)} style={{ marginLeft: 5 }} /><InsigniaRiesgo r={riesgosPedidos[o.id]} style={{ marginLeft: 5 }} /></div>
+                          <div style={{ marginTop: 3 }}><BadgeMetodoPago metodo={o.metodo_pago} sinRegistrar={o.pagado !== false} />{!esEmpacador && <SelectorMetodoPago value={o.metodo_pago} onChange={v => cambiarMetodoPago(o.id, v)} style={{ marginLeft: 5 }} />}<InsigniaRiesgo r={riesgosPedidos[o.id]} style={{ marginLeft: 5 }} /></div>
                           <div style={{ marginTop: 3 }}>
                             {o.creado_por_admin
                               ? <span style={{ display: "inline-block", background: GRAY, color: GRAY3, fontSize: 10, fontWeight: 800, padding: "2px 6px", borderRadius: 6 }}>MANUAL</span>
@@ -15420,7 +15435,7 @@ function AdminView() {
                             : <span style={{ color: GRAY3 }}>—</span>}
                           {o.recibe_nombre && <div style={{ fontSize: 11.5, fontWeight: 700, color: "#1D4ED8", marginTop: 3 }}>👤 {o.retiro_local ? "Retira" : "Recibe"}: {o.recibe_nombre}</div>}
                         </td>
-                        <td style={{ ...S.td, fontWeight: 700 }}>{money(o.total)}</td>
+                        {!esEmpacador && <td style={{ ...S.td, fontWeight: 700 }}>{money(o.total)}</td>}
                         <td style={S.td}><StatusBadge index={o.estado} retiro={o.retiro_local} /></td>
                         <td style={S.td}>
                           <select value={o.estado} onChange={e => handleStatusChange(o.id, Number(e.target.value))} style={{ border: `1.5px solid ${GRAY2}`, borderRadius: 6, padding: "6px 10px", fontSize: 13, fontFamily: "inherit" }}>
@@ -15454,14 +15469,14 @@ function AdminView() {
                             <button onClick={() => abrirConDatosFrescos(setFacturaImagen, o)} title="Descargar imagen/PDF de la factura" style={{ background: "none", border: `1.5px solid ${RED}`, color: RED, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                               <ImageIcon size={14} /> Factura
                             </button>
-                            {o.tipo !== "cotizacion" && !retornosDePedido(retornos, o).some(r => r.tipo_retorno === "total") && (
+                            {!esEmpacador && o.tipo !== "cotizacion" && !retornosDePedido(retornos, o).some(r => r.tipo_retorno === "total") && (
                               <button onClick={() => setPedidoARetornar(o)} title="Retornar pedido (devuelve la mercancía al inventario de Odoo)" style={{ background: "none", border: `1.5px solid ${BLACK}`, color: BLACK, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                                 <RefreshCw size={14} /> Retornar
                               </button>
                             )}
-                            <button onClick={() => setPedidoAEliminar(o)} title="Eliminar pedido" style={{ background: "none", border: `1.5px solid ${RED}`, color: RED, borderRadius: 6, padding: "6px 9px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            {!esEmpacador && <button onClick={() => setPedidoAEliminar(o)} title="Eliminar pedido" style={{ background: "none", border: `1.5px solid ${RED}`, color: RED, borderRadius: 6, padding: "6px 9px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                               <Trash2 size={14} />
-                            </button>
+                            </button>}
                           </div>
                         </td>
                       </tr>
@@ -15486,7 +15501,7 @@ function AdminView() {
                         {o.pagado === true && <span style={{ display: "inline-block", marginTop: 4, background: "#D4EDDA", color: "#155724", fontSize: 10, fontWeight: 800, padding: "2px 7px", borderRadius: 6 }}>PAGADO</span>}
                         {" "}
                         <BadgeMetodoPago metodo={o.metodo_pago} sinRegistrar={o.pagado !== false} style={{ marginTop: 4 }} />{" "}<InsigniaRiesgo r={riesgosPedidos[o.id]} />{" "}
-                        <SelectorMetodoPago value={o.metodo_pago} onChange={v => cambiarMetodoPago(o.id, v)} style={{ marginTop: 4 }} />
+                        {!esEmpacador && <SelectorMetodoPago value={o.metodo_pago} onChange={v => cambiarMetodoPago(o.id, v)} style={{ marginTop: 4 }} />}
                         {" "}
                         {o.creado_por_admin
                           ? <span style={{ display: "inline-block", marginTop: 4, background: GRAY, color: GRAY3, fontSize: 10, fontWeight: 800, padding: "2px 7px", borderRadius: 6 }}>MANUAL</span>
@@ -15495,7 +15510,7 @@ function AdminView() {
                         <InsigniaCaja codigos={codigosMismaCaja(o)} />
                       </div>
                       <div style={{ textAlign: "right" }}>
-                        <div style={{ fontWeight: 900, fontSize: 18 }}>{money(o.total)}</div>
+                        {!esEmpacador && <div style={{ fontWeight: 900, fontSize: 18 }}>{money(o.total)}</div>}
                         <div style={{ marginTop: 4 }}><StatusBadge index={o.estado} retiro={o.retiro_local} /></div>
                       </div>
                     </div>
@@ -15552,14 +15567,14 @@ function AdminView() {
                       <button onClick={() => abrirConDatosFrescos(setFacturaImagen, o)} style={{ background: "none", color: RED, border: `1.5px solid ${RED}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
                         <ImageIcon size={16} /> Factura
                       </button>
-                      {o.tipo !== "cotizacion" && !retornosDePedido(retornos, o).some(r => r.tipo_retorno === "total") && (
+                      {!esEmpacador && o.tipo !== "cotizacion" && !retornosDePedido(retornos, o).some(r => r.tipo_retorno === "total") && (
                         <button onClick={() => setPedidoARetornar(o)} style={{ background: "none", color: BLACK, border: `1.5px solid ${BLACK}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
                           <RefreshCw size={16} /> Retornar
                         </button>
                       )}
-                      <button onClick={() => setPedidoAEliminar(o)} title="Eliminar" style={{ background: "none", color: RED, border: `1.5px solid ${RED}`, borderRadius: 10, padding: "12px 14px", cursor: "pointer", display: "inline-flex", alignItems: "center" }}>
+                      {!esEmpacador && <button onClick={() => setPedidoAEliminar(o)} title="Eliminar" style={{ background: "none", color: RED, border: `1.5px solid ${RED}`, borderRadius: 10, padding: "12px 14px", cursor: "pointer", display: "inline-flex", alignItems: "center" }}>
                         <Trash2 size={16} />
-                      </button>
+                      </button>}
                     </div>
                   </div>
                 ))}
@@ -18037,7 +18052,7 @@ function AdminView() {
                           <td style={S.td}>{m.telefono || "-"}</td>
                           <td style={S.td}>
                             <span style={{ fontSize: 11, fontWeight: 800, padding: "3px 10px", borderRadius: 12, background: m.rol === "admin" ? "#FFD9DB" : "#FFF3CD", color: m.rol === "admin" ? RED : "#856404" }}>
-                              {m.rol === "admin" ? "Administrador" : m.rol === "operador" ? "Operador" : "Admin (antiguo)"}
+                              {m.rol === "admin" ? "Administrador" : m.rol === "operador" ? "Operador" : m.rol === "empacador" ? "Empacador" : "Admin (antiguo)"}
                             </span>
                           </td>
                           <td style={S.td}>
@@ -18066,7 +18081,7 @@ function AdminView() {
                           <div style={{ fontSize: 12, color: GRAY3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.email}</div>
                         </div>
                         <span style={{ fontSize: 11, fontWeight: 800, padding: "3px 10px", borderRadius: 12, background: m.rol === "admin" ? "#FFD9DB" : "#FFF3CD", color: m.rol === "admin" ? RED : "#856404", flexShrink: 0 }}>
-                          {m.rol === "admin" ? "Admin" : m.rol === "operador" ? "Operador" : "Admin"}
+                          {m.rol === "admin" ? "Admin" : m.rol === "operador" ? "Operador" : m.rol === "empacador" ? "Empacador" : "Admin"}
                         </span>
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 12, paddingTop: 12, borderTop: `1px solid ${GRAY2}`, fontSize: 12, color: GRAY3 }}>
