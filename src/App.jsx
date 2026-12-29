@@ -29,6 +29,7 @@ import {
 // ese código de más (es casi el 40% de todo el sitio).
 const AdminView = lazy(() => import("./AdminView.jsx"));
 const CrmView = lazy(() => import("./CrmView.jsx"));
+const MensajeroView = lazy(() => import("./MensajeroView.jsx"));
 const CheckoutView = lazy(() => import("./VistasTienda.jsx").then(m => ({ default: m.CheckoutView })));
 const DashboardView = lazy(() => import("./VistasTienda.jsx").then(m => ({ default: m.DashboardView })));
 const LegalPageView = lazy(() => import("./VistasTienda.jsx").then(m => ({ default: m.LegalPageView })));
@@ -612,6 +613,7 @@ function NavBar() {
           <span key={v} onClick={() => setView(v)} className={"oft-nav-link" + (view === v ? " on" : "")}>{txt}</span>
         ))}
         {user && <span onClick={() => setView("dashboard")} className={"oft-nav-link" + (view === "dashboard" ? " on" : "")}>Mi Cuenta</span>}
+        {user?.es_mensajero && !user?.es_admin && <span onClick={() => setView("mensajero")} className={"oft-nav-link" + (view === "mensajero" ? " on" : "")}>Entregas</span>}
         {user?.es_admin && <span onClick={() => setView("admin")} className={"oft-nav-link" + (view === "admin" ? " on" : "")}>Admin</span>}
         {(user?.es_admin || user?.rol === "operador") && user?.rol !== "empacador" && <span onClick={() => setView("crm")} className={"oft-nav-link" + (view === "crm" ? " on" : "")}>CRM{crmPendientes > 0 && <span title={crmPendientes + (crmPendientes === 1 ? " chat por responder" : " chats por responder")} style={{ background: RED, color: WHITE, borderRadius: 9, fontSize: 10, fontWeight: 800, minWidth: 16, height: 16, padding: "0 5px", display: "inline-flex", alignItems: "center", justifyContent: "center", marginLeft: 6, verticalAlign: "middle", lineHeight: 1, boxSizing: "border-box" }}>{crmPendientes > 99 ? "99+" : crmPendientes}</span>}</span>}
       </div>
@@ -3540,6 +3542,8 @@ export default function App() {
   }, [user]);
   // El empacador entra directo a su módulo (pedidos por empacar y despacho) al iniciar sesión
   useEffect(() => { if (user?.rol === "empacador") setView("admin"); /* eslint-disable-next-line */ }, [user?.email, user?.rol]);
+  // El mensajero (delivery) entra directo a su pantalla de fotos de guías
+  useEffect(() => { if (user?.es_mensajero && !user?.es_admin) setView("mensajero"); /* eslint-disable-next-line */ }, [user?.email, user?.es_mensajero]);
   const [showLogin, setShowLogin] = useState(false);
   const [showRegister, setShowRegister] = useState(false);
   const [registerPrefill, setRegisterPrefill] = useState(null); // datos para rellenar el registro (ej. al terminar una compra de invitado)
@@ -4448,6 +4452,15 @@ export default function App() {
           {view === "pago-resultado" && <PagoResultadoView />}
           {view === "dashboard" && user && <DashboardView />}
         </Suspense>
+        {view === "mensajero" && user?.es_mensajero && !user?.es_admin && (
+          <Suspense fallback={
+            <div style={{ ...S.section, textAlign: "center", padding: "80px 24px" }}>
+              <RefreshCw size={32} color={GRAY3} className="spin" style={{ margin: "0 auto 12px" }} />
+            </div>
+          }>
+            <MensajeroView />
+          </Suspense>
+        )}
         {view === "admin" && user?.es_admin && (
           <Suspense fallback={
             <div style={{ ...S.section, textAlign: "center", padding: "80px 24px" }}>
