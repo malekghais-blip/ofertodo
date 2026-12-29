@@ -13128,6 +13128,37 @@ function GuiasPanel({ esAdminCompleto }) {
     const d = await llamarProcesarGuia(g.id, "enviar");
     if (!d.ok) throw new Error(d.error || "No se pudo enviar");
   }, "Guía enviada al cliente por WhatsApp");
+  // Envío manual (el que se usa hoy): abre WhatsApp con el mensaje listo; la foto se adjunta a mano.
+  const abrirWhatsApp = async (g) => {
+    try {
+      const r = await sb.get("pedidos", `?select=codigo,nombre_cliente,telefono,empresa_envio_nombre&id=eq.${g.pedido_id}&limit=1`);
+      const p = Array.isArray(r) ? r[0] : null;
+      if (!p) { showToast("No se encontró el pedido"); return; }
+      let tel = String(p.telefono || "").replace(/\D/g, "");
+      if (tel.length === 8) tel = "507" + tel;
+      if (!tel) { showToast("Este pedido no tiene número de WhatsApp del cliente"); return; }
+      const nombre = (p.nombre_cliente || "Cliente").trim();
+      const transp = g.transportadora || p.empresa_envio_nombre || "";
+      const guiaTxt = g.numero_guia ? ` (guía ${g.numero_guia})` : "";
+      const msg = `¡Hola ${nombre}! 🚚\n\nTu pedido *${p.codigo}* ha sido *enviado* 📨\n\nTe adjuntamos la foto de tu guía${transp ? ` de ${transp}` : ""}${guiaTxt} para que puedas darle seguimiento.\n\n¡Gracias por comprar en Ofertodo! ❤️`;
+      window.open(`https://wa.me/${tel}?text=${encodeURIComponent(msg)}`, "_blank");
+    } catch (_e) { showToast("No se pudo abrir WhatsApp"); }
+  };
+  const descargarFoto = async (g) => {
+    const url = fotos[g.foto_path];
+    if (!url) { showToast("La foto todavía está cargando"); return; }
+    try {
+      const blob = await (await fetch(url)).blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `guia-${g.pedido_codigo || g.id.slice(0, 8)}.jpg`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    } catch (_e) { window.open(url, "_blank"); }
+  };
+  const marcarEnviada = (g) => correr(g.id, async () => {
+    await rpcConReintento("guia_marcar_enviada", { p_id: g.id }, { soloTimeout: true });
+  }, "Guía marcada como enviada");
   const desasignar = (g) => correr(g.id, async () => { await rpcConReintento("guia_desasignar", { p_id: g.id }, { soloTimeout: true }); }, "Guía desasignada");
   const descartar = (g) => { if (!window.confirm("¿Descartar esta foto? No se enviará a ningún cliente.")) return; correr(g.id, async () => { await rpcConReintento("guia_descartar", { p_id: g.id }, { soloTimeout: true }); }, "Foto descartada"); };
   const reprocesar = (g) => correr(g.id, async () => {
@@ -13161,13 +13192,13 @@ function GuiasPanel({ esAdminCompleto }) {
         <div>
           <h2 style={{ fontSize: 22, fontWeight: 800, margin: 0, display: "flex", alignItems: "center", gap: 8 }}><Truck size={22} color={RED} /> Guías de envío</h2>
           <p style={{ fontSize: 13, color: GRAY3, margin: "4px 0 0", maxWidth: 560 }}>
-            El mensajero sube la foto de cada guía. El sistema reconoce de qué cliente es y se la envía por WhatsApp. Si no está seguro, queda aquí para que la asignes con un clic.
+            El mensajero sube la foto de cada guía y el sistema reconoce de qué cliente es. Aquí abres WhatsApp con el mensaje listo, adjuntas la foto y marcas la guía como enviada. Si el sistema no está seguro, la asignas con un clic.
           </p>
         </div>
         {esAdminCompleto && auto !== null && (
           <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 700, cursor: "pointer", background: GRAY, padding: "8px 12px", borderRadius: 10 }}>
             <input type="checkbox" checked={auto} onChange={e => cambiarAuto(e.target.checked)} />
-            Enviar sola al cliente cuando el sistema esté seguro
+            Envío automático por WhatsApp API (apagado: se envía a mano)
           </label>
         )}
       </div>
@@ -13250,7 +13281,14 @@ function GuiasPanel({ esAdminCompleto }) {
 
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
                     {g.pedido_id && ["asignada", "error_envio"].includes(g.estado) && (
-                      <button disabled={ocupado} onClick={() => enviar(g)} className="oft-btn-press" style={{ ...S.btnRed, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><Send size={14} /> {g.estado === "error_envio" ? "Reintentar envío" : "Enviar al cliente"}</button>
+                      <>
+                        <button disabled={ocupado} onClick={() => abrirWhatsApp(g)} className="oft-btn-press" style={{ ...S.btnRed, background: "#25D366", padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><MessageCircle size={14} /> Abrir WhatsApp</button>
+                        <button disabled={ocupado} onClick={() => descargarFoto(g)} className="oft-btn-press" style={{ ...S.btnOutline, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><Download size={14} /> Descargar foto</button>
+                        <button disabled={ocupado} onClick={() => marcarEnviada(g)} className="oft-btn-press" style={{ ...S.btnBlack, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><CheckCircle2 size={14} /> Marcar como enviada</button>
+                      </>
+                    )}
+                    {auto === true && g.pedido_id && ["asignada", "error_envio"].includes(g.estado) && (
+                      <button disabled={ocupado} onClick={() => enviar(g)} className="oft-btn-press" style={{ ...S.btnRed, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><Send size={14} /> {g.estado === "error_envio" ? "Reintentar envío automático" : "Enviar automático"}</button>
                     )}
                     {g.pedido_id && ["asignada", "error_envio"].includes(g.estado) && (
                       <button disabled={ocupado} onClick={() => desasignar(g)} className="oft-btn-press" style={{ ...S.btnOutline, padding: "8px 14px", fontSize: 13 }}>Cambiar pedido</button>
