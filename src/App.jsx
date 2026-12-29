@@ -1,4 +1,4 @@
-import { useState, useEffect, useLayoutEffect, useRef, lazy, Suspense } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, memo, lazy, Suspense } from "react";
 import { createPortal } from "react-dom";
 import {
   ShoppingCart, Search, Trash2, MessageCircle, X, Package, CheckCircle2,
@@ -359,6 +359,31 @@ function actualizarSEO({ title, description, image, url, productoParaSchema }) {
   return () => { document.title = tituloAnterior; };
 }
 
+// ── Carga progresiva de listas largas ──────────────────────────────────────────────
+// Dibujar de golpe los cientos de productos/ofertas hacía lento cada cambio de página (Inicio → Catálogo → Ofertas).
+// Ahora se dibuja un primer lote y, al acercarse al final de la pantalla, se agrega el siguiente (el cliente no nota el corte).
+function useLoteProgresivo(total, lote, claveReinicio, inicial) {
+  const [n, setN] = useState(() => Math.max(lote, inicial || 0));
+  const centinela = useRef(null);
+  const primera = useRef(true);
+  useEffect(() => {
+    if (primera.current) { primera.current = false; return; }
+    setN(lote);
+  }, [claveReinicio]);
+  useEffect(() => {
+    if (n >= total) return undefined;
+    const el = centinela.current;
+    if (!el) return undefined;
+    if (typeof IntersectionObserver === "undefined") { setN(total); return undefined; } // navegador viejo: se muestra todo como antes
+    const io = new IntersectionObserver((entradas) => {
+      if (entradas.some(e => e.isIntersecting)) setN(x => Math.min(total, x + lote));
+    }, { rootMargin: "1100px 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [n, total, lote]);
+  return [n, centinela];
+}
+
 function agruparPorFlexPack(productos) {
   const yaColocados = new Set();
   const resultado = [];
@@ -385,6 +410,8 @@ function agruparPorFlexPack(productos) {
 // grupo solo si TODOS sus productos son de ese mismo grupo.
 // Oferta a la que debe ir la página de Ofertas al abrirse desde el catálogo (id de la oferta + su campaña)
 let destinoOferta = null;
+// Última vez que se leyeron las campañas/ofertas: al entrar a "Ofertas" no se vuelven a pedir si fue hace menos de 1 minuto
+let ultimaCargaOfertas = 0;
 
 function agruparOfertasPorFlexPack(ofertas) {
   const grupoDe = (info) => {
@@ -696,6 +723,7 @@ function PromoCarousel({ banners }) {
   const { setView, setCatalogCat, setQuickView, products, categories } = useApp();
   const [indice, setIndice] = useState(0);
   const [pausado, setPausado] = useState(false);
+  const [bannersVistos, setBannersVistos] = useState(() => new Set([0, 1])); // solo se descargan la foto actual y la siguiente
   const touchStartX = useRef(null);
 
   const activos = [...banners].filter(b => b.activo).sort((a, b) => (a.orden || 0) - (b.orden || 0));
@@ -704,6 +732,14 @@ function PromoCarousel({ banners }) {
   useEffect(() => {
     if (indice >= total) setIndice(0);
   }, [total]);
+
+  useEffect(() => {
+    if (total < 1) return;
+    setBannersVistos(prev => {
+      const n = new Set(prev); n.add(indice); n.add((indice + 1) % total);
+      return n.size === prev.size ? prev : n;
+    });
+  }, [indice, total]);
 
   useEffect(() => {
     if (total <= 1 || pausado) return;
@@ -748,7 +784,7 @@ function PromoCarousel({ banners }) {
       <div className="oft-carousel-track" style={{ transform: `translateX(-${indice * 100}%)` }} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
         {activos.map((b, idxB) => (
           <div key={b.id} className="oft-carousel-slide" onClick={() => irAlDestino(b)} role="button" tabIndex={0}>
-            <img src={imagenOptimizada(b.imagen_url, 1400)} alt={b.titulo || "Promoción"} loading={idxB === 0 ? "eager" : "lazy"} fetchpriority={idxB === 0 ? "high" : "auto"} decoding="async" />
+            <img src={(idxB === 0 || bannersVistos.has(idxB)) ? imagenOptimizada(b.imagen_url, 1400) : undefined} alt={b.titulo || "Promoción"} loading={idxB === 0 ? "eager" : "lazy"} fetchpriority={idxB === 0 ? "high" : "auto"} decoding="async" />
             {(b.titulo || b.subtitulo) && (
               <div className="oft-carousel-caption">
                 {b.titulo && <div className="oft-carousel-title">{b.titulo}</div>}
@@ -783,6 +819,7 @@ function HomeView() {
   );
   const [catSheetAbierto, setCatSheetAbierto] = useState(false);
   const [grupoInicialSheet, setGrupoInicialSheet] = useState(null);
+  const [destVisibles, centinelaDest] = useLoteProgresivo(featured.length, 12, "destacados");
 
   // Solo muestra grupos que de verdad tengan categorías adentro
   const gruposConCategorias = gruposCategorias.filter(g => categories.some(c => c.grupo_id === g.id));
@@ -865,12 +902,13 @@ function HomeView() {
         <div className="oft-section" style={S.section}>
           <div className="oft-sec-head"><span /><div><h2>Productos destacados</h2><p>Lo más pedido por nuestros clientes</p></div></div>
           <div className="oft-prod-grid" style={S.prodGrid}>
-            {featured.map((p, i) => (
-              <div key={p.id} className="oft-prod-anim" style={{ animationDelay: `${Math.min(i * 0.08, 0.5)}s`, height: "100%" }}>
+            {featured.slice(0, destVisibles).map((p, i) => (
+              <div key={p.id} className="oft-prod-anim" style={{ animationDelay: `${i < 12 ? Math.min(i * 0.08, 0.5) : 0}s`, height: "100%" }}>
                 <ProductCard product={p} />
               </div>
             ))}
           </div>
+          {destVisibles < featured.length && <div ref={centinelaDest} aria-hidden="true" style={{ height: 1 }} />}
         </div>
       )}
 
@@ -1693,6 +1731,8 @@ function CatalogoView() {
     return () => clearTimeout(t);
   }, [search, categoriaSugerida]);
 
+  const [visibles, centinelaCat] = useLoteProgresivo(filtered.length, 24, catFilter + "|" + search);
+
   if (loading) return <Spinner />;
 
   return (
@@ -1730,13 +1770,16 @@ function CatalogoView() {
       )}
       {filtered.length === 0
         ? <div style={{ textAlign: "center", padding: "60px 0", color: GRAY3 }}><Search size={48} strokeWidth={1.3} style={{ margin: "0 auto 12px" }} /><p>No se encontraron productos</p></div>
-        : <div key={catFilter + "-" + search} className="oft-prod-grid" style={S.prodGrid}>
-            {filtered.map((p, i) => (
-              <div key={p.id} className="oft-prod-anim" style={{ animationDelay: `${Math.min(i * 0.05, 0.4)}s`, height: "100%" }}>
+        : <>
+          <div key={catFilter + "-" + search} className="oft-prod-grid" style={S.prodGrid}>
+            {filtered.slice(0, visibles).map((p, i) => (
+              <div key={p.id} className="oft-prod-anim" style={{ animationDelay: `${i < 24 ? Math.min(i * 0.05, 0.4) : 0}s`, height: "100%" }}>
                 <ProductCard product={p} />
               </div>
             ))}
           </div>
+          {visibles < filtered.length && <div ref={centinelaCat} aria-hidden="true" style={{ height: 1 }} />}
+        </>
       }
       </div>
     </div>
@@ -2184,7 +2227,21 @@ function FloatingCart() {
 // ═══════════════════════════════════════════════════════════════
 function esc(s) { return String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase(); }
 
-function OfertaCard({ info, delay, vigente, campana }) {
+// Lista de ofertas por lotes: dibuja las primeras y agrega más al acercarse al final (con 180+ ofertas, dibujarlas todas de golpe trababa la página).
+function GrillaOfertas({ lista, vigente, campana }) {
+  // Si el cliente llegó tocando "Oferta" en una tarjeta del catálogo, se dibuja todo (como siempre) para que el salto a esa oferta quede exacto.
+  const [visibles, centinela] = useLoteProgresivo(lista.length, 24, `${lista.length}:${lista[0]?.oferta.id}:${lista[lista.length - 1]?.oferta.id}`, destinoOferta ? lista.length : 0); // se reinicia solo si cambia el filtro/orden, no por una actualización de stock
+  return (
+    <>
+      <div className="oft-of-grid">
+        {lista.slice(0, visibles).map((i, idx) => <OfertaCard key={i.oferta.id} info={i} delay={idx < 24 ? idx : 0} vigente={vigente} campana={campana} />)}
+      </div>
+      {visibles < lista.length && <div ref={centinela} aria-hidden="true" style={{ height: 1 }} />}
+    </>
+  );
+}
+
+const OfertaCard = memo(function OfertaCard({ info, delay, vigente, campana }) {
   const { agregarOfertaAlCarrito, cart, showToast, setQuickView } = useApp();
   // Ropa / calzado (productos con tallas o colores): por ahora se elige talla y color y se consulta por WhatsApp
   const tieneTallas = (p) => p.tiene_tallas && (p.tallas || "").trim();
@@ -2308,7 +2365,7 @@ function OfertaCard({ info, delay, vigente, campana }) {
       </div>
     </div>
   );
-}
+});
 
 // Tiempo de una campaña: cronómetro grande, y si tiene "tiempo extra", el cronómetro pequeño hacia el nuevo fin.
 // fecha_fin es el nuevo fin; fecha_fin_original es el fin normal. Al llegar el fin normal el cronómetro grande
@@ -2412,7 +2469,7 @@ function OfertasView() {
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "instant" });
-    cargarOfertas();
+    if (!campanaActiva || Date.now() - ultimaCargaOfertas > 60000) cargarOfertas(); // ya cargadas hace poco: se muestran al instante
     registrarEvento("ver_ofertas");
     // Si el cliente llegó tocando "Oferta" en una tarjeta del catálogo, baja directo a esa oferta y la resalta un momento
     const d = destinoOferta; destinoOferta = null;
@@ -2442,21 +2499,56 @@ function OfertasView() {
   }, []);
   useEffect(() => { const t = setInterval(() => setAhora(Date.now()), 1000); return () => clearInterval(t); }, []);
 
-  const productosPorId = {};
-  products.forEach(p => { productosPorId[p.id] = p; });
-  // Campañas activas (hasta 2). Con una sola, la página se ve como siempre.
-  const camps = (campanaActiva?.campanas && campanaActiva.campanas.length) ? campanaActiva.campanas : (campanaActiva?.campana ? [campanaActiva.campana] : []);
-  const itemsDe = (c) => (campanaActiva?.items || []).filter(it => camps.length === 1 || it.campana_id === c.id);
-  const datos = camps
-    .map(c => {
+  // Las ofertas se calculan UNA vez (no cada segundo): solo el reloj de la cuenta regresiva cambia cada segundo.
+  const datosBase = useMemo(() => {
+    const productosPorId = {};
+    products.forEach(p => { productosPorId[p.id] = p; });
+    // Campañas activas (hasta 2). Con una sola, la página se ve como siempre.
+    const camps = (campanaActiva?.campanas && campanaActiva.campanas.length) ? campanaActiva.campanas : (campanaActiva?.campana ? [campanaActiva.campana] : []);
+    const itemsDe = (c) => (campanaActiva?.items || []).filter(it => camps.length === 1 || it.campana_id === c.id);
+    return camps.map(c => {
       const todas = itemsDe(c).map(it => ofertaInfo(it, productosPorId, campanaActiva.combos)).filter(Boolean);
-      return { c, todas, maxPct: todas.reduce((m, i) => Math.max(m, i.pct), 0), t: tiempoCampana(c, ahora) };
-    })
-    .filter(d => d.t.vigente);
+      return { c, todas, maxPct: todas.reduce((m, i) => Math.max(m, i.pct), 0) };
+    });
+  }, [campanaActiva, products]);
+  const datos = datosBase.map(d => ({ ...d, t: tiempoCampana(d.c, ahora) })).filter(d => d.t.vigente);
   const dual = datos.length >= 2;
   // Con dos campañas activas solo se ven las 2 portadas; las ofertas aparecen al elegir una.
   const elegida = dual && campSel !== null && datos.some(d => String(d.c.id) === String(campSel)) ? datos.find(d => String(d.c.id) === String(campSel)) : null;
   const soloPortadas = dual && !elegida;
+
+  // Cada campaña con sus ofertas ya filtradas/ordenadas. Se recalcula solo cuando cambia algo de verdad
+  // (búsqueda, orden, tipo, campaña elegida o productos), no con el reloj de cada segundo.
+  const nq = esc(q).trim();
+  const vigKey = datos.map(d => d.c.id).join(",");
+  const elegidaId = elegida ? elegida.c.id : null;
+  const bloquesBase = useMemo(() => {
+    const vigentes = new Set(vigKey ? vigKey.split(",") : []);
+    const coincide = (i) => {
+      if (!nq) return true;
+      const texto = esc([i.titulo, i.oferta.descripcion, i.oferta.etiqueta, ...i.lineas.flatMap(l => [l.product.nombre, l.product.referencia])].join(" "));
+      return nq.split(/\s+/).every(w => texto.includes(w));
+    };
+    const ordenar = (arr) => {
+      const a = [...arr];
+      if (orden === "descuento") a.sort((x, y) => y.pct - x.pct);
+      else if (orden === "menor") a.sort((x, y) => x.precioOferta - y.precioOferta);
+      else if (orden === "mayor") a.sort((x, y) => y.precioOferta - x.precioOferta);
+      return agruparOfertasPorFlexPack(a);
+    };
+    return datosBase
+      .filter(d => vigentes.has(String(d.c.id)))
+      .filter(d => !dual || (elegidaId != null && d.c.id === elegidaId))
+      .map(d => {
+        const filtradas = d.todas.filter(i => coincide(i) && (tipo === "todo" || i.oferta.tipo === tipo));
+        return {
+          ...d,
+          detal: ordenar(filtradas.filter(i => i.oferta.seccion === "detal")),
+          mayor: ordenar(filtradas.filter(i => i.oferta.seccion === "mayor")),
+        };
+      });
+  }, [datosBase, vigKey, dual, elegidaId, nq, tipo, orden]);
+  const bloques = bloquesBase.map(b => ({ ...b, t: (datos.find(d => d.c.id === b.c.id) || {}).t }));
 
   if (loading && !campanaActiva) return <Spinner />;
 
@@ -2477,30 +2569,6 @@ function OfertasView() {
   const t1 = prim.t;
   const maxPct = prim.maxPct;
   const todasLasOfertas = datos.flatMap(d => d.todas);
-  const nq = esc(q).trim();
-  const coincide = (i) => {
-    if (!nq) return true;
-    const texto = esc([i.titulo, i.oferta.descripcion, i.oferta.etiqueta, ...i.lineas.flatMap(l => [l.product.nombre, l.product.referencia])].join(" "));
-    return nq.split(/\s+/).every(w => texto.includes(w));
-  };
-  const ordenar = (arr) => {
-    const a = [...arr];
-    if (orden === "descuento") a.sort((x, y) => y.pct - x.pct);
-    else if (orden === "menor") a.sort((x, y) => x.precioOferta - y.precioOferta);
-    else if (orden === "mayor") a.sort((x, y) => y.precioOferta - x.precioOferta);
-    return agruparOfertasPorFlexPack(a);
-  };
-  // Cada campaña con sus ofertas ya filtradas/ordenadas
-  const bloques = datos
-    .filter(d => !dual || (elegida && d.c.id === elegida.c.id))
-    .map(d => {
-      const filtradas = d.todas.filter(i => coincide(i) && (tipo === "todo" || i.oferta.tipo === tipo));
-      return {
-        ...d,
-        detal: ordenar(filtradas.filter(i => i.oferta.seccion === "detal")),
-        mayor: ordenar(filtradas.filter(i => i.oferta.seccion === "mayor")),
-      };
-    });
   const baseChips = dual ? (elegida ? elegida.todas : []) : todasLasOfertas;
   const cntDetal = baseChips.filter(i => i.oferta.seccion === "detal").length;
   const cntMayor = baseChips.filter(i => i.oferta.seccion === "mayor").length;
@@ -2525,9 +2593,7 @@ function OfertasView() {
         <div><h2>{titulo}</h2><p>{sub}</p></div>
         <em>{lista.length} {lista.length === 1 ? "oferta" : "ofertas"}</em>
       </div>
-      <div className="oft-of-grid">
-        {lista.map((i, idx) => <OfertaCard key={i.oferta.id} info={i} delay={idx} vigente={vig} campana={camp} />)}
-      </div>
+      <GrillaOfertas lista={lista} vigente={vig} campana={camp} />
     </div>
   );
 
@@ -3545,6 +3611,7 @@ export default function App() {
   const [campanaActiva, setCampanaActiva] = useState(null); // { campana, items, combos } | null
   const cargarOfertas = async () => {
     try {
+      ultimaCargaOfertas = Date.now();
       // Pueden estar activas hasta 2 campañas a la vez (ej. Black Month + Día de la Madre).
       // `campana` = la principal (la que termina primero), `campanas` = todas las vigentes, `items` = ofertas de todas.
       const cs = (await sb.get("campanas_ofertas", "?activa=eq.true&limit=4")) || [];
