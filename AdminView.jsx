@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo, Fragment } from "react";
 import { createPortal } from "react-dom";
 import {
   ShoppingCart, Search, Trash2, MessageCircle, X, Package, CheckCircle2,
@@ -9,7 +9,7 @@ import {
   TrendingUp, Wallet, ShoppingBag, Pencil as PencilIcon, Save,
   Building2, MapPin as MapPinIcon, Send, FilePlus, Download, FileText, Receipt,
   Calendar as CalendarIcon, Eye, EyeOff, Share2, AlertTriangle, ChevronRight,
-  ArrowUpRight, ArrowDownRight, MousePointerClick, Target, Printer, Boxes, GitMerge, Droplets
+  ArrowUpRight, ArrowDownRight, MousePointerClick, Target, Printer, Boxes, GitMerge, Droplets, Timer, ScanLine, Camera, Undo2
 } from "lucide-react";
 import {
   BLACK, CategoryIcon, ChipAdder, ClienteFormModal, CrearPedidoView, SelectorColores,
@@ -18,7 +18,8 @@ import {
   Spinner, StatusBadge, WHITE, comprimirImagen, estadosDe,
   imagenOptimizada, resolverAreaVenta, sb, useApp, useLockBodyScroll, useRefrescoPeriodico,
   agregarCanvasComoPaginasPdf, ofertaInfo, precioNormalPiezas, piezasDePresentacion, presUnitPrice, idVisitante,
-  normalizarEnvioPerfumes, METODOS_PAGO, BadgeMetodoPago, stockWeb, asegurarLibsPdf, ModalElegirPresentacion, EtiquetaReservadas,
+  normalizarEnvioPerfumes, METODOS_PAGO, BadgeMetodoPago, stockWeb, stockParaReservar, asegurarLibsPdf, LetraChicaEnvio, ModalElegirPresentacion, EtiquetaReservadas, ofertasVigentesDeProducto,
+  OtraPersonaBloque, PersonaRecibeCampos, personaVacia, validarPersonaRecibe, destinatarioDe, useEnvioPerfumes, envioPerfumesAplica,
 } from "./shared.jsx";
 import { useCambiosEnVivo } from "./clienteEnVivo.jsx";
 
@@ -253,6 +254,7 @@ function OrderImageModal({ order, onClose }) {
                 ? "Esta cotización es válida por 7 días. Los precios pueden variar según disponibilidad."
                 : "¡Gracias por tu compra! El pago se coordina por WhatsApp."}
               <br />Ofertodo · Distribuidora · Panamá
+              <LetraChicaEnvio />
             </div>
           </div>
         </div>
@@ -610,7 +612,7 @@ function EquipoFormModal({ onClose, onSaved, showToast }) {
         showToast("Error: " + (data.error || "no se pudo crear"));
       } else {
         onSaved(data.usuario);
-        showToast(`${form.rol === "admin" ? "Administrador" : "Operador"} agregado al equipo`);
+        showToast(`${form.rol === "admin" ? "Administrador" : form.rol === "empacador" ? "Empacador" : "Operador"} agregado al equipo`);
         onClose();
       }
     } catch(e) {
@@ -643,7 +645,7 @@ function EquipoFormModal({ onClose, onSaved, showToast }) {
 
         <label style={S.label}>Función</label>
         <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
-          {[["admin", "Administrador", "Módulo completo"], ["operador", "Operador", "Acceso limitado"]].map(([val, label, sub]) => (
+          {[["admin", "Administrador", "Módulo completo"], ["operador", "Operador", "Acceso limitado"], ["empacador", "Empacador", "Pedidos y despacho"]].map(([val, label, sub]) => (
             <button
               key={val} type="button" onClick={() => setForm({ ...form, rol: val })}
               className="oft-btn-press"
@@ -655,6 +657,11 @@ function EquipoFormModal({ onClose, onSaved, showToast }) {
           ))}
         </div>
 
+        {form.rol === "empacador" && (
+          <div style={{ background: GRAY, borderRadius: 10, padding: 12, fontSize: 12, color: GRAY3, marginBottom: 16 }}>
+            El empacador (encargado de empacar y despachar) solo verá los pedidos pendientes por empacar (con su guía, etiquetas y factura) y el módulo de Despacho para escanear los paquetes. No verá ventas, clientes, productos, finanzas, CRM ni configuración, y no puede eliminar ni retornar pedidos.
+          </div>
+        )}
         {form.rol === "operador" && (
           <div style={{ background: GRAY, borderRadius: 10, padding: 12, fontSize: 12, color: GRAY3, marginBottom: 16 }}>
             El operador podrá ver: Inicio (ventas del día, pedidos y cotizaciones recientes), Pedidos, Crear pedido/cotización, Retornos, y Clientes (solo crear, no editar). No verá Productos, Categorías, Descuentos, Análisis de Stock, Envíos ni Equipo.
@@ -712,7 +719,7 @@ function PromoverClienteModal({ onClose, onSaved, showToast, users }) {
     try {
       await sb.patch("usuarios", seleccionado.id, { es_admin: true, rol });
       onSaved({ ...seleccionado, es_admin: true, rol });
-      showToast(`${seleccionado.nombre} ahora es ${rol === "admin" ? "Administrador" : "Operador"}`);
+      showToast(`${seleccionado.nombre} ahora es ${rol === "admin" ? "Administrador" : rol === "empacador" ? "Empacador" : "Operador"}`);
       onClose();
     } catch(e) {
       showToast("Error: " + (e.message || "no se pudo actualizar"));
@@ -760,6 +767,7 @@ function PromoverClienteModal({ onClose, onSaved, showToast, users }) {
             <label style={S.label}>Función</label>
             <select style={S.input} value={rol} onChange={e => setRol(e.target.value)}>
               <option value="operador">Operador</option>
+              <option value="empacador">Empacador (pedidos y despacho)</option>
               <option value="admin">Administrador</option>
             </select>
           </>
@@ -957,11 +965,134 @@ function InsigniaCotizacion({ o }) {
 }
 
 // ═══════════════════════════════════════════════════════════════
+//  ABONOS DE UNA RESERVA / COTIZACIÓN
+//  Lo que el cliente ya pagó (completo o por partes) antes de que llegue la mercancía.
+//  Es solo un registro para el equipo: no toca Finanzas, Odoo ni el stock. Un abono nunca
+//  se borra: si hubo un error se anula y queda en el historial.
+// ═══════════════════════════════════════════════════════════════
+const METODOS_RESERVA_ABONO = [["yappy", "Yappy"], ["efectivo", "Efectivo"], ["transferencia", "Transferencia"], ["tarjeta", "Tarjeta"], ["otro", "Otro"]];
+const usd2 = (n) => "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function AbonosPedido({ pedido, onCambio }) {
+  const [lista, setLista] = useState(null); // null = cargando · "error" = no se pudo leer
+  const [abierto, setAbierto] = useState(false);
+  const [verHistorial, setVerHistorial] = useState(false);
+  const [monto, setMonto] = useState("");
+  const [metodo, setMetodo] = useState("yappy");
+  const [nota, setNota] = useState("");
+  const [guardando, setGuardando] = useState(false);
+
+  const cargar = async () => {
+    try {
+      const r = await sb.get("reserva_abonos", `?pedido_id=eq.${pedido.id}&order=created_at.asc&select=id,monto,metodo,nota,fecha,anulado,created_at`);
+      setLista(Array.isArray(r) ? r : []);
+    } catch (e) { setLista("error"); }
+  };
+  useEffect(() => { cargar(); }, [pedido.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (lista === null) return <div style={{ marginTop: 8, fontSize: 11.5, color: GRAY3 }}>Cargando abonos…</div>;
+  if (lista === "error") return <div style={{ marginTop: 8, fontSize: 11.5, color: GRAY3 }}>No se pudieron cargar los abonos de esta reserva.</div>;
+
+  const activos = lista.filter(a => !a.anulado);
+  const pagado = Math.round(activos.reduce((s, a) => s + Number(a.monto || 0), 0) * 100) / 100;
+  const total = Number(pedido.total) || 0;
+  const saldo = Math.round((total - pagado) * 100) / 100;
+  const etiquetaMetodo = (m) => (METODOS_RESERVA_ABONO.find(x => x[0] === m) || [m, m])[1];
+
+  let chip;
+  if (pagado <= 0) chip = { t: "Sin abonos", bg: "#F1F1F1", c: "#666" };
+  else if (saldo > 0.004) chip = { t: `Abonó ${usd2(pagado)} · Faltan ${usd2(saldo)}`, bg: "#FEF3C7", c: "#92400E" };
+  else if (saldo < -0.004) chip = { t: `Pagó ${usd2(pagado)} · Saldo a favor ${usd2(-saldo)}`, bg: "#EDE9FE", c: "#5B21B6" };
+  else chip = { t: `Pagado completo · ${usd2(pagado)}`, bg: "#D4EDDA", c: "#155724" };
+
+  const guardar = async () => {
+    const m = Math.round(Number(String(monto).replace(",", ".")) * 100) / 100;
+    if (!(m > 0)) { alert("Escribe cuánto pagó el cliente (más de $0)."); return; }
+    if (m > saldo + 0.005) { alert(`El abono (${usd2(m)}) es mayor que lo que falta por cobrar (${usd2(Math.max(0, saldo))}).`); return; }
+    setGuardando(true);
+    try {
+      await sb.post("reserva_abonos", { pedido_id: pedido.id, monto: m, metodo, nota: nota.trim() || null });
+      setMonto(""); setNota(""); setAbierto(false);
+      await cargar();
+      if (onCambio) onCambio();
+    } catch (e) {
+      alert("No se pudo guardar el abono: " + String(e.message || e).slice(0, 220));
+    } finally { setGuardando(false); }
+  };
+  const anular = async (a) => {
+    if (!confirm(`¿Anular el abono de ${usd2(a.monto)} (${etiquetaMetodo(a.metodo)})?\n\nQuedará en el historial como anulado y el saldo se recalcula.`)) return;
+    try { await sb.patch("reserva_abonos", a.id, { anulado: true }); await cargar(); if (onCambio) onCambio(); }
+    catch (e) { alert("No se pudo anular el abono: " + String(e.message || e).slice(0, 220)); }
+  };
+
+  const btn = { background: "none", border: `1.5px solid ${BLACK}`, color: BLACK, borderRadius: 8, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer" };
+  const inp = { border: `1.5px solid ${GRAY2}`, borderRadius: 8, padding: "7px 9px", fontSize: 13, background: WHITE, minWidth: 0 };
+  return (
+    <div style={{ marginTop: 8, background: "#F8FAFC", border: `1px solid ${GRAY2}`, borderRadius: 10, padding: "9px 10px" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <span style={{ background: chip.bg, color: chip.c, fontSize: 11.5, fontWeight: 800, padding: "3px 9px", borderRadius: 8 }}>{chip.t}</span>
+        <span style={{ flex: 1 }} />
+        {saldo > 0.004 && !abierto && <button onClick={() => { setAbierto(true); setMonto(String(saldo.toFixed(2))); }} style={btn}>+ Registrar abono</button>}
+        {lista.length > 0 && <button onClick={() => setVerHistorial(v => !v)} style={{ ...btn, border: `1.5px solid ${GRAY2}`, color: GRAY3, fontWeight: 600 }}>{verHistorial ? "Ocultar" : "Historial"} ({lista.length})</button>}
+      </div>
+      {abierto && (
+        <div style={{ marginTop: 8, display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          <input style={{ ...inp, width: 90 }} inputMode="decimal" placeholder="Monto $" value={monto} onChange={e => setMonto(e.target.value.replace(",", "."))} autoFocus />
+          <select style={inp} value={metodo} onChange={e => setMetodo(e.target.value)}>
+            {METODOS_RESERVA_ABONO.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+          <input style={{ ...inp, flex: 1, minWidth: 120 }} placeholder="Nota (opcional)" value={nota} onChange={e => setNota(e.target.value)} maxLength={120} />
+          <button onClick={() => setMonto(String(saldo.toFixed(2)))} style={{ ...btn, border: `1.5px solid ${GRAY2}`, color: GRAY3, fontWeight: 600 }}>Todo el saldo ({usd2(saldo)})</button>
+          <button onClick={guardar} disabled={guardando} style={{ ...btn, background: guardando ? GRAY2 : RED, border: "none", color: guardando ? GRAY3 : WHITE }}>{guardando ? "Guardando…" : "Guardar abono"}</button>
+          <button onClick={() => { setAbierto(false); setMonto(""); setNota(""); }} disabled={guardando} style={{ ...btn, border: `1.5px solid ${GRAY2}`, color: GRAY3, fontWeight: 600 }}>Cancelar</button>
+        </div>
+      )}
+      {verHistorial && lista.length > 0 && (
+        <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 4 }}>
+          {lista.map(a => (
+            <div key={a.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: a.anulado ? "#9CA3AF" : BLACK, textDecoration: a.anulado ? "line-through" : "none" }}>
+              <span style={{ minWidth: 70 }}>{a.fecha ? new Date(a.fecha + "T12:00:00").toLocaleDateString() : ""}</span>
+              <strong>{usd2(a.monto)}</strong>
+              <span>{etiquetaMetodo(a.metodo)}</span>
+              <span style={{ flex: 1, color: GRAY3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{a.nota || ""}</span>
+              {a.anulado ? <span style={{ textDecoration: "none", fontSize: 10.5, fontWeight: 800 }}>ANULADO</span>
+                : <button onClick={() => anular(a)} style={{ background: "none", border: "none", color: "#B91C1C", fontSize: 11.5, fontWeight: 700, cursor: "pointer", padding: 0 }}>Anular</button>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Filtro de cotizaciones/reservas por estado de pago (usa el total abonado de cada una)
+const estadoAbonoDe = (o, abonosMap) => {
+  const pagado = Math.round((Number(abonosMap?.[o.id]) || 0) * 100) / 100;
+  if (pagado <= 0) return "sin";
+  return (Number(o.total) || 0) - pagado > 0.004 ? "parcial" : "pagado";
+};
+function FiltroAbonosChips({ valor, onChange, cuentas }) {
+  const opciones = [["todas", "Todas"], ["parcial", "Con abono (falta saldo)"], ["pagado", "Pagadas completas"], ["sin", "Sin abonos"]];
+  return (
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+      {opciones.map(([k, l]) => {
+        const on = valor === k;
+        return (
+          <button key={k} onClick={() => onChange(k)} style={{ border: `1.5px solid ${on ? BLACK : GRAY2}`, background: on ? BLACK : WHITE, color: on ? WHITE : BLACK, borderRadius: 20, padding: "6px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>
+            {l} <span style={{ opacity: 0.7, fontWeight: 600 }}>({cuentas[k] ?? 0})</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════
 //  EDITAR COTIZACIÓN
 // ═══════════════════════════════════════════════════════════════
 function EditCotizacionModal({ cotizacion, empresas, sucursales, onClose, onSaved, showToast }) {
   useLockBodyScroll();
-  const { products } = useApp();
+  const { products, campanaActiva } = useApp();
   const money = (n) => "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   // Líneas editables (a partir de los items guardados)
   const [lineas, setLineas] = useState(() => (cotizacion.items || []).map(it => ({
@@ -971,6 +1102,7 @@ function EditCotizacionModal({ cotizacion, empresas, sucursales, onClose, onSave
     // de tallas personalizada -- se guardan tal cual venían, para no perderlas al
     // editar solo la cantidad o el precio de una línea ya existente.
     presentacion: it.presentacion || null, distribucion_tallas: it.distribucion_tallas || null,
+    oferta_id: it.oferta_id || null, oferta_unidades: it.oferta_unidades || null,
   })));
   const [cliente, setCliente] = useState({ nombre: cotizacion.nombre_cliente || "", telefono: cotizacion.telefono || "", direccion: cotizacion.direccion || "" });
   const [notas, setNotas] = useState(cotizacion.notas || "");
@@ -997,13 +1129,13 @@ function EditCotizacionModal({ cotizacion, empresas, sucursales, onClose, onSave
   const resultadosBusqueda = busqueda.trim()
     ? products.filter(p => p.activo !== false && (p.nombre + " " + (p.referencia || "")).toLowerCase().includes(busqueda.trim().toLowerCase())).slice(0, 6)
     : [];
-  const agregarProducto = (prod, pres) => {
+  const agregarProducto = (prod, pres, oferta = null) => {
     const unidades = piezasDePresentacion(prod, pres);
     setLineas(prev => {
-      // Si ya está el mismo producto con la misma presentación, suma una unidad más en vez de duplicar la línea
-      const i = prev.findIndex(l => l.producto_id === prod.id && l.nueva && l.presentacion === pres);
+      // Si ya está el mismo producto con la misma presentación (y el mismo precio: oferta o normal), suma una unidad más en vez de duplicar la línea
+      const i = prev.findIndex(l => l.producto_id === prod.id && l.nueva && l.presentacion === pres && (l.oferta_id || null) === (oferta?.id || null));
       if (i >= 0) return prev.map((l, k) => k === i ? { ...l, cantidad: (Number(l.cantidad) || 0) + unidades } : l);
-      return [...prev, { id: null, nueva: true, producto_id: prod.id, nombre: prod.nombre, cantidad: unidades, precio: presUnitPrice(prod, pres), presentacion: pres, distribucion_tallas: null }];
+      return [...prev, { id: null, nueva: true, producto_id: prod.id, nombre: oferta ? `${prod.nombre} (Oferta)` : prod.nombre, cantidad: unidades, precio: oferta ? oferta.precio : presUnitPrice(prod, pres), presentacion: pres, distribucion_tallas: null, oferta_id: oferta?.id || null, oferta_unidades: oferta ? 1 : null }];
     });
     setBusqueda(""); setProductoParaElegir(null);
   };
@@ -1044,7 +1176,7 @@ function EditCotizacionModal({ cotizacion, empresas, sucursales, onClose, onSave
         const p = products.find(x => String(x.id) === String(id));
         if (!p || !p.stock_actualizado_at) continue;
         const deOtros = Math.max(0, (Number(p.piezas_reservadas) || 0) - (antes[id] || 0));
-        const libres = Math.max(0, Number(p.stock || 0) - deOtros);
+        const libres = Math.max(0, stockParaReservar(p) - deOtros); // stock + lo que viene en camino
         if (ahora[id] > libres) conflictos.push(`• ${p.nombre}: la reserva lleva ${ahora[id]} y solo hay ${libres} sin reservar por otros`);
       }
       if (conflictos.length) { alert("No se puede reservar -- no hay suficientes piezas libres:\n\n" + conflictos.join("\n")); return; }
@@ -1071,6 +1203,7 @@ function EditCotizacionModal({ cotizacion, empresas, sucursales, onClose, onSave
             pedido_id: cotizacion.id, producto_id: l.producto_id, nombre_producto: l.nombre,
             cantidad: Number(l.cantidad) || 0, precio_unitario: Number(l.precio) || 0, subtotal: sub,
             presentacion: l.presentacion || null, distribucion_tallas: l.distribucion_tallas || null,
+            ...(l.oferta_id ? { oferta_id: l.oferta_id, oferta_unidades: l.nueva ? Math.max(1, Math.round((Number(l.cantidad) || 0) / unidadesPresentacion(l.presentacion, l.producto_id))) : (l.oferta_unidades || 1) } : {}),
           });
           if (Array.isArray(creado) && creado[0]) nuevosItems.push(creado[0]);
         }
@@ -1079,8 +1212,22 @@ function EditCotizacionModal({ cotizacion, empresas, sucursales, onClose, onSave
         throw errItems;
       }
       for (const v of viejos) { try { if (v.id) await sb.delete("pedido_items", v.id); } catch(e) {} }
-      showToast("Cotización actualizada");
-      onSaved({ ...cotizacion, reservada, reserva_vence: reservada && reservaVence ? reservaVence : null, metodo_pago: metodoPago || null, nombre_cliente: cliente.nombre, telefono: cliente.telefono, direccion: cliente.direccion, notas, total, costo_envio: costoEnvio, empresa_envio_id: empresaId, empresa_envio_nombre: empresaSel?.nombre || "", sucursal_id: sucursalId, sucursal_nombre: sucursalSel?.nombre || "", items: nuevosItems });
+      // Verificación final: se vuelve a leer lo guardado. Si alguna línea vieja no se alcanzó a borrar (internet lento, sesión vencida),
+      // se borra ahora, para que NUNCA queden juntas la cotización original y la editada.
+      let itemsFinales = nuevosItems, avisoRestos = false;
+      try {
+        const idsNuevos = new Set(nuevosItems.map(n => n.id));
+        let guardados = (await sb.get("pedido_items", `?pedido_id=eq.${cotizacion.id}&order=id.asc`)) || [];
+        const restos = guardados.filter(g => !idsNuevos.has(g.id));
+        if (restos.length) {
+          for (const r of restos) { try { await sb.delete("pedido_items", r.id); } catch(e) {} }
+          guardados = (await sb.get("pedido_items", `?pedido_id=eq.${cotizacion.id}&order=id.asc`)) || [];
+          avisoRestos = guardados.some(g => !idsNuevos.has(g.id));
+        }
+        if (!avisoRestos && guardados.length === nuevosItems.length) itemsFinales = guardados;
+      } catch(e) { /* si no se pudo verificar, se queda lo guardado arriba */ }
+      showToast(avisoRestos ? "Cotización guardada, pero quedaron productos viejos: ábrela con Editar y revisa la lista" : "Cotización actualizada");
+      onSaved({ ...cotizacion, reservada, reserva_vence: reservada && reservaVence ? reservaVence : null, metodo_pago: metodoPago || null, nombre_cliente: cliente.nombre, telefono: cliente.telefono, direccion: cliente.direccion, notas, total, costo_envio: costoEnvio, empresa_envio_id: empresaId, empresa_envio_nombre: empresaSel?.nombre || "", sucursal_id: sucursalId, sucursal_nombre: sucursalSel?.nombre || "", items: itemsFinales });
     } catch(e) { showToast("Error al guardar: " + (e.message || "intenta de nuevo")); }
     setGuardando(false);
   };
@@ -1235,7 +1382,7 @@ function EditCotizacionModal({ cotizacion, empresas, sucursales, onClose, onSave
         </div>
       </div>
       {productoParaElegir && (
-        <ModalElegirPresentacion producto={productoParaElegir} onCerrar={() => setProductoParaElegir(null)} onElegir={(pres) => agregarProducto(productoParaElegir, pres)} />
+        <ModalElegirPresentacion producto={productoParaElegir} ofertas={ofertasVigentesDeProducto(campanaActiva, productoParaElegir)} onCerrar={() => setProductoParaElegir(null)} onElegir={(pres, oferta) => agregarProducto(productoParaElegir, pres, oferta || null)} />
       )}
     </div>
   , document.body);
@@ -1299,13 +1446,13 @@ function TarjetaKPI({ icono: Icono, valor, valorAnterior, etiqueta, color, delay
 }
 
 // Barra horizontal animada, para los "Top 8" (categorías, productos, búsquedas...)
-function BarraTop({ etiqueta, valor, maximo, color, delay = 0 }) {
+function BarraTop({ etiqueta, valor, maximo, color, delay = 0, texto }) {
   const pct = maximo > 0 ? Math.max((valor / maximo) * 100, 4) : 0;
   return (
     <div style={{ marginBottom: 13 }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 13, marginBottom: 4 }}>
         <span style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{etiqueta}</span>
-        <span style={{ fontWeight: 800, color, flexShrink: 0 }}>{valor}</span>
+        <span style={{ fontWeight: 800, color, flexShrink: 0 }}>{texto !== undefined ? texto : valor}</span>
       </div>
       <div style={{ height: 7, background: GRAY, borderRadius: 6, overflow: "hidden" }}>
         <div className="oft-analytics-bar" style={{ height: "100%", width: `${pct}%`, background: color, borderRadius: 6, animationDelay: `${delay}s` }} />
@@ -1665,6 +1812,646 @@ function EditorComision({ valorActual, onGuardado, showToast }) {
   );
 }
 
+// ── Tarjeta descargable del código de descuento / nota de crédito (imagen PNG y PDF) ──
+// Se dibuja con canvas (sin librerías externas) en tamaño carta (1224×1584 = 612×792 pt ×2).
+function trazoRedondo(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function lineasDeTexto(ctx, texto, maxW) {
+  const palabras = String(texto || "").split(/\s+/).filter(Boolean);
+  const lineas = [];
+  let actual = "";
+  for (const p of palabras) {
+    const prueba = actual ? actual + " " + p : p;
+    if (ctx.measureText(prueba).width <= maxW || !actual) actual = prueba;
+    else { lineas.push(actual); actual = p; }
+  }
+  if (actual) lineas.push(actual);
+  return lineas;
+}
+function dibujarTarjetaCodigo(canvas, d, { cliente, mensaje }) {
+  const W = 1224, H = 1584, M = 96;
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  const SANS = '"Helvetica Neue", Helvetica, Arial, sans-serif';
+  const MONO = '"SFMono-Regular", Menlo, Consolas, "Courier New", monospace';
+  const esMonto = d.monto != null;
+  const unico = d.usos_max === 1;
+
+  ctx.fillStyle = "#FFFFFF"; ctx.fillRect(0, 0, W, H);
+  ctx.textBaseline = "alphabetic";
+
+  // Logo Ofertodo: "Ofer" rojo + "todo" en pastilla roja
+  ctx.font = `900 76px ${SANS}`;
+  const wOfer = ctx.measureText("Ofer").width;
+  const wTodo = ctx.measureText("todo").width;
+  ctx.fillStyle = "#E31E24"; ctx.fillText("Ofer", M, 178);
+  trazoRedondo(ctx, M + wOfer + 6, 112, wTodo + 36, 88, 14); ctx.fill();
+  ctx.fillStyle = "#FFFFFF"; ctx.fillText("todo", M + wOfer + 24, 178);
+
+  // Etiqueta del tipo de documento (derecha)
+  const etiqueta = esMonto ? "Nota de crédito" : "Código de descuento";
+  ctx.font = `700 34px ${SANS}`;
+  const wEt = ctx.measureText(etiqueta).width + 56;
+  ctx.fillStyle = "#111111"; trazoRedondo(ctx, W - M - wEt, 120, wEt, 68, 34); ctx.fill();
+  ctx.fillStyle = "#FFFFFF"; ctx.fillText(etiqueta, W - M - wEt + 28, 166);
+
+  // Para quién
+  let y = 290;
+  const nombre = (cliente || "").trim();
+  if (nombre) {
+    ctx.fillStyle = "#8A8A8A"; ctx.font = `500 34px ${SANS}`; ctx.fillText("Para", M, y);
+    ctx.fillStyle = "#111111"; ctx.font = `800 60px ${SANS}`;
+    let nm = nombre; while (ctx.measureText(nm).width > W - 2 * M && nm.length > 4) nm = nm.slice(0, -2);
+    if (nm !== nombre) nm = nm.trimEnd() + "…";
+    ctx.fillText(nm, M, y + 70);
+    y += 128;
+  } else {
+    y += 30;
+  }
+
+  // Valor grande
+  const valor = esMonto
+    ? "$" + (Number(d.monto) % 1 === 0 ? String(Number(d.monto)) : Number(d.monto).toFixed(2))
+    : `${Number(d.porcentaje)}%`;
+  const msg0 = (mensaje || "").trim();
+  let tam = 300 - (nombre ? 45 : 0) - (msg0 ? 45 : 0);
+  ctx.font = `900 ${tam}px ${SANS}`;
+  while (ctx.measureText(valor).width > W - 2 * M && tam > 120) { tam -= 10; ctx.font = `900 ${tam}px ${SANS}`; }
+  ctx.fillStyle = "#111111";
+  y += tam * 0.74;
+  ctx.fillText(valor, M - 6, y);
+  // barra roja corta bajo el valor
+  ctx.fillStyle = "#E31E24"; trazoRedondo(ctx, M, y + 30, 120, 14, 7); ctx.fill();
+  y += 98;
+  ctx.fillStyle = "#444444"; ctx.font = `500 42px ${SANS}`;
+  const sub = esMonto
+    ? "de crédito para tu próxima compra"
+    : (d.tipo_aplicacion === "tienda" ? "de descuento en toda la tienda" : "de descuento en productos seleccionados");
+  ctx.fillText(sub, M, y);
+
+  // Mensaje personalizado (opcional)
+  const msg = (mensaje || "").trim();
+  if (msg) {
+    ctx.font = `500 36px ${SANS}`; ctx.fillStyle = "#555555";
+    const ls = lineasDeTexto(ctx, msg, W - 2 * M).slice(0, 3);
+    ls.forEach((l, i) => ctx.fillText(l, M, y + 70 + i * 46));
+    y += 70 + (ls.length - 1) * 46;
+  }
+
+  // Cupón con muescas
+  const th = 290, ty = Math.max(y + 64, 780), tx = M, tw = W - 2 * M, div = ty + 112, rr = 40;
+  ctx.fillStyle = "#111111"; trazoRedondo(ctx, tx, ty, tw, th, 36); ctx.fill();
+  ctx.fillStyle = "#FFFFFF";
+  ctx.beginPath(); ctx.arc(tx, div, rr, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(tx + tw, div, rr, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.lineWidth = 3; ctx.setLineDash([14, 12]);
+  ctx.beginPath(); ctx.moveTo(tx + rr + 18, div); ctx.lineTo(tx + tw - rr - 18, div); ctx.stroke(); ctx.setLineDash([]);
+  ctx.fillStyle = "rgba(255,255,255,0.65)"; ctx.font = `600 32px ${SANS}`;
+  ctx.fillText("Tu código personal", tx + 52, ty + 76);
+  if (unico) {
+    ctx.font = `800 28px ${SANS}`;
+    const t = "Un solo uso"; const wt = ctx.measureText(t).width + 44;
+    ctx.fillStyle = "#E31E24"; trazoRedondo(ctx, tx + tw - 52 - wt, ty + 36, wt, 56, 28); ctx.fill();
+    ctx.fillStyle = "#FFFFFF"; ctx.fillText(t, tx + tw - 52 - wt + 22, ty + 74);
+  }
+  const codigo = String(d.codigo || "").toUpperCase();
+  let cs = 124; ctx.font = `800 ${cs}px ${MONO}`;
+  const sp = (s) => { ctx.letterSpacing = "6px"; const w = ctx.measureText(s).width; return w; };
+  while (sp(codigo) > tw - 104 && cs > 50) { cs -= 6; ctx.font = `800 ${cs}px ${MONO}`; }
+  ctx.fillStyle = "#FFFFFF"; ctx.textAlign = "center";
+  ctx.fillText(codigo, tx + tw / 2 + 3, div + (th - 112) / 2 + cs * 0.36);
+  ctx.textAlign = "left"; ctx.letterSpacing = "0px";
+
+  // Aviso importante
+  const ay = ty + th + 48;
+  const avisos = [];
+  if (unico) avisos.push("Se puede utilizar una sola vez. Después de usarlo deja de funcionar.");
+  avisos.push("Si alguien más lo utiliza, queda bajo la discreción y responsabilidad del cliente.");
+  ctx.font = `500 30px ${SANS}`;
+  const lineasAv = avisos.map(a => lineasDeTexto(ctx, a, W - 2 * M - 110));
+  const nLin = lineasAv.reduce((s, l) => s + l.length, 0);
+  const ah = 100 + nLin * 42 + (avisos.length - 1) * 12 + 26;
+  ctx.fillStyle = "#FFF1F1"; trazoRedondo(ctx, M, ay, W - 2 * M, ah, 24); ctx.fill();
+  ctx.fillStyle = "#E31E24"; trazoRedondo(ctx, M, ay + 24, 12, ah - 48, 6); ctx.fill();
+  ctx.fillStyle = "#B01519"; ctx.font = `800 40px ${SANS}`;
+  ctx.fillText("No compartas este código con nadie", M + 50, ay + 70);
+  ctx.fillStyle = "#333333"; ctx.font = `500 30px ${SANS}`;
+  let ly = ay + 70 + 52;
+  lineasAv.forEach((ls) => { ls.forEach((l) => { ctx.fillText(l, M + 50, ly); ly += 42; }); ly += 12; });
+
+  // Pie
+  ctx.fillStyle = "#8A8A8A"; ctx.font = `500 27px ${SANS}`;
+  const fecha = new Date().toLocaleDateString("es-PA", { timeZone: "America/Panama", day: "numeric", month: "long", year: "numeric" });
+  ctx.fillText(`Ofertodo · Distribuidora · Panamá · Emitido el ${fecha}`, M, H - 84);
+  ctx.fillText("WhatsApp +507 6720-0474", M, H - 46);
+}
+function crearPdfDeJpeg(jpeg, imgW, imgH, pw, ph) {
+  const enc = new TextEncoder(); const partes = []; const off = []; let len = 0;
+  const add = (x) => { const b = typeof x === "string" ? enc.encode(x) : x; partes.push(b); len += b.length; };
+  add("%PDF-1.4\n");
+  const obj = (n, cuerpo) => { off[n] = len; add(`${n} 0 obj\n`); add(cuerpo); add("\nendobj\n"); };
+  obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+  obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>`);
+  const cs = `q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
+  obj(4, `<< /Length ${cs.length} >>\nstream\n${cs}\nendstream`);
+  off[5] = len;
+  add(`5 0 obj\n<< /Type /XObject /Subtype /Image /Width ${imgW} /Height ${imgH} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`);
+  add(jpeg); add("\nendstream\nendobj\n");
+  const xref = len;
+  let x = "xref\n0 6\n0000000000 65535 f \n";
+  for (let n = 1; n <= 5; n++) x += String(off[n]).padStart(10, "0") + " 00000 n \n";
+  add(x + `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+  return new Blob(partes, { type: "application/pdf" });
+}
+
+function TarjetaCodigoModal({ d, onClose }) {
+  const { showToast } = useApp();
+  const canvasRef = useRef(null);
+  const [cliente, setCliente] = useState("");
+  const [mensaje, setMensaje] = useState("");
+  const [busy, setBusy] = useState(false);
+  const esMonto = d.monto != null;
+  const baseNombre = (esMonto ? "NotaCredito-" : "Descuento-") + String(d.codigo || "").replace(/[^A-Za-z0-9_-]/g, "");
+
+  useEffect(() => {
+    const c = canvasRef.current;
+    if (c) { try { dibujarTarjetaCodigo(c, d, { cliente, mensaje }); } catch (e) { /* no rompe la pantalla */ } }
+  }, [d, cliente, mensaje]);
+
+  const guardarBlob = (blob, nombre) => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = nombre;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+  const aBlob = (tipo, q) => new Promise((res) => canvasRef.current.toBlob(res, tipo, q));
+
+  const bajarPNG = async () => {
+    setBusy(true);
+    try {
+      const blob = await aBlob("image/png");
+      const file = new File([blob], baseNombre + ".png", { type: "image/png" });
+      const movil = typeof window !== "undefined" && window.innerWidth <= 768;
+      if (movil && navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file], title: d.codigo }); setBusy(false); return; }
+        catch (e) { if (e.name === "AbortError") { setBusy(false); return; } }
+      }
+      guardarBlob(blob, baseNombre + ".png");
+    } catch (e) { showToast("No se pudo generar la imagen"); }
+    setBusy(false);
+  };
+  const bajarPDF = async () => {
+    setBusy(true);
+    try {
+      const jpg = await aBlob("image/jpeg", 0.95);
+      const bytes = new Uint8Array(await jpg.arrayBuffer());
+      guardarBlob(crearPdfDeJpeg(bytes, 1224, 1584, 612, 792), baseNombre + ".pdf");
+    } catch (e) { showToast("No se pudo generar el PDF"); }
+    setBusy(false);
+  };
+
+  return createPortal(
+    <div className="oft-overlay oft-overlay-doc" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 16px", WebkitOverflowScrolling: "touch", overscrollBehavior: "contain" }} onClick={onClose}>
+      <div className="oft-qv-pop" style={{ background: WHITE, borderRadius: 16, maxWidth: 760, width: "94%", margin: "0 auto", padding: 22 }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+          <div style={{ fontWeight: 800, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><Download size={18} color={RED} /> {esMonto ? "Nota de crédito" : "Código de descuento"} para el cliente</div>
+          <button onClick={onClose} style={{ background: "none", border: "none", cursor: "pointer", display: "flex" }}><X size={22} /></button>
+        </div>
+        <div style={{ display: "flex", gap: 20, flexWrap: "wrap", alignItems: "flex-start" }}>
+          <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+            <label style={S.label}>Nombre del cliente (opcional)</label>
+            <input style={S.input} maxLength={40} placeholder="Ej: Juan Pérez" value={cliente} onChange={e => setCliente(e.target.value)} />
+            <label style={S.label}>Mensaje corto (opcional)</label>
+            <textarea style={{ ...S.input, minHeight: 78, resize: "vertical", fontFamily: "inherit" }} maxLength={120} placeholder="Ej: Gracias por tu paciencia con el cambio de tu pedido." value={mensaje} onChange={e => setMensaje(e.target.value)} />
+            <div style={{ fontSize: 11.5, color: GRAY3, margin: "-6px 0 14px" }}>La imagen ya incluye el aviso de no compartir el código{d.usos_max === 1 ? " y que es de un solo uso" : ""}.</div>
+            <button onClick={bajarPNG} disabled={busy} className="oft-btn-press" style={{ ...S.btnRed, width: "100%", justifyContent: "center", marginBottom: 10, opacity: busy ? 0.7 : 1 }}>
+              <ImageIcon size={16} /> Descargar imagen (PNG)
+            </button>
+            <button onClick={bajarPDF} disabled={busy} className="oft-btn-press" style={{ ...S.btnOutline, width: "100%", justifyContent: "center", opacity: busy ? 0.7 : 1 }}>
+              <FileText size={16} /> Descargar PDF
+            </button>
+          </div>
+          <div style={{ flex: "1 1 260px", minWidth: 0, maxWidth: 340, margin: "0 auto" }}>
+            <canvas ref={canvasRef} style={{ width: "100%", height: "auto", border: `1px solid ${GRAY2}`, borderRadius: 10, display: "block", boxShadow: "0 6px 24px rgba(0,0,0,0.10)" }} />
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+// ── Categoría más vendida: ventas reales (web + tienda física) por tipo de producto ──
+// Se usa en el Dashboard y en Analítica Web. Recibe el rango como fechas "AAAA-MM-DD".
+// Va con su propia carga: si falla, solo esta tarjeta avisa y el resto de la pantalla sigue igual.
+function CategoriaMasVendida({ desde, hasta }) {
+  const [modoCatVendida, setModoCatVendida] = useState("dinero"); // "dinero" | "unidades"
+  const [canalCatVendida, setCanalCatVendida] = useState("todo"); // "todo" | "web" | "tienda"
+  const [filasCatVendida, setFilasCatVendida] = useState(null); // null = cargando; false = falló
+  const idPeticionCatRef = useRef(0);
+
+  const cargarVentasCat = async (silencioso = false) => {
+    const miId = ++idPeticionCatRef.current;
+    try {
+      const filas = await rpcConReintento("dashboard_ventas_categoria", { p_desde: desde, p_hasta: hasta });
+      if (miId !== idPeticionCatRef.current) return;
+      setFilasCatVendida(Array.isArray(filas) ? filas : []);
+    } catch (e) {
+      if (miId !== idPeticionCatRef.current) return;
+      console.warn("Error cargando categoría más vendida:", e.message);
+      if (silencioso !== true) setFilasCatVendida(false);
+    }
+  };
+  useEffect(() => { setFilasCatVendida(null); cargarVentasCat(); }, [desde, hasta]);
+  useRefrescoPeriodico(() => cargarVentasCat(true), 120000);
+
+  // Con "Web + tienda" se suman las dos filas de cada categoría.
+  const ventasPorCategoria = (() => {
+    if (!Array.isArray(filasCatVendida)) return [];
+    const mapa = {};
+    filasCatVendida.filter(f => canalCatVendida === "todo" || f.canal === canalCatVendida).forEach(f => {
+      if (!mapa[f.categoria]) mapa[f.categoria] = { nombre: f.categoria, dinero: 0, unidades: 0, pedidos: 0 };
+      mapa[f.categoria].dinero += Number(f.dinero) || 0;
+      mapa[f.categoria].unidades += Number(f.unidades) || 0;
+      mapa[f.categoria].pedidos += Number(f.pedidos) || 0; // pedidos de web y tickets de tienda no se cruzan, se pueden sumar
+    });
+    return Object.values(mapa).filter(c => c.dinero > 0 || c.unidades > 0);
+  })();
+  const clave = modoCatVendida === "dinero" ? "dinero" : "unidades";
+  const catVendidaOrdenada = [...ventasPorCategoria].sort((a, b) => (b[clave] - a[clave]) || (b.dinero - a.dinero));
+  const catVendidaTotal = ventasPorCategoria.reduce((t, c) => t + c[clave], 0);
+  const catVendidaLider = catVendidaOrdenada[0] || null;
+  const fmtVentaCat = (c) => modoCatVendida === "dinero"
+    ? "$" + Math.round(c.dinero).toLocaleString("en-US")
+    : Math.round(c.unidades).toLocaleString("en-US") + " uds";
+  const valorVentaCat = (c) => c[clave];
+
+  return (
+          <div style={{ background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 14, padding: 20, marginBottom: 20 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 14 }}>
+              <div style={{ fontWeight: 800, fontSize: 15, display: "flex", alignItems: "center", gap: 8 }}><TrendingUp size={17} color={RED} /> Categoría más vendida</div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {[["todo", "Web + tienda"], ["web", "Solo web"], ["tienda", "Solo tienda"]].map(([k, l]) => (
+                  <button key={k} onClick={() => setCanalCatVendida(k)} className="oft-btn-press" style={{ padding: "5px 12px", borderRadius: 20, border: `1px solid ${canalCatVendida === k ? BLACK : GRAY2}`, background: canalCatVendida === k ? BLACK : WHITE, color: canalCatVendida === k ? WHITE : GRAY3, fontWeight: 700, fontSize: 12, cursor: "pointer" }}>{l}</button>
+                ))}
+                <span style={{ width: 8 }} />
+                {[["dinero", "Por dinero"], ["unidades", "Por unidades"]].map(([k, l]) => (
+                  <button key={k} onClick={() => setModoCatVendida(k)} className="oft-btn-press" style={{ padding: "5px 12px", borderRadius: 20, border: `1px solid ${modoCatVendida === k ? RED : GRAY2}`, background: modoCatVendida === k ? RED : WHITE, color: modoCatVendida === k ? WHITE : GRAY3, fontWeight: 700, fontSize: 12, cursor: "pointer" }}>{l}</button>
+                ))}
+              </div>
+            </div>
+            {filasCatVendida === null ? <p style={{ color: GRAY3, fontSize: 13 }}>Calculando…</p> : filasCatVendida === false ? <p style={{ color: GRAY3, fontSize: 13 }}>No se pudo cargar esta tarjeta. Prueba cambiar el rango de fechas para reintentar.</p> : !catVendidaLider || catVendidaTotal <= 0 ? <p style={{ color: GRAY3, fontSize: 13 }}>Sin ventas {canalCatVendida === "web" ? "de la web" : canalCatVendida === "tienda" ? "de la tienda" : "pagadas"} en este rango.</p> : (
+              <>
+                <div style={{ display: "flex", alignItems: "baseline", gap: 12, flexWrap: "wrap", marginBottom: 16 }}>
+                  <span style={{ fontSize: 26, fontWeight: 900, color: RED, lineHeight: 1.1 }}>{catVendidaLider.nombre}</span>
+                  <span style={{ fontSize: 14, fontWeight: 700 }}>{fmtVentaCat(catVendidaLider)}</span>
+                  <span style={{ fontSize: 12.5, color: GRAY3 }}>{Math.round((valorVentaCat(catVendidaLider) / catVendidaTotal) * 100)}% de lo vendido · {catVendidaLider.pedidos} venta{catVendidaLider.pedidos === 1 ? "" : "s"}</span>
+                </div>
+                {catVendidaOrdenada.slice(0, 8).map((c, i) => (
+                  <BarraTop key={c.nombre} etiqueta={c.nombre} valor={valorVentaCat(c)} texto={fmtVentaCat(c)} maximo={valorVentaCat(catVendidaOrdenada[0])} color={RED} delay={i * 0.04} />
+                ))}
+                <p style={{ fontSize: 10.5, color: GRAY3, marginTop: 8, lineHeight: 1.4 }}>
+                  Ventas reales del rango elegido: pedidos pagados de la web (incluye los manuales; las cotizaciones no cuentan) y ventas terminadas del POS de la tienda. Los productos se agrupan por tipo (Calzado, Jeans, Perfumes…) igual en las dos, para poder sumarlas.
+                </p>
+              </>
+            )}
+          </div>
+  );
+}
+
+// ── Más métricas de la web: embudo de compra, calidad de la visita, mejores horas, fuentes, interés por producto, ofertas y sugerencias ──
+// Los datos salen del servidor (analitica_web_extra) para el mismo rango de fechas de la pantalla. Los pasos "Abrieron su pedido",
+// "Empezaron el pago" y "Terminaron la compra", la fuente/dispositivo y las búsquedas sin resultado se empezaron a guardar después:
+// antes de esa fecha no hay datos y se avisa en pantalla.
+const FUENTE_NOMBRE = { facebook: "Facebook", instagram: "Instagram", google: "Google", tiktok: "TikTok", whatsapp: "WhatsApp", youtube: "YouTube", x: "X (Twitter)", directo: "Directo (sin origen)" };
+const DIAS_SEMANA_ES = { 1: "lunes", 2: "martes", 3: "miércoles", 4: "jueves", 5: "viernes", 6: "sábado", 0: "domingo" };
+const DIAS_CORTO_ES = { 1: "Lun", 2: "Mar", 3: "Mié", 4: "Jue", 5: "Vie", 6: "Sáb", 0: "Dom" };
+const horaAmPm = (h) => `${((Number(h) + 11) % 12) + 1} ${Number(h) < 12 ? "am" : "pm"}`;
+
+function AnalyticsWebExtra({ desde, hasta, rangoTipo }) {
+  const [d, setD] = useState(null);
+  const [embNuevo, setEmbNuevo] = useState(null); // embudo medido solo desde que se guardan los pasos 4 y 5 (para compararlos con visitas del mismo período)
+  const [error, setError] = useState("");
+  const [filtroProd, setFiltroProd] = useState("todos");
+  const idRef = useRef(0);
+  const cargar = async (silencioso = false) => {
+    const mi = ++idRef.current;
+    if (!silencioso) { setD(null); setError(""); }
+    try {
+      const r = await rpcConReintento("analitica_web_extra", { p_desde: `${desde}T00:00:00`, p_hasta: `${hasta}T23:59:59` });
+      if (mi !== idRef.current) return;
+      // Si el rango empieza antes de que se guardaran los pasos 4 y 5, se pide también el embudo de ese período corto
+      // para poder dibujar la barra con una base justa. Si esto falla, el embudo se ve igual (sin barra en esos dos pasos).
+      let en = null;
+      const dn = r && r.embudo && r.embudo.datos_nuevos_desde ? String(r.embudo.datos_nuevos_desde).slice(0, 10) : null;
+      if (dn && String(desde) < dn) {
+        try { en = await rpcConReintento("analitica_embudo_nuevo", { p_desde: `${desde}T00:00:00`, p_hasta: `${hasta}T23:59:59` }); } catch (_e) { en = null; }
+        if (mi !== idRef.current) return;
+      }
+      setEmbNuevo(en); setD(r); setError("");
+    } catch (e) {
+      if (mi !== idRef.current) return;
+      if (!silencioso) setError(String(e.message || e).slice(0, 200));
+    }
+  };
+  useEffect(() => { cargar(); }, [desde, hasta]);
+  useRefrescoPeriodico(() => cargar(true), rangoTipo === "todo" ? 300000 : 120000);
+
+  const fecha = (iso) => (iso ? `${String(iso).slice(8, 10)}/${String(iso).slice(5, 7)}/${String(iso).slice(0, 4)}` : null);
+  const pc = (a, b) => (Number(b) > 0 ? (Number(a) / Number(b)) * 100 : null);
+  const Tarjeta = ({ titulo, Icono, color, children, nota, ancho }) => (
+    <div style={{ background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 14, padding: 20, gridColumn: ancho ? "1 / -1" : undefined }}>
+      <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 14, display: "flex", alignItems: "center", gap: 8 }}><Icono size={17} color={color} /> {titulo}</div>
+      {children}
+      {nota && <p style={{ fontSize: 10.5, color: GRAY3, marginTop: 12, lineHeight: 1.45, marginBottom: 0 }}>{nota}</p>}
+    </div>
+  );
+  const Dato = ({ valor, etiqueta, sub, color }) => (
+    <div style={{ border: `1px solid ${GRAY2}`, borderRadius: 12, padding: "12px 14px", background: WHITE }}>
+      <div style={{ fontSize: 24, fontWeight: 900, color: color || BLACK, lineHeight: 1.1 }}>{valor}</div>
+      <div style={{ fontSize: 12, color: GRAY3, fontWeight: 600, marginTop: 3 }}>{etiqueta}</div>
+      {sub && <div style={{ fontSize: 11, color: GRAY3, marginTop: 3, lineHeight: 1.35 }}>{sub}</div>}
+    </div>
+  );
+  const Vacio = ({ children }) => <p style={{ color: GRAY3, fontSize: 13, margin: 0, lineHeight: 1.5 }}>{children}</p>;
+
+  let cuerpo;
+  if (error) {
+    cuerpo = <div className="met-aviso" style={{ background: "#FDE8E8", borderColor: "#F5B5B5", color: "#B71C1C", padding: 14, borderRadius: 12, fontSize: 13 }}>No se pudieron calcular las métricas adicionales: {error}</div>;
+  } else if (!d) {
+    cuerpo = <div style={{ padding: "30px 0", textAlign: "center", color: GRAY3, fontSize: 13 }}>Calculando más métricas…</div>;
+  } else {
+    const e = d.embudo || {}, c = d.calidad || {};
+    const vis = Number(e.visitantes) || 0;
+    const desdeNuevo = e.datos_nuevos_desde ? String(e.datos_nuevos_desde).slice(0, 10) : null;
+    const pasos = [
+      { txt: "Visitaron la tienda", n: Number(e.visitantes) || 0, color: "#1D4ED8" },
+      { txt: "Abrieron un producto", n: Number(e.vieron_producto) || 0, color: "#856404" },
+      { txt: "Agregaron algo a su pedido", n: Number(e.agregaron) || 0, color: "#0F6E56" },
+      { txt: "Abrieron su pedido", n: Number(e.vieron_carrito) || 0, color: "#B45309", nuevo: true },
+      { txt: "Empezaron el pago", n: Number(e.iniciaron_pago) || 0, color: "#5B21B6", nuevo: true },
+      { txt: "Terminaron la compra (pedido pagado)", n: Number(e.pedidos_web_n) || 0, color: RED },
+    ];
+    const pedidos = Number(e.pedidos_web_n) || 0, monto = Number(e.pedidos_web_monto) || 0;
+    // Los pasos 4 y 5 solo existen desde que se empezaron a guardar: si el rango empieza antes, el número es parcial
+    const parcial = !!desdeNuevo && String(desde) < desdeNuevo;
+    const en = parcial && embNuevo && Number(embNuevo.visitantes) > 0 ? embNuevo : null; // base comparable: visitas desde que se guardan esos pasos
+
+    // Calidad de la visita
+    const nuevos = Number(c.nuevos) || 0, cv = Number(c.visitantes) || 0;
+    const tiempos = [["Menos de 1 minuto", Number(c.tiempo_0) || 0], ["1 a 2 minutos", Number(c.tiempo_1_2) || 0], ["3 a 9 minutos", Number(c.tiempo_3_9) || 0], ["10 minutos o más", Number(c.tiempo_10) || 0]];
+    const maxT = Math.max(1, ...tiempos.map(([, n]) => n));
+    const promMin = (Number(c.con_tiempo) || 0) > 0 ? (Number(c.minutos_total) || 0) / Number(c.con_tiempo) : null;
+
+    // Mapa de horas (hora de Panamá)
+    const mapa = {}; let maxH = 0; const porDia = {}; const porHora = {};
+    (d.horas || []).forEach(x => { const k = `${x.dow}-${x.h}`; const n = Number(x.n) || 0; mapa[k] = n; if (n > maxH) maxH = n; porDia[x.dow] = (porDia[x.dow] || 0) + n; porHora[x.h] = (porHora[x.h] || 0) + n; });
+    const totalVisitas = Object.values(porDia).reduce((a, b) => a + b, 0);
+    const mejorDia = Object.entries(porDia).sort((a, b) => b[1] - a[1])[0];
+    let mejorVentana = null;
+    for (let h = 0; h <= 21; h++) { const s = (porHora[h] || 0) + (porHora[h + 1] || 0) + (porHora[h + 2] || 0); if (!mejorVentana || s > mejorVentana.s) mejorVentana = { h, s }; }
+    const orden = [1, 2, 3, 4, 5, 6, 0];
+
+    // Interés por producto
+    const prods = d.productos || [];
+    const listaProd = (filtroProd === "sin_agregar"
+      ? prods.filter(p => Number(p.visitantes) >= 15 && Number(p.tasa) < 3).sort((a, b) => b.visitantes - a.visitantes)
+      : filtroProd === "mejores"
+        ? prods.filter(p => Number(p.visitantes) >= 8 && Number(p.tasa) >= 10).sort((a, b) => b.tasa - a.tasa)
+        : prods).slice(0, 15);
+
+    const of = d.ofertas || {}, sg = d.sugerencias || {};
+    const origenTot = (Number(sg.origen_tarjeta) || 0) + (Number(sg.origen_ventana) || 0) + (Number(sg.origen_sugerencia) || 0);
+    const filaFuente = (nombre, f) => (
+      <tr key={nombre} style={{ borderBottom: `1px solid ${GRAY2}` }}>
+        <td style={{ padding: "7px 8px", fontWeight: 600 }}>{nombre}</td>
+        <td style={{ padding: "7px 8px", textAlign: "right" }}>{numM(f.visitantes)}</td>
+        <td style={{ padding: "7px 8px", textAlign: "right" }}>{numM(f.agregaron)} <span style={{ color: GRAY3, fontSize: 11 }}>({pctM(pc(f.agregaron, f.visitantes), 0)})</span></td>
+        <td style={{ padding: "7px 8px", textAlign: "right" }}>{numM(f.compraron)}</td>
+      </tr>
+    );
+    const TablaFuentes = ({ filas, titulo, nombreDe }) => (
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 320 }}>
+          <thead><tr style={{ borderBottom: `2px solid ${GRAY2}` }}>
+            <th style={{ textAlign: "left", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>{titulo}</th>
+            <th style={{ textAlign: "right", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>Personas</th>
+            <th style={{ textAlign: "right", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>Agregaron</th>
+            <th style={{ textAlign: "right", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>Compraron</th>
+          </tr></thead>
+          <tbody>{filas.map(f => filaFuente(nombreDe(f), f))}</tbody>
+        </table>
+      </div>
+    );
+    const desdeSesion = d.sesion_info_desde ? String(d.sesion_info_desde).slice(0, 10) : null;
+    const desdeSinRes = d.sin_resultado_desde ? String(d.sin_resultado_desde).slice(0, 10) : null;
+    const sinRes = d.sin_resultado || [];
+    const maxSin = Math.max(1, ...sinRes.map(x => Number(x.n) || 0));
+
+    cuerpo = (
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 380px), 1fr))", gap: 18 }}>
+        {/* EMBUDO DE COMPRA */}
+        <Tarjeta ancho titulo="Embudo de compra: cuántos avanzan en cada paso" Icono={Target} color={RED}
+          nota={<>Cada barra cuenta personas distintas. Los pasos con asterisco (*) empezaron a guardarse {desdeNuevo ? <>el {fecha(desdeNuevo)}</> : "con esta actualización"}: antes de esa fecha no existen. “Terminaron la compra” son los pedidos web pagados del rango (dato oficial, incluye las compras de antes). Si el rango empieza antes de esa fecha, los pasos 4 y 5 solo cuentan lo ocurrido desde entonces y su barra se calcula contra las visitas de ese mismo período corto (no contra todas las del rango). La conversión mide pedidos pagados entre visitantes, por eso es aproximada (un cliente puede comprar sin haber sido contado como visitante nuevo ese día).</>}>
+          {vis === 0 ? <Vacio>Sin visitas en este rango.</Vacio> : (
+            <div style={{ display: "grid", gap: 10, marginBottom: 18 }}>
+              {pasos.map((p, i) => {
+                const sinDato = p.nuevo && !desdeNuevo;
+                const prev = i > 0 ? pasos[i - 1] : null;
+                const enNuevo = p.nuevo && !!en; // paso 4 o 5 con rango parcial: se compara con las visitas de ese período
+                const baseN = enNuevo ? Number(en.visitantes) : vis;
+                const prevN = enNuevo ? Number(i === 3 ? en.agregaron : en.vieron_carrito) : null;
+                let paso = !prev || p.nuevo || prev.nuevo ? (prev && p.nuevo && desdeNuevo && !parcial ? pc(p.n, prev.n) : null) : pc(p.n, prev.n);
+                if (enNuevo) { paso = pc(p.n, prevN); if (paso !== null && paso > 100) paso = null; }
+                const sinBarra = sinDato || (p.nuevo && parcial && !enNuevo);
+                const anchoBarra = sinBarra ? 0 : Math.min(100, Math.max(pc(p.n, baseN) || 0, p.n > 0 ? 1.5 : 0));
+                return (
+                  <div key={p.txt}>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 13, marginBottom: 4 }}>
+                      <span style={{ fontWeight: 700 }}>{p.txt}{p.nuevo ? " *" : ""}</span>
+                      <span style={{ fontWeight: 800, color: p.color }}>{sinDato ? "—" : numM(p.n)} {!sinDato && <span style={{ fontWeight: 600, color: GRAY3, fontSize: 12 }}>{i === 0 ? "personas" : enNuevo ? `· ${pctM(pc(p.n, baseN), 1)} de las visitas desde el ${fecha(desdeNuevo)}${paso !== null ? ` · ${pctM(paso, 0)} del paso anterior` : ""}` : (p.nuevo && parcial) ? `· solo desde el ${fecha(desdeNuevo)} (antes no se guardaba)` : `· ${pctM(pc(p.n, vis), 1)} de las visitas${paso !== null ? ` · ${pctM(paso, 0)} del paso anterior` : ""}`}</span>}</span>
+                    </div>
+                    <div style={{ height: 9, background: GRAY, borderRadius: 6, overflow: "hidden" }}>
+                      <div className="oft-analytics-bar" style={{ height: "100%", width: `${anchoBarra}%`, background: p.color, borderRadius: 6, animationDelay: `${i * 0.05}s` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12 }}>
+            <Dato valor={numM(pedidos)} etiqueta="Pedidos pagados en la web" sub={usdM(monto, 2)} color="#1D4ED8" />
+            <Dato valor={pctM(pc(pedidos, vis), 2)} etiqueta="Conversión de visitas a compra" sub="Pedidos pagados ÷ visitantes" color={RED} />
+            <Dato valor={vis > 0 ? usdM(monto / vis, 2) : "—"} etiqueta="Venta por cada visita" sub="Lo que deja, en promedio, cada persona que entra" color="#0F6E56" />
+            <Dato valor={pctM(pc(pedidos, e.agregaron), 0)} etiqueta="De los que agregan, compran" sub="Aproximado: pedidos pagados ÷ personas que agregaron" color="#B45309" />
+          </div>
+        </Tarjeta>
+
+        {/* CALIDAD DE LA VISITA */}
+        <Tarjeta titulo="Calidad de la visita" Icono={Users} color="#1D4ED8"
+          nota="Nuevos: personas cuyo primer registro en la tienda cae dentro del rango. “Se fueron sin interactuar” son las que no abrieron un producto, categoría, oferta, búsqueda ni WhatsApp. El tiempo se mide con un latido por minuto (empezó a guardarse el 13 de agosto de 2026): una visita de menos de un minuto no suma tiempo.">
+          {cv === 0 ? <Vacio>Sin visitas en este rango.</Vacio> : (
+            <>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 12, marginBottom: 16 }}>
+                <Dato valor={pctM(pc(nuevos, cv), 0)} etiqueta="Visitantes nuevos" sub={`${numM(nuevos)} nuevos · ${numM(cv - nuevos)} que ya habían venido`} color="#1D4ED8" />
+                <Dato valor={pctM(pc(c.sin_interaccion, cv), 0)} etiqueta="Se fueron sin interactuar" sub={`${numM(c.sin_interaccion)} de ${numM(cv)} personas`} color={RED} />
+                <Dato valor={promMin === null ? "—" : `${promMin.toFixed(1)} min`} etiqueta="Tiempo promedio" sub={`De quienes se quedaron 1 minuto o más (${pctM(pc(c.con_tiempo, cv), 0)} de las visitas)`} color="#0F6E56" />
+                <Dato valor={numM(c.recurrentes_periodo)} etiqueta="Volvieron otro día" sub="Entraron en 2 o más días distintos del rango" color="#5B21B6" />
+              </div>
+              <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>¿Cuánto tiempo se quedan?</div>
+              {tiempos.map(([t, n], i) => <BarraTop key={t} etiqueta={t} valor={n} maximo={maxT} color="#1D4ED8" delay={i * 0.04} texto={`${numM(n)} · ${pctM(pc(n, cv), 0)}`} />)}
+            </>
+          )}
+        </Tarjeta>
+
+        {/* CÓMO LLEGAN */}
+        <Tarjeta titulo="Cómo llegan los clientes" Icono={Share2} color="#0F6E56"
+          nota={desdeSesion ? `Se guarda de dónde llegó cada persona y con qué aparato desde el ${fecha(desdeSesion)}. “Directo” incluye a quien escribe la dirección y a quien abre un enlace que no informa su origen. Para ver cada campaña, el enlace del anuncio debe llevar utm_source y utm_campaign.` : undefined}>
+          {(d.fuentes || []).length === 0 ? (
+            <Vacio>Todavía no hay datos de origen. Se empiezan a guardar al subir esta actualización: verás de dónde llegan (Facebook, Instagram, Google, WhatsApp, directo), con qué aparato entran y cuáles de esas fuentes terminan comprando.</Vacio>
+          ) : (
+            <>
+              <TablaFuentes filas={d.fuentes} titulo="Fuente" nombreDe={f => FUENTE_NOMBRE[f.fuente] || f.fuente} />
+              <div style={{ height: 14 }} />
+              <TablaFuentes filas={d.dispositivos || []} titulo="Aparato" nombreDe={f => ({ "móvil": "Celular", computadora: "Computadora", tablet: "Tablet", desconocido: "Desconocido" }[f.dispositivo] || f.dispositivo)} />
+              {(d.campanas || []).length > 0 && (
+                <>
+                  <div style={{ height: 14 }} />
+                  <TablaFuentes filas={d.campanas} titulo="Campaña" nombreDe={f => `${f.campana}${f.fuente ? ` (${FUENTE_NOMBRE[f.fuente] || f.fuente})` : ""}`} />
+                </>
+              )}
+            </>
+          )}
+        </Tarjeta>
+
+        {/* MEJORES HORAS */}
+        <Tarjeta ancho titulo="Mejores días y horas para publicar" Icono={Timer} color="#B45309"
+          nota="Visitas por hora de Panamá. Más oscuro = más visitas. Sirve para elegir cuándo subir un anuncio, una oferta o un mensaje de WhatsApp.">
+          {totalVisitas === 0 ? <Vacio>Sin visitas en este rango.</Vacio> : (
+            <>
+              {mejorDia && mejorVentana && (
+                <p style={{ fontSize: 13, margin: "0 0 12px", lineHeight: 1.5 }}>
+                  Más movimiento los <b>{DIAS_SEMANA_ES[mejorDia[0]].endsWith("s") ? DIAS_SEMANA_ES[mejorDia[0]] : DIAS_SEMANA_ES[mejorDia[0]] + "s"}</b> y, en general, entre las <b>{horaAmPm(mejorVentana.h)}</b> y las <b>{horaAmPm(mejorVentana.h + 3)}</b>.
+                </p>
+              )}
+              <div style={{ overflowX: "auto" }}>
+                <div style={{ minWidth: 520 }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "34px repeat(24, 1fr)", gap: 2, marginBottom: 2 }}>
+                    <span />
+                    {Array.from({ length: 24 }, (_, h) => <span key={h} style={{ fontSize: 9, color: GRAY3, textAlign: "center" }}>{h % 3 === 0 ? (h === 0 ? "12a" : h === 12 ? "12p" : h < 12 ? `${h}a` : `${h - 12}p`) : ""}</span>)}
+                  </div>
+                  {orden.map(dw => (
+                    <div key={dw} style={{ display: "grid", gridTemplateColumns: "34px repeat(24, 1fr)", gap: 2, marginBottom: 2 }}>
+                      <span style={{ fontSize: 10.5, color: GRAY3, fontWeight: 700, alignSelf: "center" }}>{DIAS_CORTO_ES[dw]}</span>
+                      {Array.from({ length: 24 }, (_, h) => {
+                        const n = mapa[`${dw}-${h}`] || 0;
+                        return <span key={h} title={`${DIAS_SEMANA_ES[dw]} ${horaAmPm(h)}: ${n} visitas`} style={{ height: 20, borderRadius: 3, background: n > 0 ? `rgba(227,30,36,${Math.max(0.08, n / maxH).toFixed(2)})` : GRAY }} />;
+                      })}
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12, fontSize: 12, color: GRAY3 }}>
+                {orden.map(dw => <span key={dw}><b style={{ color: BLACK }}>{DIAS_CORTO_ES[dw]}</b> {pctM(pc(porDia[dw] || 0, totalVisitas), 0)}</span>)}
+              </div>
+            </>
+          )}
+        </Tarjeta>
+
+        {/* INTERÉS POR PRODUCTO */}
+        <Tarjeta ancho titulo="Productos: cuánto los miran y cuántos los agregan" Icono={MousePointerClick} color="#856404"
+          nota="Solo productos visibles con 10 o más aperturas en el rango. “% que agregó” = personas que lo agregaron ÷ personas que lo abrieron. Un producto muy mirado que casi nadie agrega suele tener un problema de precio, foto, descripción o disponibilidad.">
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+            {[["todos", "Más mirados"], ["sin_agregar", "Mucho interés, casi nadie agrega"], ["mejores", "Los que mejor convierten"]].map(([k, t]) => (
+              <button key={k} onClick={() => setFiltroProd(k)} className="oft-btn-press" aria-pressed={filtroProd === k}
+                style={{ fontSize: 12.5, fontWeight: 700, padding: "6px 14px", borderRadius: 999, border: `1.5px solid ${filtroProd === k ? RED : GRAY2}`, background: filtroProd === k ? "#FDECEC" : WHITE, color: filtroProd === k ? RED : BLACK, cursor: "pointer" }}>{t}</button>
+            ))}
+          </div>
+          {listaProd.length === 0 ? <Vacio>No hay productos que cumplan este filtro en este rango.</Vacio> : (
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 520 }}>
+                <thead><tr style={{ borderBottom: `2px solid ${GRAY2}` }}>
+                  <th style={{ textAlign: "left", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>Producto</th>
+                  <th style={{ textAlign: "right", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>Personas que lo abrieron</th>
+                  <th style={{ textAlign: "right", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>Aperturas</th>
+                  <th style={{ textAlign: "right", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>Lo agregaron</th>
+                  <th style={{ textAlign: "right", padding: "6px 8px", color: GRAY3, fontWeight: 700 }}>% que agregó</th>
+                </tr></thead>
+                <tbody>
+                  {listaProd.map(p => {
+                    const t = Number(p.tasa);
+                    return (
+                      <tr key={p.id} style={{ borderBottom: `1px solid ${GRAY2}` }}>
+                        <td style={{ padding: "7px 8px", fontWeight: 600, maxWidth: 300 }}><div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={p.nombre}>{(p.nombre || "").trim()}</div></td>
+                        <td style={{ padding: "7px 8px", textAlign: "right" }}>{numM(p.visitantes)}</td>
+                        <td style={{ padding: "7px 8px", textAlign: "right" }}>{numM(p.clics)}</td>
+                        <td style={{ padding: "7px 8px", textAlign: "right" }}>{numM(p.agregados)}</td>
+                        <td style={{ padding: "7px 8px", textAlign: "right", fontWeight: 800, color: t < 3 && Number(p.visitantes) >= 15 ? RED : t >= 10 ? "#0F6E56" : BLACK }}>{Number.isFinite(t) ? pctM(t, 1) : "—"}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Tarjeta>
+
+        {/* OFERTAS */}
+        <Tarjeta titulo="Ofertas" Icono={Zap} color="#B45309"
+          nota="Personas distintas. “Avisos de oferta en el catálogo” cuenta los clics en el aviso que sale dentro del catálogo (desde el 2 de diciembre de 2026).">
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 12, marginBottom: 14 }}>
+            <Dato valor={numM(of.ver_visitantes)} etiqueta="Visitaron Ofertas" color="#B45309" />
+            <Dato valor={numM(of.agregar_visitantes)} etiqueta="Agregaron una oferta" sub={`${pctM(pc(of.agregar_visitantes, of.ver_visitantes), 0)} de quienes la visitaron · ${numM(of.agregar_n)} veces`} color="#0F6E56" />
+            <Dato valor={numM(of.aviso_catalogo_clics)} etiqueta="Clics en el aviso de oferta del catálogo" color="#1D4ED8" />
+          </div>
+          <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>Ofertas más agregadas</div>
+          {(of.top || []).length === 0 ? <Vacio>Sin ofertas agregadas en este rango.</Vacio> : (() => { const mx = Math.max(1, ...(of.top || []).map(x => Number(x.n) || 0)); return of.top.slice(0, 8).map((x, i) => <BarraTop key={x.nombre + i} etiqueta={(x.nombre || "").trim()} valor={Number(x.n)} maximo={mx} color="#B45309" delay={i * 0.04} texto={`${numM(x.n)} · ${numM(x.visitantes)} personas`} />); })()}
+        </Tarjeta>
+
+        {/* SUGERENCIAS */}
+        <Tarjeta titulo="Sugerencias “Combínalo con estos”" Icono={Sparkles} color="#5B21B6"
+          nota="Desde el 23 de diciembre de 2026. Mide si el panel que sale al agregar un producto se usa. Evalúa con al menos 2 o 3 semanas de datos antes de decidir si se mantiene, se limita o se quita.">
+          {(Number(sg.vistas_n) || 0) === 0 ? <Vacio>Todavía no se mostró el panel de sugerencias en este rango.</Vacio> : (
+            <>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(130px, 1fr))", gap: 12, marginBottom: 14 }}>
+                <Dato valor={numM(sg.vistas_n)} etiqueta="Veces que salió el panel" sub={`${numM(sg.vistas_visitantes)} personas`} color="#5B21B6" />
+                <Dato valor={numM(sg.clics_n)} etiqueta="Veces que tocaron una sugerencia" sub={`${pctM(pc(sg.clics_n, sg.vistas_n), 0)} de las veces que salió`} color="#0F6E56" />
+              </div>
+              <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>¿Desde dónde agregan al pedido?</div>
+              {origenTot === 0 ? <Vacio>Sin datos de origen todavía.</Vacio> : [["Desde la tarjeta del catálogo", sg.origen_tarjeta, "#1D4ED8"], ["Desde la ventana del producto", sg.origen_ventana, "#856404"], ["Desde una sugerencia", sg.origen_sugerencia, "#5B21B6"]].map(([t, n, col], i) => (
+                <BarraTop key={t} etiqueta={t} valor={Number(n) || 0} maximo={Math.max(1, origenTot)} color={col} delay={i * 0.04} texto={`${numM(n)} · ${pctM(pc(n, origenTot), 0)}`} />
+              ))}
+            </>
+          )}
+        </Tarjeta>
+
+        {/* BÚSQUEDAS SIN RESULTADO */}
+        <Tarjeta titulo="Búsquedas sin resultado" Icono={Search} color={RED}
+          nota={desdeSinRes ? `Lo que buscaron y el catálogo no tiene. Se guarda desde el ${fecha(desdeSinRes)}. Son productos que podrías conseguir o nombres que los clientes usan distinto.` : "Lo que buscan los clientes y el catálogo no tiene. Se empieza a guardar al subir esta actualización."}>
+          {sinRes.length === 0 ? <Vacio>{desdeSinRes ? "Nadie buscó algo sin resultado en este rango." : "Todavía no hay datos. Cuando un cliente busque algo que no existe, aparecerá aquí."}</Vacio> : sinRes.slice(0, 10).map((x, i) => (
+            <BarraTop key={x.termino} etiqueta={x.termino} valor={Number(x.n)} maximo={maxSin} color={RED} delay={i * 0.04} texto={`${numM(x.n)} · ${numM(x.visitantes)} personas`} />
+          ))}
+        </Tarjeta>
+      </div>
+    );
+  }
+  return (
+    <div style={{ marginTop: 28 }}>
+      <div style={{ fontWeight: 900, fontSize: 18, marginBottom: 4, display: "flex", alignItems: "center", gap: 8 }}><TrendingUp size={20} color={RED} /> Más métricas de la web</div>
+      <p style={{ fontSize: 13, color: GRAY3, margin: "0 0 16px", lineHeight: 1.5, maxWidth: 760 }}>Cuántos visitantes terminan comprando, de dónde llegan, a qué hora entran, qué productos miran sin agregar y si las ofertas y sugerencias funcionan. Usa el mismo rango de fechas de arriba.</p>
+      {cuerpo}
+    </div>
+  );
+}
+
 function AnalyticsPanel() {
   const { showToast } = useApp();
   const [rangoTipo, setRangoTipo] = useState("semana"); // dia | semana | mes | anio | todo | personalizado
@@ -1729,20 +2516,38 @@ function AnalyticsPanel() {
   // y se cortaban en 20.000: en una semana o un mes con mas visitas, los numeros salian incompletos.
   // Aqui cada grupo se vuelve a repetir "n" veces para que el resto de la pantalla cuente igual que siempre.
   const cargarEventosCompactos = async (desdeISO, hastaISO) => {
-    await sb.ensureFreshToken();
-    const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/analitica_eventos`, {
-      method: "POST", headers: sb.dataHeaders(), body: JSON.stringify({ p_desde: desdeISO, p_hasta: hastaISO }),
-    });
-    if (!r.ok) throw new Error(await r.text());
-    const filas = await r.json();
     const out = [];
+    // Versión compacta (columnas + diccionarios, ~10 veces más liviana y rápida con mes/año/todo).
+    // Si por algo no está disponible, se usa la consulta anterior para que la pantalla no quede vacía.
+    let compacto = null;
+    try { compacto = await rpcConReintento("analitica_eventos_v2", { p_desde: desdeISO, p_hasta: hastaISO }); } catch (_e) { compacto = null; }
+    if (compacto && Array.isArray(compacto.n) && compacto.v === 2) {
+      const dic = compacto.dic || {};
+      const g = (lista, i) => (i >= 0 && lista ? lista[i] ?? null : null);
+      const dias = {};
+      const base = Date.UTC(2020, 0, 1);
+      for (let k = 0; k < compacto.n.length; k++) {
+        const off = compacto.d[k];
+        const dia = dias[off] || (dias[off] = new Date(base + off * 86400000).toISOString().slice(0, 10) + "T00:00:00+00:00");
+        const fila = {
+          tipo: g(dic.tipo, compacto.t[k]), valor: g(dic.valor, compacto.a[k]), valor_nombre: g(dic.nombre, compacto.m[k]),
+          visitante_id: g(dic.visitante, compacto.x[k]), usuario_id: g(dic.usuario, compacto.u[k]), created_at: dia, n: compacto.n[k],
+        };
+        const n = Number(fila.n) || 1;
+        for (let i = 0; i < n; i++) out.push(fila);
+      }
+      return out;
+    }
+    // Con "Todo" esta consulta es la más pesada; si la base de datos tarda de más, se reintenta sola.
+    const filas = await rpcConReintento("analitica_eventos", { p_desde: desdeISO, p_hasta: hastaISO });
     for (const f of filas || []) { const n = Number(f.n) || 1; for (let i = 0; i < n; i++) out.push(f); }
     return out;
   };
   const idPeticionRef = useRef(0);
+  const [errorCarga, setErrorCarga] = useState("");
   const cargarDatos = async (silencioso = false) => {
     const miId = ++idPeticionRef.current;
-    if (silencioso !== true) setCargando(true);
+    if (silencioso !== true) { setCargando(true); setErrorCarga(""); }
     try {
       const desdeISO = `${desde}T00:00:00`, hastaISO = `${hasta}T23:59:59`;
       const desdeAntISO = `${desdeAnt}T00:00:00`, hastaAntISO = `${hastaAnt}T23:59:59`;
@@ -1773,10 +2578,12 @@ function AnalyticsPanel() {
         sb.get("pedidos", `?or=(and(tipo.eq.cotizacion,created_at.gte.${desdeCotizacionesISO},created_at.lte.${hastaISO}),and(es_cotizacion_convertida.eq.true,fecha_cotizacion_original.gte.${desdeCotizacionesISO},fecha_cotizacion_original.lte.${hastaISO}))&select=id,es_cotizacion_convertida,creado_por_usuario_id`),
         // Cuentas del equipo (admin/operadores), para poder mostrar el nombre de cada uno
         sb.get("usuarios", `?or=(rol.not.is.null,es_admin.eq.true)&select=id,nombre`),
-        // Mismo trío, pero del periodo anterior -- para calcular el % de cambio
-        cargarEventosCompactos(desdeAntISO, hastaAntISO),
-        sb.get("usuarios", `?created_at=gte.${desdeAntISO}&created_at=lte.${hastaAntISO}&origen_cuenta=eq.web`),
-        sb.get("usuarios", `?created_at=gte.${desdeAntISO}&created_at=lte.${hastaAntISO}&origen_cuenta=eq.admin_manual`),
+        // Mismo trío, pero del periodo anterior -- para calcular el % de cambio.
+        // Con "Todo" no existe periodo anterior (empezaría antes de que existiera el negocio): se
+        // omite para no hacer tres consultas pesadas que siempre devuelven vacío.
+        rangoTipo === "todo" ? Promise.resolve([]) : cargarEventosCompactos(desdeAntISO, hastaAntISO).catch(() => []), // si falla, solo se pierde el % de cambio, no toda la pantalla
+        rangoTipo === "todo" ? Promise.resolve([]) : sb.get("usuarios", `?created_at=gte.${desdeAntISO}&created_at=lte.${hastaAntISO}&origen_cuenta=eq.web`),
+        rangoTipo === "todo" ? Promise.resolve([]) : sb.get("usuarios", `?created_at=gte.${desdeAntISO}&created_at=lte.${hastaAntISO}&origen_cuenta=eq.admin_manual`),
       ]);
       // Si mientras esperábamos ya se disparó una petición más nueva (otro clic de
       // filtro), esta respuesta quedó vieja -- se descarta en silencio, sin tocar
@@ -1788,8 +2595,11 @@ function AnalyticsPanel() {
     } catch(e) {
       if (miId !== idPeticionRef.current) return;
       console.warn("Error cargando analítica:", e.message);
+      // En un refresco automático (silencioso) que falla, se conservan los números que ya se veían
+      if (silencioso === true) { if (miId === idPeticionRef.current) setCargando(false); return; }
       setEventos([]); setUsuariosNuevos([]); setClientesManuales([]); setPedidosPres([]); setCotizaciones([]); setEquipoNombres([]);
       setEventosAnterior([]); setUsuariosAnterior([]); setManualesAnterior([]);
+      setErrorCarga(e.message || "La base de datos tardó demasiado en responder.");
     }
     if (miId === idPeticionRef.current) setCargando(false);
   };
@@ -1804,7 +2614,8 @@ function AnalyticsPanel() {
     clearTimeout(timerVivoRef.current);
     timerVivoRef.current = setTimeout(() => cargarDatos(true), 4000);
   });
-  useRefrescoPeriodico(() => cargarDatos(true), 60000);
+  // Con "Todo" el cálculo es más pesado: se refresca cada 5 min en vez de cada minuto
+  useRefrescoPeriodico(() => cargarDatos(true), rangoTipo === "todo" ? 300000 : 60000);
   useEffect(() => () => clearTimeout(timerVivoRef.current), []);
 
   // Visitas en vivo: independiente del filtro de fecha. Se refresca cada 5 segundos y
@@ -2036,6 +2847,12 @@ function AnalyticsPanel() {
 
       <SelectorRangoAnalytics rangoTipo={rangoTipo} setRangoTipo={setRangoTipo} rangoInicioP={rangoInicioP} setRangoInicioP={setRangoInicioP} rangoFinP={rangoFinP} setRangoFinP={setRangoFinP} />
 
+      {!cargando && errorCarga && (
+        <div style={{ background: "#FFF0EF", border: "1px solid #F5C2C0", borderRadius: 14, padding: "14px 18px", marginBottom: 18, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+          <div style={{ fontSize: 14, color: "#B01519", fontWeight: 700 }}>No se pudieron cargar los datos de este rango, por eso salen en cero. Intenta de nuevo o elige un rango más corto.</div>
+          <button onClick={() => cargarDatos()} style={{ background: RED, color: WHITE, border: "none", borderRadius: 10, padding: "8px 16px", fontWeight: 800, fontSize: 13, cursor: "pointer" }}>Reintentar</button>
+        </div>
+      )}
       {cargando ? <Spinner /> : (
         <>
           {/* 2 WIDGETS GRANDES CON GRÁFICO DE LÍNEA + COMPARACIÓN WEB VS MANUAL */}
@@ -2155,6 +2972,9 @@ function AnalyticsPanel() {
             </p>
           </div>
 
+          {/* CATEGORÍA MÁS VENDIDA (ventas reales del rango, no clics) */}
+          <CategoriaMasVendida desde={desde} hasta={hasta} />
+
           {/* TOP 4 LISTAS */}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: 18 }}>
             <div style={{ background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 14, padding: 20 }}>
@@ -2218,6 +3038,9 @@ function AnalyticsPanel() {
               onClose={() => setListaCompletaModal(null)}
             />
           )}
+
+          {/* MÁS MÉTRICAS: embudo, calidad de la visita, horas, fuentes, interés por producto, ofertas, sugerencias */}
+          <AnalyticsWebExtra desde={desde} hasta={hasta} rangoTipo={rangoTipo} />
 
           {/* ANÁLISIS POR OPERADOR / VENDEDOR */}
           <div style={{ background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 14, padding: 20, marginTop: 18 }}>
@@ -3259,7 +4082,7 @@ function ClientesDuplicadosPanel({ users, orders, abierto, setAbierto, onFusiona
 // ═══════════════════════════════════════════════════════════════
 //  OFERTAS — campañas ("Ofertas de Black Weekend"), ofertas de un producto
 //  y combos fijos, separados en sección Detal y sección Mayor.
-//  Solo UNA campaña puede estar activa a la vez (la base de datos lo exige).
+//  Pueden estar activas hasta 2 campañas a la vez (la tienda muestra las dos en grande).
 // ═══════════════════════════════════════════════════════════════
 
 // Fecha de un <input type="datetime-local"> <-> timestamp, siempre en hora de Panamá (UTC-5)
@@ -3279,7 +4102,7 @@ function fechaCortaPanama(iso) {
 }
 
 function OfertasAdmin() {
-  const { products, showToast } = useApp();
+  const { products, categories, showToast } = useApp();
   const [campanas, setCampanas] = useState([]);
   const [items, setItems] = useState([]);       // ofertas de TODAS las campañas
   const [comboRows, setComboRows] = useState([]);
@@ -3290,8 +4113,12 @@ function OfertasAdmin() {
   const [guardando, setGuardando] = useState(false);
   const [subiendoImg, setSubiendoImg] = useState(false);
   const [busquedaProd, setBusquedaProd] = useState("");
+  const [catProd, setCatProd] = useState("");         // filtro por categoría al elegir producto de una oferta
+  const [soloFaltan, setSoloFaltan] = useState(false); // ocultar los productos que ya están en la campaña
   const [busquedaOferta, setBusquedaOferta] = useState(""); // buscador de la lista de ofertas de la campaña
   const imgRef = useRef(null);
+  const portadaRef = useRef(null);
+  const [subiendoPortada, setSubiendoPortada] = useState(false);
 
   const productosPorId = {};
   products.forEach(p => { productosPorId[p.id] = p; });
@@ -3316,20 +4143,50 @@ function OfertasAdmin() {
     const ahora = Date.now();
     if (c.fecha_fin && new Date(c.fecha_fin).getTime() < ahora) return { txt: c.activa ? "ACTIVA · VENCIDA" : "VENCIDA", bg: "#FDE2E2", color: "#9B1C1C" };
     if (c.activa && c.fecha_inicio && new Date(c.fecha_inicio).getTime() > ahora) return { txt: "PROGRAMADA", bg: "#FFF3CD", color: "#856404" };
+    if (c.activa && c.fecha_fin_original && new Date(c.fecha_fin_original).getTime() < ahora) return { txt: "ACTIVA · EXTENDIDA", bg: "#FFE9C7", color: "#8A4B00" };
     if (c.activa) return { txt: "ACTIVA", bg: "#D4EDDA", color: "#155724" };
     return { txt: "BORRADOR", bg: GRAY2, color: GRAY3 };
   };
 
+  // ── Tiempo extra: mueve el fin de la campaña y guarda el fin original (la tienda muestra "Oferta extendida") ──
+  const [extra, setExtra] = useState(null); // { mins, custom }
+  const textoDuracion = (mins) => { const d = Math.floor(mins / 1440), h = Math.floor((mins % 1440) / 60), m = mins % 60; return [d && `${d} día${d > 1 ? "s" : ""}`, h && `${h} h`, m && `${m} min`].filter(Boolean).join(" ") || "0 min"; };
+  const minsExtra = () => { if (!extra) return 0; const c = parseFloat(String(extra.custom).replace(",", ".")); return extra.custom !== "" && c > 0 ? Math.round(c * 60) : extra.mins; };
+  const nuevoFinExtra = () => { if (!sel || !sel.fecha_fin) return null; return new Date(Math.max(Date.now(), new Date(sel.fecha_fin).getTime()) + minsExtra() * 60000); };
+  const guardarExtra = async () => {
+    const nuevo = nuevoFinExtra(); const mins = minsExtra();
+    if (!nuevo || mins <= 0) { alert("Elige cuánto tiempo extra quieres agregar."); return; }
+    if (mins > 60 * 24 * 30) { alert("El tiempo extra máximo es 30 días."); return; }
+    setGuardando(true);
+    try {
+      await sb.patch("campanas_ofertas", sel.id, { fecha_fin: nuevo.toISOString(), fecha_fin_original: sel.fecha_fin_original || sel.fecha_fin });
+      setExtra(null); showToast("Tiempo extra agregado: la tienda muestra \"Oferta extendida\""); await cargar();
+    } catch (e) { alert("No se pudo agregar el tiempo extra: " + e.message); }
+    setGuardando(false);
+  };
+  const quitarExtra = async () => {
+    if (!sel || !sel.fecha_fin_original) return;
+    if (!confirm("¿Quitar el tiempo extra? La campaña terminará en su fecha original" + (new Date(sel.fecha_fin_original).getTime() < Date.now() ? " (que ya pasó, así que dejará de verse en la tienda)." : "."))) return;
+    setGuardando(true);
+    try {
+      await sb.patch("campanas_ofertas", sel.id, { fecha_fin: sel.fecha_fin_original, fecha_fin_original: null });
+      setExtra(null); showToast("Tiempo extra quitado"); await cargar();
+    } catch (e) { alert("Error: " + e.message); }
+    setGuardando(false);
+  };
+
   // ── Campañas ──
-  const nuevaCampana = () => setCampForm({ prefijo: "Ofertas de", nombre: "", subtitulo: "", color_principal: "#E31E24", color_secundario: "#111111", fecha_inicio: "", fecha_fin: "" });
-  const editarCampana = (c) => setCampForm({ id: c.id, prefijo: c.prefijo || "", nombre: c.nombre || "", subtitulo: c.subtitulo || "", color_principal: c.color_principal || "#E31E24", color_secundario: c.color_secundario || "#111111", fecha_inicio: aInputPanama(c.fecha_inicio), fecha_fin: aInputPanama(c.fecha_fin) });
+  const nuevaCampana = () => setCampForm({ prefijo: "Ofertas de", nombre: "", subtitulo: "", color_principal: "#E31E24", color_secundario: "#111111", fecha_inicio: "", fecha_fin: "", imagen_portada_url: "" });
+  const editarCampana = (c) => setCampForm({ id: c.id, prefijo: c.prefijo || "", nombre: c.nombre || "", subtitulo: c.subtitulo || "", color_principal: c.color_principal || "#E31E24", color_secundario: c.color_secundario || "#111111", fecha_inicio: aInputPanama(c.fecha_inicio), fecha_fin: aInputPanama(c.fecha_fin), imagen_portada_url: c.imagen_portada_url || "" });
   const guardarCampana = async () => {
     if (!campForm.nombre.trim()) { alert("Escribe el nombre de la campaña (ej. Black Weekend)."); return; }
     const ini = desdeInputPanama(campForm.fecha_inicio), fin = desdeInputPanama(campForm.fecha_fin);
     if (ini && fin && new Date(fin) <= new Date(ini)) { alert("La fecha de fin debe ser después de la de inicio."); return; }
     setGuardando(true);
     try {
-      const body = { prefijo: campForm.prefijo.trim(), nombre: campForm.nombre.trim(), subtitulo: campForm.subtitulo.trim() || null, color_principal: campForm.color_principal, color_secundario: campForm.color_secundario, fecha_inicio: ini, fecha_fin: fin };
+      const body = { prefijo: campForm.prefijo.trim(), nombre: campForm.nombre.trim(), subtitulo: campForm.subtitulo.trim() || null, color_principal: campForm.color_principal, color_secundario: campForm.color_secundario, fecha_inicio: ini, fecha_fin: fin, imagen_portada_url: campForm.imagen_portada_url || null };
+      const actualC = campForm.id ? campanas.find(x => x.id === campForm.id) : null;
+      if (actualC && (!fin || !actualC.fecha_fin || new Date(fin).getTime() !== new Date(actualC.fecha_fin).getTime())) body.fecha_fin_original = null; // cambiaste la fecha a mano: ya no es "extendida"
       if (campForm.id) await sb.patch("campanas_ofertas", campForm.id, body);
       else { const r = await sb.post("campanas_ofertas", body); setSelId(r[0].id); }
       setCampForm(null); showToast("Campaña guardada"); await cargar();
@@ -3344,11 +4201,18 @@ function OfertasAdmin() {
     try { return txt ? JSON.parse(txt) : null; } catch (e) { return null; } // activar_campana no devuelve nada
   };
   const activarCampana = async (c) => {
-    const hayOtra = campanas.find(x => x.activa && x.id !== c.id);
+    const otras = campanas.filter(x => x.activa && x.id !== c.id);
     const nItems = items.filter(i => i.campana_id === c.id && i.activo).length;
     if (nItems === 0 && !confirm("Esta campaña no tiene ofertas activas todavía. ¿Activarla de todas formas?")) return;
-    if (hayOtra && !confirm(`Solo puede haber una campaña activa. Se desactivará "${hayOtra.prefijo} ${hayOtra.nombre}". ¿Continuar?`)) return;
-    try { await rpc("activar_campana", { p_id: c.id }); showToast("Campaña activada: ya se ve en la tienda"); await cargar(); }
+    // Pueden estar activas 2 campañas a la vez: la tienda muestra las dos en grande.
+    let juntas = false;
+    if (otras.length >= 2) { alert(`Ya hay 2 campañas activas ("${otras[0].nombre}" y "${otras[1].nombre}"). Desactiva una primero.`); return; }
+    if (otras.length === 1) {
+      const o = otras[0];
+      if (confirm(`Ya está activa "${o.prefijo} ${o.nombre}".\n\n¿Activar esta campaña TAMBIÉN, para que las dos salgan juntas en grande en la tienda?\n\nAceptar = las dos juntas\nCancelar = otras opciones`)) juntas = true;
+      else if (!confirm(`¿Entonces reemplazar "${o.prefijo} ${o.nombre}" por esta? (quedaría una sola campaña activa)`)) return;
+    }
+    try { await rpc(juntas ? "activar_campana_junta" : "activar_campana", { p_id: c.id }); showToast(juntas ? "Campaña activada junto a la otra: la tienda muestra las dos" : "Campaña activada: ya se ve en la tienda"); await cargar(); }
     catch (e) { alert("No se pudo activar: " + e.message); }
   };
   const desactivarCampana = async (c) => {
@@ -3387,8 +4251,8 @@ function OfertasAdmin() {
     if (f.tipo === "combo" && (filas.length === 0 || filas.some(r => r.cantidad <= 0))) return null;
     const info = ofertaInfo(tmp, productosPorId, filas);
     if (!info) return null;
-    const costo = info.lineas.reduce((s, l) => s + (Number(l.product.costo) || 0) * l.piezas, 0);
-    const sinCosto = info.lineas.some(l => !(Number(l.product.costo) > 0));
+    const costo = info.lineas.reduce((s, l) => s + costoProducto(l.product) * l.piezas, 0);
+    const sinCosto = info.lineas.some(l => !(costoProducto(l.product) > 0));
     return { info, costo, sinCosto };
   };
   const guardarOferta = async () => {
@@ -3451,6 +4315,20 @@ function OfertasAdmin() {
     setSubiendoImg(false);
   };
 
+  const subirPortada = async (e) => {
+    const file = e.target.files[0]; e.target.value = "";
+    if (!file) return;
+    setSubiendoPortada(true);
+    try {
+      const fileComprimido = await comprimirImagen(file, 1800, 0.82);
+      const limpio = file.name.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-zA-Z0-9.\-_]/g, "_").replace(/\.[^.]+$/, "") + ".jpg";
+      const path = `portadas/${Date.now()}_${limpio}`;
+      await sb.upload("banners", path, fileComprimido);
+      setCampForm(prev => ({ ...prev, imagen_portada_url: `${sb.publicUrl("banners", path)}?t=${Date.now()}` }));
+    } catch (err) { alert("Error subiendo la portada: " + err.message); }
+    setSubiendoPortada(false);
+  };
+
   const money = (n) => "$" + Number(n).toFixed(2);
   const inputChico = { ...S.input, marginBottom: 0, padding: "8px 10px" };
 
@@ -3485,7 +4363,7 @@ function OfertasAdmin() {
           <div style={{ display: "grid", gap: 10 }}>
             {lista.map(o => {
               const info = ofertaInfo(o, productosPorId, comboRows);
-              const costo = info ? info.lineas.reduce((s, l) => s + (Number(l.product.costo) || 0) * l.piezas, 0) : 0;
+              const costo = info ? info.lineas.reduce((s, l) => s + costoProducto(l.product) * l.piezas, 0) : 0;
               const bajoCosto = info && costo > 0 && Number(o.precio_oferta) < costo;
               return (
                 <div key={o.id} style={{ display: "flex", gap: 12, alignItems: "center", background: WHITE, border: `1px solid ${info ? GRAY2 : RED}`, borderRadius: 12, padding: 12, opacity: o.activo ? 1 : 0.55, flexWrap: "wrap" }}>
@@ -3526,12 +4404,77 @@ function OfertasAdmin() {
     );
   };
 
-  const productosFiltrados = (() => {
-    const q = busquedaProd.trim().toLowerCase();
-    const base = products.filter(p => p.activo !== false);
-    if (!q) return base.slice(0, 40);
-    return base.filter(p => `${p.nombre} ${p.referencia || ""}`.toLowerCase().includes(q)).slice(0, 40);
+  // Dónde está ya cada producto dentro de ESTA campaña (como oferta suelta o dentro de un combo).
+  // No cuenta la oferta que se está editando.
+  const presTxt = (p, pres) => pres === "pieza" ? "Pieza" : (p?.modalidad_presentacion === "perfumeria" ? (pres === "media" ? "3 piezas" : "6 piezas") : (pres === "media" ? "Media docena" : "Docena"));
+  const yaEnCampana = (() => {
+    const m = {};
+    const poner = (pid, x) => { (m[pid] = m[pid] || []).push(x); };
+    itemsSel.forEach(o => {
+      if (ofForm && ofForm.id === o.id) return;
+      const pausa = o.activo ? "" : " (pausada)";
+      if (o.tipo === "producto" && o.producto_id) poner(o.producto_id, `${o.seccion === "detal" ? "Detal" : "Mayor"} · ${presTxt(productosPorId[o.producto_id], o.presentacion)}${pausa}`);
+      else if (o.tipo === "combo") comboRows.filter(r => r.oferta_id === o.id).forEach(r => poner(r.producto_id, `Combo "${o.titulo || "sin nombre"}"${pausa}`));
+    });
+    return m;
   })();
+  const catNombre = (id) => (categories || []).find(c => c.id === id)?.nombre || "";
+  const productosActivos = products.filter(p => p.activo !== false);
+  const conteoCat = {};
+  productosActivos.forEach(p => { conteoCat[p.categoria_id] = (conteoCat[p.categoria_id] || 0) + 1; });
+  const categoriasConProductos = [...(categories || [])].filter(c => conteoCat[c.id]).sort((a, b) => String(a.nombre).localeCompare(String(b.nombre)));
+  const filtroProdActivo = !!(busquedaProd.trim() || catProd || soloFaltan);
+  const productosCoinciden = (() => {
+    const palabras = sinAcentos(busquedaProd).split(/\s+/).filter(Boolean);
+    return productosActivos.filter(p => {
+      if (catProd && String(p.categoria_id) !== String(catProd)) return false;
+      if (soloFaltan && yaEnCampana[p.id]) return false;
+      if (palabras.length === 0) return true;
+      const texto = sinAcentos(`${p.nombre} ${p.referencia || ""} ${catNombre(p.categoria_id)}`);
+      return palabras.every(w => texto.includes(w));
+    });
+  })();
+  const LIMITE_PROD = 60;
+  const productosFiltrados = productosCoinciden.slice(0, LIMITE_PROD);
+  // Barra de filtros + fila de producto (con foto y aviso "ya está en la campaña")
+  const filtrosProducto = (
+    <>
+      <input style={{ ...S.input, marginBottom: 6 }} placeholder="Buscar por nombre, referencia o categoría…" value={busquedaProd} onChange={e => setBusquedaProd(e.target.value)} />
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 6 }}>
+        <select style={{ ...S.input, marginBottom: 0, padding: "8px 10px", flex: "1 1 180px", minWidth: 0 }} value={catProd} onChange={e => setCatProd(e.target.value)}>
+          <option value="">Todas las categorías</option>
+          {categoriasConProductos.map(c => <option key={c.id} value={c.id}>{c.nombre} ({conteoCat[c.id]})</option>)}
+        </select>
+        <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" }}>
+          <input type="checkbox" checked={soloFaltan} onChange={e => setSoloFaltan(e.target.checked)} /> Ocultar los ya agregados
+        </label>
+      </div>
+      <div style={{ fontSize: 11, color: GRAY3, marginBottom: 6 }}>
+        {productosCoinciden.length === 0 ? "Sin resultados" : `${productosCoinciden.length > LIMITE_PROD ? `Mostrando ${LIMITE_PROD} de ${productosCoinciden.length}: escribe o elige una categoría para acotar` : `${productosCoinciden.length} producto${productosCoinciden.length === 1 ? "" : "s"}`}`}
+        {filtroProdActivo && <button type="button" onClick={() => { setBusquedaProd(""); setCatProd(""); setSoloFaltan(false); }} style={{ marginLeft: 8, background: "none", border: "none", color: RED, fontWeight: 700, fontSize: 11, cursor: "pointer", padding: 0 }}>Limpiar filtros</button>}
+      </div>
+    </>
+  );
+  const filaProducto = (p, onClick, mas = false) => {
+    const ya = yaEnCampana[p.id];
+    return (
+      <div key={p.id} onClick={onClick} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 12px", cursor: "pointer", borderBottom: `1px solid ${GRAY}`, fontSize: 13, background: ya ? "#F3FBF5" : "transparent" }}>
+        <div style={{ width: 42, height: 42, borderRadius: 6, background: GRAY, overflow: "hidden", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          {p.imagen_url ? <img src={imagenOptimizada(p.imagen_url, 150)} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <Package size={18} color={GRAY3} />}
+        </div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{mas ? "+ " : ""}{p.nombre}</div>
+          <div style={{ color: GRAY3, fontSize: 11 }}>{p.referencia}{catNombre(p.categoria_id) ? ` · ${catNombre(p.categoria_id)}` : ""}</div>
+        </div>
+        {ya && (
+          <div title={ya.join(" | ")} style={{ flexShrink: 0, maxWidth: 150, textAlign: "right" }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 4, background: "#D4EDDA", color: "#155724", borderRadius: 999, padding: "2px 8px", fontSize: 11, fontWeight: 800 }}><CheckCircle2 size={12} /> Ya en la campaña</span>
+            <div style={{ fontSize: 10, color: "#155724", marginTop: 2, lineHeight: 1.2 }}>{ya.slice(0, 2).join(" · ")}{ya.length > 2 ? ` +${ya.length - 2}` : ""}</div>
+          </div>
+        )}
+      </div>
+    );
+  };
   const res = ofForm ? resumenForm(ofForm) : null;
   // Precios "de antes" que se pueden mostrar tachados: los de la web del producto
   const opcionesAntes = (() => {
@@ -3587,6 +4530,7 @@ function OfertasAdmin() {
                   </div>
                   <div style={{ fontSize: 12, color: GRAY3, marginTop: 6 }}>{n} oferta{n !== 1 ? "s" : ""}</div>
                   {(c.fecha_inicio || c.fecha_fin) && <div style={{ fontSize: 11, color: GRAY3, marginTop: 2 }}>{c.fecha_inicio ? fechaCortaPanama(c.fecha_inicio) : "ya"} → {c.fecha_fin ? fechaCortaPanama(c.fecha_fin) : "sin fin"}</div>}
+                  {c.fecha_fin_original && new Date(c.fecha_fin_original).getTime() < new Date(c.fecha_fin).getTime() && <div style={{ fontSize: 11, color: "#8A4B00", marginTop: 2, fontWeight: 700 }}>Tiempo extra agregado (fin original: {fechaCortaPanama(c.fecha_fin_original)})</div>}
                 </div>
               );
             })}
@@ -3600,6 +4544,7 @@ function OfertasAdmin() {
                   {sel.activa
                     ? <button onClick={() => desactivarCampana(sel)} className="oft-btn-press" style={{ background: WHITE, border: `1.5px solid ${GRAY2}`, borderRadius: 8, padding: "8px 14px", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>Desactivar</button>
                     : <button onClick={() => activarCampana(sel)} className="oft-btn-press" style={{ ...S.btnRed, padding: "8px 14px", fontSize: 13 }}><Zap size={14} /> Activar campaña</button>}
+                  {sel.activa && sel.fecha_fin && <button onClick={() => setExtra({ mins: 180, custom: "" })} className="oft-btn-press" style={{ background: BLACK, color: WHITE, border: "none", borderRadius: 8, padding: "8px 14px", fontWeight: 700, fontSize: 13, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}><Timer size={14} /> Agregar tiempo extra</button>}
                   {sel.activa && <a href="/ofertas" target="_blank" rel="noreferrer" style={{ background: WHITE, border: `1.5px solid ${GRAY2}`, borderRadius: 8, padding: "8px 14px", fontWeight: 700, fontSize: 13, color: BLACK, textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 5 }}><ArrowUpRight size={14} /> Ver página</a>}
                   <button onClick={() => editarCampana(sel)} className="oft-btn-press" style={{ background: WHITE, border: `1.5px solid ${GRAY2}`, borderRadius: 8, padding: "8px 12px", cursor: "pointer", display: "flex", alignItems: "center", gap: 5, fontWeight: 700, fontSize: 13 }}><PencilIcon size={14} /> Editar</button>
                   <button onClick={() => duplicarCampana(sel)} className="oft-btn-press" style={{ background: WHITE, border: `1.5px solid ${GRAY2}`, borderRadius: 8, padding: "8px 12px", cursor: "pointer", fontWeight: 700, fontSize: 13 }}>Duplicar</button>
@@ -3621,6 +4566,47 @@ function OfertasAdmin() {
         </>
       )}
 
+      {/* MODAL TIEMPO EXTRA */}
+      {extra && sel && createPortal(
+        <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 16px" }} onClick={() => !guardando && setExtra(null)}>
+          <div className="oft-qv-pop" style={{ background: WHITE, borderRadius: 16, maxWidth: 440, width: "100%", margin: "20px auto", padding: 24 }} onClick={e => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
+              <div style={{ fontWeight: 800, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><Timer size={18} color={RED} /> Agregar tiempo extra</div>
+              <button onClick={() => setExtra(null)} style={{ background: "none", border: "none", cursor: "pointer", display: "flex" }}><X size={22} /></button>
+            </div>
+            <p style={{ fontSize: 12.5, color: GRAY3, margin: "0 0 14px" }}>
+              Cuando se acabe el tiempo normal, el cronómetro de la tienda se queda en cero y aparece <strong>"Oferta extendida"</strong> con un cronómetro pequeño con el tiempo extra.
+            </p>
+            <div style={{ fontSize: 12.5, marginBottom: 12, background: GRAY, borderRadius: 10, padding: "8px 12px" }}>
+              {sel.fecha_fin_original && <div>Fin original: <strong>{fechaCortaPanama(sel.fecha_fin_original)}</strong></div>}
+              <div>Fin actual: <strong>{fechaCortaPanama(sel.fecha_fin)}</strong>{new Date(sel.fecha_fin).getTime() < Date.now() && <span style={{ color: RED, fontWeight: 700 }}> (ya venció: el tiempo extra cuenta desde ahora)</span>}</div>
+            </div>
+            <label style={S.label}>¿Cuánto tiempo extra?</label>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }}>
+              {[[60, "1 hora"], [180, "3 horas"], [360, "6 horas"], [720, "12 horas"], [1440, "24 horas"], [2880, "48 horas"]].map(([m, t]) => {
+                const on = extra.custom === "" && extra.mins === m;
+                return <button key={m} type="button" onClick={() => setExtra({ mins: m, custom: "" })} className="oft-btn-press" style={{ background: on ? BLACK : WHITE, color: on ? WHITE : BLACK, border: `1.5px solid ${on ? BLACK : GRAY2}`, borderRadius: 8, padding: "8px 12px", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>{t}</button>;
+              })}
+            </div>
+            <label style={S.label}>O escribe las horas (ej: 2.5)</label>
+            <input style={S.input} inputMode="decimal" placeholder="Ej: 2.5" value={extra.custom} onChange={e => setExtra({ ...extra, custom: e.target.value.replace(/[^0-9.,]/g, "") })} />
+            {nuevoFinExtra() && minsExtra() > 0 && (
+              <div style={{ background: "#FFF5F5", border: `1px solid ${RED}`, borderRadius: 10, padding: "10px 12px", fontSize: 13, marginBottom: 14 }}>
+                Se agregan <strong>{textoDuracion(minsExtra())}</strong>. La oferta extendida terminará el <strong>{fechaCortaPanama(nuevoFinExtra().toISOString())}</strong>.
+              </div>
+            )}
+            <div style={{ display: "flex", gap: 10 }}>
+              <button onClick={() => setExtra(null)} disabled={guardando} className="oft-btn-press" style={{ ...S.btnOutline, flex: 1, justifyContent: "center" }}>Cancelar</button>
+              <button onClick={guardarExtra} disabled={guardando} className="oft-btn-press" style={{ ...S.btnRed, flex: 1, justifyContent: "center", opacity: guardando ? 0.7 : 1 }}>{guardando ? "Guardando…" : "Agregar tiempo"}</button>
+            </div>
+            {sel.fecha_fin_original && (
+              <button onClick={quitarExtra} disabled={guardando} style={{ background: "none", border: "none", color: GRAY3, textDecoration: "underline", cursor: "pointer", fontSize: 12, marginTop: 12, padding: 0 }}>Quitar el tiempo extra y volver al fin original</button>
+            )}
+          </div>
+        </div>,
+        document.body
+      )}
+
       {/* MODAL CAMPAÑA */}
       {campForm && (
         <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto" }} onClick={() => !guardando && setCampForm(null)}>
@@ -3640,6 +4626,18 @@ function OfertasAdmin() {
               <div><label style={S.label}>Color principal</label><input type="color" value={campForm.color_principal} onChange={e => setCampForm({ ...campForm, color_principal: e.target.value })} style={{ width: "100%", height: 40, border: `1.5px solid ${GRAY2}`, borderRadius: 8, marginBottom: 14, padding: 2 }} /></div>
               <div><label style={S.label}>Color de fondo</label><input type="color" value={campForm.color_secundario} onChange={e => setCampForm({ ...campForm, color_secundario: e.target.value })} style={{ width: "100%", height: 40, border: `1.5px solid ${GRAY2}`, borderRadius: 8, marginBottom: 14, padding: 2 }} /></div>
             </div>
+            <label style={S.label}>Imagen de portada (opcional)</label>
+            <div style={{ border: `1.5px dashed ${GRAY2}`, borderRadius: 12, padding: 10, marginBottom: 6, display: "flex", gap: 12, alignItems: "center" }}>
+              <div style={{ width: 132, height: 84, borderRadius: 10, background: campForm.color_secundario, overflow: "hidden", flexShrink: 0, position: "relative" }}>
+                {campForm.imagen_portada_url ? <img src={campForm.imagen_portada_url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", opacity: 0.55, fontSize: 11, fontWeight: 700, textAlign: "center", padding: 6 }}>Sin imagen: usa los colores</div>}
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-start" }}>
+                <input ref={portadaRef} type="file" accept="image/*" onChange={subirPortada} style={{ display: "none" }} />
+                <button onClick={() => portadaRef.current?.click()} disabled={subiendoPortada} className="oft-btn-press" style={{ ...S.btnOutline, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><Upload size={14} /> {subiendoPortada ? "Subiendo…" : campForm.imagen_portada_url ? "Cambiar imagen" : "Subir imagen"}</button>
+                {campForm.imagen_portada_url && <button onClick={() => setCampForm({ ...campForm, imagen_portada_url: "" })} style={{ background: "none", border: "none", cursor: "pointer", color: GRAY3, fontSize: 12, padding: 0 }}>Quitar imagen</button>}
+              </div>
+            </div>
+            <div style={{ fontSize: 12, color: GRAY3, marginBottom: 14 }}>Se ve de fondo en la portada de la campaña en la tienda. Mejor una foto horizontal (ej. 1600×1000) con lo importante en el centro; el texto de la campaña se escribe encima.</div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               <div><label style={S.label}>Empieza (hora de Panamá)</label><input type="datetime-local" style={S.input} value={campForm.fecha_inicio} onChange={e => setCampForm({ ...campForm, fecha_inicio: e.target.value })} /></div>
               <div><label style={S.label}>Termina</label><input type="datetime-local" style={S.input} value={campForm.fecha_fin} onChange={e => setCampForm({ ...campForm, fecha_fin: e.target.value })} /></div>
@@ -3681,16 +4679,17 @@ function OfertasAdmin() {
                 {ofForm.producto_id ? (
                   <div style={{ display: "flex", alignItems: "center", gap: 10, border: `1.5px solid ${GRAY2}`, borderRadius: 8, padding: 8, marginBottom: 14 }}>
                     <div style={{ width: 40, height: 40, borderRadius: 6, background: GRAY, overflow: "hidden" }}>{productosPorId[ofForm.producto_id]?.imagen_url && <img src={productosPorId[ofForm.producto_id].imagen_url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />}</div>
-                    <div style={{ flex: 1, fontWeight: 700, fontSize: 13 }}>{productosPorId[ofForm.producto_id]?.nombre || "Producto"}</div>
+                    <div style={{ flex: 1, fontWeight: 700, fontSize: 13 }}>{productosPorId[ofForm.producto_id]?.nombre || "Producto"}
+                      {yaEnCampana[ofForm.producto_id] && <div style={{ fontSize: 11, color: "#8A4B00", fontWeight: 700, marginTop: 2 }}>⚠ Ya está en esta campaña: {yaEnCampana[ofForm.producto_id].join(" · ")}</div>}
+                    </div>
                     <button onClick={() => setOfForm({ ...ofForm, producto_id: null })} style={{ background: "none", border: "none", cursor: "pointer", color: RED, fontWeight: 700, fontSize: 12 }}>Cambiar</button>
                   </div>
                 ) : (
                   <div style={{ marginBottom: 14 }}>
-                    <input style={{ ...S.input, marginBottom: 6 }} placeholder="Buscar por nombre o referencia…" value={busquedaProd} onChange={e => setBusquedaProd(e.target.value)} />
-                    <div style={{ border: `1px solid ${GRAY2}`, borderRadius: 10, maxHeight: 200, overflowY: "auto" }}>
-                      {productosFiltrados.map(p => (
-                        <div key={p.id} onClick={() => setOfForm({ ...ofForm, producto_id: p.id })} style={{ padding: "8px 12px", cursor: "pointer", borderBottom: `1px solid ${GRAY}`, fontSize: 13 }}>{p.nombre} <span style={{ color: GRAY3, fontSize: 11 }}>{p.referencia}</span></div>
-                      ))}
+                    {filtrosProducto}
+                    <div style={{ border: `1px solid ${GRAY2}`, borderRadius: 10, maxHeight: 300, overflowY: "auto" }}>
+                      {productosFiltrados.map(p => filaProducto(p, () => setOfForm({ ...ofForm, producto_id: p.id })))}
+                      {productosFiltrados.length === 0 && <div style={{ padding: 16, textAlign: "center", color: GRAY3, fontSize: 12 }}>Ningún producto coincide.</div>}
                     </div>
                   </div>
                 )}
@@ -3708,17 +4707,17 @@ function OfertasAdmin() {
                 <label style={S.label}>Productos del combo ({ofForm.combo.length})</label>
                 {ofForm.combo.map((c, idx) => (
                   <div key={c.producto_id} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                    <div style={{ width: 34, height: 34, borderRadius: 6, background: GRAY, overflow: "hidden", flexShrink: 0 }}>{productosPorId[c.producto_id]?.imagen_url && <img src={imagenOptimizada(productosPorId[c.producto_id].imagen_url, 100)} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} />}</div>
                     <div style={{ flex: 1, fontSize: 13, fontWeight: 700 }}>{productosPorId[c.producto_id]?.nombre || "Producto"}</div>
                     <input type="number" min="1" style={{ ...inputChico, width: 70 }} value={c.cantidad} onChange={e => setOfForm({ ...ofForm, combo: ofForm.combo.map((x, i) => i === idx ? { ...x, cantidad: e.target.value } : x) })} />
                     <span style={{ fontSize: 12, color: GRAY3 }}>pzs</span>
                     <button onClick={() => setOfForm({ ...ofForm, combo: ofForm.combo.filter((_, i) => i !== idx) })} style={{ background: "none", border: "none", cursor: "pointer", color: RED, display: "flex" }}><X size={16} /></button>
                   </div>
                 ))}
-                <input style={{ ...S.input, marginBottom: 6 }} placeholder="Buscar producto para agregar al combo…" value={busquedaProd} onChange={e => setBusquedaProd(e.target.value)} />
-                <div style={{ border: `1px solid ${GRAY2}`, borderRadius: 10, maxHeight: 160, overflowY: "auto", marginBottom: 14 }}>
-                  {productosFiltrados.filter(p => !ofForm.combo.some(c => c.producto_id === p.id)).map(p => (
-                    <div key={p.id} onClick={() => setOfForm({ ...ofForm, combo: [...ofForm.combo, { producto_id: p.id, cantidad: "1" }] })} style={{ padding: "8px 12px", cursor: "pointer", borderBottom: `1px solid ${GRAY}`, fontSize: 13 }}>+ {p.nombre} <span style={{ color: GRAY3, fontSize: 11 }}>{p.referencia}</span></div>
-                  ))}
+                {filtrosProducto}
+                <div style={{ border: `1px solid ${GRAY2}`, borderRadius: 10, maxHeight: 280, overflowY: "auto", marginBottom: 14 }}>
+                  {productosFiltrados.filter(p => !ofForm.combo.some(c => c.producto_id === p.id)).map(p => filaProducto(p, () => setOfForm({ ...ofForm, combo: [...ofForm.combo, { producto_id: p.id, cantidad: "1" }] }), true))}
+                  {productosFiltrados.length === 0 && <div style={{ padding: 16, textAlign: "center", color: GRAY3, fontSize: 12 }}>Ningún producto coincide.</div>}
                 </div>
                 <label style={S.label}>Descripción corta (opcional)</label>
                 <input style={S.input} value={ofForm.descripcion} onChange={e => setOfForm({ ...ofForm, descripcion: e.target.value })} placeholder="Todo lo que necesitas en un solo paquete" />
@@ -3790,6 +4789,7971 @@ function OfertasAdmin() {
   );
 }
 
+// ═══════════ PROTECCIÓN ANTI-FRAUDE (pestaña "Fraude") ═══════════
+// Insignia chica para mostrar el riesgo de un pedido con tarjeta en las listas de Pedidos.
+function InsigniaRiesgo({ r, style }) {
+  if (!r) return null;
+  let txt = null, fondo = "#E8F5E9", color = "#1B5E20";
+  if (r.contracargo) { txt = "CONTRACARGO"; fondo = "#FDE8E8"; color = "#B71C1C"; }
+  else if (r.revision_estado === "pendiente") { txt = "Retenido: verificar antes de enviar"; fondo = "#FDE8E8"; color = "#B71C1C"; }
+  else if (r.revision_estado === "rechazado") { txt = "Rechazado por riesgo"; fondo = "#EEE"; color = "#555"; }
+  else if (r.revision_estado === "aprobado") { txt = "Riesgo revisado y aprobado"; fondo = "#E8F5E9"; color = "#1B5E20"; }
+  else if (r.nivel === "medio") { txt = "Riesgo medio"; fondo = "#FFF4D6"; color = "#8A5A00"; }
+  if (!txt) return null;
+  return <span style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, fontWeight: 800, padding: "2px 8px", borderRadius: 20, background: fondo, color, ...style }}><AlertTriangle size={11} />{txt}</span>;
+}
+
+function telWhatsApp(t) {
+  let p = String(t || "").replace(/\D/g, "");
+  if (p.length === 8) p = "507" + p;
+  return p;
+}
+
+const TIPOS_BLOQUEO = [
+  ["email", "Correo"], ["telefono", "Teléfono"], ["usuario", "Cuenta (id)"],
+  ["visitante", "Dispositivo (id)"], ["pan_token", "Tarjeta (token)"], ["ip", "IP"],
+];
+
+function FraudePanel({ onCambio }) {
+  const { showToast } = useApp();
+  const [cargando, setCargando] = useState(true);
+  const [riesgos, setRiesgos] = useState([]);
+  const [pedidosMap, setPedidosMap] = useState({});
+  const [itemsMap, setItemsMap] = useState({});
+  const [tarjetas, setTarjetas] = useState([]);
+  const [bloqueos, setBloqueos] = useState([]);
+  const [eventos, setEventos] = useState([]);
+  const [config, setConfig] = useState(null);
+  const [cfgForm, setCfgForm] = useState(null);
+  const [ocupado, setOcupado] = useState(null);
+  const [busca, setBusca] = useState("");
+  const [nuevo, setNuevo] = useState({ tipo: "email", valor: "", motivo: "" });
+  const [verOtros, setVerOtros] = useState(false);
+
+  const cargar = async () => {
+    try {
+      const [rs, bl, ev, cf, tj] = await Promise.all([
+        sb.get("pedidos_riesgo", "?order=created_at.desc&limit=300").catch(() => []),
+        sb.get("fraude_bloqueos", "?order=created_at.desc&limit=500").catch(() => []),
+        sb.get("antifraude_eventos", "?order=created_at.desc&limit=40").catch(() => []),
+        sb.get("antifraude_config", "?id=eq.1").catch(() => []),
+        sb.get("pedidos", "?metodo_pago=eq.tarjeta&pagado=eq.true&order=created_at.desc&limit=120").catch(() => []),
+      ]);
+      setRiesgos(rs || []); setBloqueos(bl || []); setEventos(ev || []); setTarjetas(tj || []);
+      if (cf && cf[0]) { setConfig(cf[0]); setCfgForm(f => f || { activo: cf[0].activo, monto_alto: String(cf[0].monto_alto), monto_muy_alto: String(cf[0].monto_muy_alto), retener_desde: String(cf[0].retener_desde), avisar_desde: String(cf[0].avisar_desde) }); }
+      const ids = [...new Set((rs || []).map(r => r.pedido_id))];
+      if (ids.length) {
+        const [ps, its] = await Promise.all([
+          sb.get("pedidos", `?id=in.(${ids.join(",")})`).catch(() => []),
+          sb.get("pedido_items", `?pedido_id=in.(${ids.join(",")})`).catch(() => []),
+        ]);
+        const pm = {}; (ps || []).forEach(p => { pm[p.id] = p; });
+        const im = {}; (its || []).forEach(i => { (im[i.pedido_id] = im[i.pedido_id] || []).push(i); });
+        setPedidosMap(pm); setItemsMap(im);
+      } else { setPedidosMap({}); setItemsMap({}); }
+    } catch (e) { console.error(e); }
+    setCargando(false);
+  };
+  useEffect(() => { cargar(); }, []);
+  useRefrescoPeriodico(cargar, 60000);
+
+  const rpc = async (fn, args) => {
+    await sb.ensureFreshToken();
+    const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, { method: "POST", headers: sb.dataHeaders(), body: JSON.stringify(args) });
+    if (!r.ok) throw new Error(await r.text());
+    const t = await r.text();
+    try { return t ? JSON.parse(t) : null; } catch (e) { return null; }
+  };
+
+  const aprobar = async (pid) => {
+    if (!confirm("¿Aprobar este pedido?\n\nSe creará la venta en Odoo y se enviará la confirmación al cliente. Hazlo solo después de verificar la compra con el cliente.")) return;
+    setOcupado(pid);
+    try {
+      await sb.ensureFreshToken();
+      const r = await fetch(`${SUPABASE_URL}/functions/v1/revisar-pedido-riesgo`, { method: "POST", headers: sb.functionHeaders(), body: JSON.stringify({ pedido_id: pid }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) throw new Error(d.error || "No se pudo aprobar");
+      if (d.odoo_ok === false) alert("Pedido aprobado, pero Odoo NO descontó el inventario:\n\n" + (d.odoo_detalle || "error desconocido") + "\n\nPuedes volver a pulsar «Aprobar» para reintentar, o revisar en Odoo.");
+      else showToast("Pedido aprobado y enviado a Odoo");
+      await cargar(); onCambio && onCambio();
+    } catch (e) { alert("No se pudo aprobar: " + e.message); }
+    setOcupado(null);
+  };
+  const rechazar = async (pid, codigo) => {
+    const nota = prompt(`Rechazar el pedido ${codigo}.\n\nEscribe el motivo (queda guardado):`, "No se pudo verificar la compra");
+    if (nota === null) return;
+    const bloquear = confirm("¿Bloquear también al cliente (cuenta, correo, teléfono y dispositivo) para que no pueda volver a pagar con tarjeta?\n\nAceptar = bloquear\nCancelar = solo rechazar");
+    setOcupado(pid);
+    try {
+      await rpc("antifraude_rechazar", { p_pedido_id: pid, p_nota: nota || null, p_bloquear: bloquear });
+      alert("Pedido rechazado.\n\nIMPORTANTE: el cobro ya se hizo. Devuelve el dinero al cliente desde el portal de BAC / Powertranz (reembolso o anulación) y avísale por WhatsApp.");
+      await cargar(); onCambio && onCambio();
+    } catch (e) { alert("No se pudo rechazar: " + e.message); }
+    setOcupado(null);
+  };
+  const contracargo = async (p) => {
+    const nota = prompt(`Marcar contracargo en el pedido ${p.codigo} ($${Number(p.total).toFixed(2)}).\n\nEsto bloqueará la cuenta, correo, teléfono y dispositivo del cliente.\nNota (opcional):`, "");
+    if (nota === null) return;
+    setOcupado(p.id);
+    try {
+      const d = await rpc("antifraude_contracargo", { p_pedido_id: p.id, p_nota: nota || null });
+      showToast(`Contracargo marcado. Bloqueos nuevos: ${d?.bloqueos_nuevos ?? 0}`);
+      await cargar(); onCambio && onCambio();
+    } catch (e) { alert("No se pudo marcar: " + e.message); }
+    setOcupado(null);
+  };
+  const agregarBloqueo = async () => {
+    const valor = nuevo.valor.trim();
+    if (!valor) { showToast("Escribe el valor a bloquear"); return; }
+    try {
+      await sb.post("fraude_bloqueos", { tipo: nuevo.tipo, valor: nuevo.tipo === "email" ? valor.toLowerCase() : valor, motivo: nuevo.motivo.trim() || "Bloqueo manual" });
+      setNuevo({ tipo: nuevo.tipo, valor: "", motivo: "" });
+      showToast("Bloqueo agregado"); await cargar(); onCambio && onCambio();
+    } catch (e) { alert("No se pudo bloquear (¿ya existe?): " + (e.message || "")); }
+  };
+  const quitarBloqueo = async (b) => {
+    if (!confirm(`¿Quitar el bloqueo de ${b.valor}?\nEsa persona podrá volver a pagar con tarjeta.`)) return;
+    try { await sb.delete("fraude_bloqueos", b.id); showToast("Bloqueo quitado"); await cargar(); } catch (e) { alert("No se pudo quitar: " + (e.message || "")); }
+  };
+  const guardarConfig = async () => {
+    const n = (x) => Number(String(x).replace(",", "."));
+    const f = cfgForm;
+    if (![f.monto_alto, f.monto_muy_alto, f.retener_desde, f.avisar_desde].every(x => Number.isFinite(n(x)) && n(x) >= 0)) { alert("Revisa que los números sean válidos."); return; }
+    if (n(f.monto_muy_alto) < n(f.monto_alto) || n(f.retener_desde) < n(f.avisar_desde)) { alert("El «muy alto» debe ser mayor que el «alto», y retener mayor o igual que avisar."); return; }
+    try {
+      await sb.patch("antifraude_config", 1, { activo: !!f.activo, monto_alto: n(f.monto_alto), monto_muy_alto: n(f.monto_muy_alto), retener_desde: Math.round(n(f.retener_desde)), avisar_desde: Math.round(n(f.avisar_desde)), updated_at: new Date().toISOString() });
+      showToast("Reglas guardadas"); await cargar();
+    } catch (e) { alert("No se pudo guardar: " + (e.message || "")); }
+  };
+
+  const pendientes = riesgos.filter(r => r.revision_estado === "pendiente");
+  const revisados = riesgos.filter(r => r.revision_estado && r.revision_estado !== "pendiente");
+  const contracargos = riesgos.filter(r => r.contracargo);
+  const riesgoDe = {}; riesgos.forEach(r => { riesgoDe[r.pedido_id] = r; });
+  const q = busca.trim().toLowerCase();
+  const tarjetasFiltradas = tarjetas.filter(p => !q || String(p.codigo || "").toLowerCase().includes(q) || String(p.nombre_cliente || "").toLowerCase().includes(q)).slice(0, 25);
+  const fmtF = (iso) => { try { return new Date(iso).toLocaleString("es-PA", { timeZone: "America/Panama", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }); } catch (e) { return ""; } };
+  const caja = { background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 14, padding: 18, marginBottom: 20 };
+  const titulo = { fontSize: 16, fontWeight: 900, marginBottom: 12, display: "flex", alignItems: "center", gap: 8 };
+  const btn = (bg, col = WHITE) => ({ background: bg, color: col, border: "none", borderRadius: 8, padding: "9px 14px", fontWeight: 800, fontSize: 13, cursor: "pointer" });
+  const inp = { padding: "9px 12px", border: `1px solid ${GRAY2}`, borderRadius: 8, fontSize: 14, fontFamily: "inherit" };
+
+  if (cargando) return <div style={{ padding: 40, textAlign: "center" }}><Spinner /></div>;
+
+  return (
+    <>
+      <div style={{ fontSize: 22, fontWeight: 900, marginBottom: 6, display: "flex", alignItems: "center", gap: 10 }}><Lock size={24} color={RED} /> Protección contra fraude</div>
+      <div style={{ fontSize: 13, color: GRAY3, marginBottom: 20, maxWidth: 760 }}>
+        Los pagos con tarjeta que se ven riesgosos quedan <b>retenidos</b>: no se descuenta inventario ni se confirma al cliente hasta que tú los apruebes. Verifica por WhatsApp antes de enviar.
+      </div>
+
+      <div style={{ display: "flex", gap: 14, marginBottom: 22, flexWrap: "wrap" }}>
+        {[["Por revisar", pendientes.length, pendientes.length ? "#B71C1C" : "#155724"], ["Contracargos", contracargos.length, "#856404"], ["Bloqueos activos", bloqueos.length, GRAY3]].map(([l, n, c]) => (
+          <div key={l} style={S.statCard}><div style={{ fontSize: 28, fontWeight: 900, color: c }}>{n}</div><div style={{ fontSize: 13, color: GRAY3 }}>{l}</div></div>
+        ))}
+      </div>
+
+      {/* ── Pedidos retenidos ── */}
+      <div style={caja}>
+        <div style={titulo}><AlertTriangle size={18} color="#B71C1C" /> Pedidos retenidos por revisar</div>
+        {pendientes.length === 0 && <div style={{ color: GRAY3, fontSize: 14 }}>No hay pedidos retenidos. Todo en orden.</div>}
+        {pendientes.map(r => {
+          const p = pedidosMap[r.pedido_id]; if (!p) return null;
+          const its = itemsMap[p.id] || [];
+          const wa = telWhatsApp(p.telefono);
+          const msg = `Hola ${p.nombre_cliente || ""}, te escribimos de Ofertodo. Para proteger tu compra con tarjeta (pedido ${p.codigo}, $${Number(p.total).toFixed(2)}) necesitamos confirmar que fuiste tú. ¿Nos confirmas tu nombre completo y los últimos 4 dígitos de la tarjeta?`;
+          return (
+            <div key={p.id} style={{ border: "2px solid #F5B5B5", background: "#FFF8F8", borderRadius: 12, padding: 14, marginBottom: 14 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+                <div>
+                  <div style={{ fontWeight: 900, fontSize: 15 }}>{p.codigo} · ${Number(p.total).toFixed(2)}</div>
+                  <div style={{ fontSize: 13, color: GRAY3 }}>{p.nombre_cliente} · {p.telefono || "sin teléfono"} · {fmtF(p.created_at)}</div>
+                  <div style={{ fontSize: 12, color: GRAY3 }}>{p.retiro_local ? "Retiro en el local" : (p.direccion || "Sin dirección")}</div>
+                </div>
+                <div style={{ textAlign: "right" }}>
+                  <div style={{ fontWeight: 900, color: "#B71C1C" }}>Riesgo {r.puntaje} pts</div>
+                  <div style={{ fontSize: 12, color: GRAY3 }}>{r.tds_estado ? `3D-Secure: ${r.tds_estado}${r.tds_eci ? " · ECI " + r.tds_eci : ""}` : "3D-Secure: sin dato"}{r.tarjeta_marca ? " · " + r.tarjeta_marca : ""}{r.pais_ip ? " · " + r.pais_ip : ""}</div>
+                </div>
+              </div>
+              <ul style={{ margin: "10px 0", paddingLeft: 18, fontSize: 13 }}>
+                {(Array.isArray(r.motivos) ? r.motivos : []).map((m, i) => <li key={i}>{m.texto} <span style={{ color: GRAY3 }}>({m.puntos > 0 ? "+" : ""}{m.puntos})</span></li>)}
+              </ul>
+              <div style={{ fontSize: 12, color: GRAY3, marginBottom: 10 }}>{its.map(i => `${i.cantidad}× ${i.nombre_producto}`).join(" · ")}</div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {wa && <a href={`https://wa.me/${wa}?text=${encodeURIComponent(msg)}`} target="_blank" rel="noreferrer" style={{ ...btn("#25D366"), textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 6 }}><MessageCircle size={14} /> Verificar por WhatsApp</a>}
+                <button disabled={ocupado === p.id} onClick={() => aprobar(p.id)} style={{ ...btn("#155724"), opacity: ocupado === p.id ? 0.6 : 1 }}>Aprobar</button>
+                <button disabled={ocupado === p.id} onClick={() => rechazar(p.id, p.codigo)} style={{ ...btn("#B71C1C"), opacity: ocupado === p.id ? 0.6 : 1 }}>Rechazar y devolver dinero</button>
+              </div>
+            </div>
+          );
+        })}
+        {revisados.length > 0 && (
+          <div style={{ marginTop: 6 }}>
+            <button onClick={() => setVerOtros(v => !v)} style={{ background: "none", border: "none", color: RED, fontWeight: 800, cursor: "pointer", fontSize: 13, padding: 0 }}>{verOtros ? "Ocultar" : "Ver"} revisados ({revisados.length})</button>
+            {verOtros && revisados.map(r => {
+              const p = pedidosMap[r.pedido_id]; if (!p) return null;
+              const reintentar = r.revision_estado === "aprobado" && r.odoo_ok === false;
+              return (
+                <div key={r.pedido_id} style={{ borderTop: `1px solid ${GRAY2}`, padding: "8px 0", fontSize: 13, display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  <div><b>{p.codigo}</b> · ${Number(p.total).toFixed(2)} · {p.nombre_cliente} — <b>{r.revision_estado}</b>{r.revision_nota ? ` («${r.revision_nota}»)` : ""}{reintentar ? <span style={{ color: "#B71C1C", fontWeight: 800 }}> · Odoo pendiente: {r.odoo_detalle}</span> : null}</div>
+                  {reintentar && <button onClick={() => aprobar(p.id)} style={btn("#856404")}>Reintentar Odoo</button>}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* ── Contracargos ── */}
+      <div style={caja}>
+        <div style={titulo}><CreditCard size={18} color={RED} /> Marcar un contracargo</div>
+        <div style={{ fontSize: 13, color: GRAY3, marginBottom: 10 }}>Si el banco te avisa que un pago con tarjeta fue desconocido o devuelto, búscalo aquí y márcalo: se bloquea al cliente para siempre y cualquier nuevo intento suyo queda frenado.</div>
+        <input value={busca} onChange={e => setBusca(e.target.value)} placeholder="Buscar por código o nombre…" style={{ ...inp, width: "100%", maxWidth: 360, marginBottom: 10 }} />
+        {tarjetasFiltradas.length === 0 && <div style={{ fontSize: 13, color: GRAY3 }}>Sin resultados.</div>}
+        {tarjetasFiltradas.map(p => {
+          const r = riesgoDe[p.id];
+          return (
+            <div key={p.id} style={{ borderTop: `1px solid ${GRAY2}`, padding: "8px 0", display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap", fontSize: 13 }}>
+              <div><b>{p.codigo}</b> · ${Number(p.total).toFixed(2)} · {p.nombre_cliente} · {fmtF(p.created_at)} <InsigniaRiesgo r={r} style={{ marginLeft: 6 }} /></div>
+              {r?.contracargo ? <span style={{ color: "#B71C1C", fontWeight: 800 }}>Contracargo marcado</span> : <button disabled={ocupado === p.id} onClick={() => contracargo(p)} style={btn("#856404")}>Marcar contracargo</button>}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* ── Bloqueos ── */}
+      <div style={caja}>
+        <div style={titulo}><Lock size={18} color={RED} /> Lista de bloqueo</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+          <select value={nuevo.tipo} onChange={e => setNuevo({ ...nuevo, tipo: e.target.value })} style={inp}>{TIPOS_BLOQUEO.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+          <input value={nuevo.valor} onChange={e => setNuevo({ ...nuevo, valor: e.target.value })} placeholder="Valor a bloquear" style={{ ...inp, flex: "1 1 200px" }} />
+          <input value={nuevo.motivo} onChange={e => setNuevo({ ...nuevo, motivo: e.target.value })} placeholder="Motivo (opcional)" style={{ ...inp, flex: "1 1 200px" }} />
+          <button onClick={agregarBloqueo} style={btn(RED)}>Bloquear</button>
+        </div>
+        {bloqueos.length === 0 && <div style={{ fontSize: 13, color: GRAY3 }}>Todavía no hay nada bloqueado.</div>}
+        {bloqueos.slice(0, 80).map(b => (
+          <div key={b.id} style={{ borderTop: `1px solid ${GRAY2}`, padding: "7px 0", display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap", fontSize: 13 }}>
+            <div><b>{(TIPOS_BLOQUEO.find(t => t[0] === b.tipo) || [0, b.tipo])[1]}</b>: <span style={{ wordBreak: "break-all" }}>{b.valor}</span> <span style={{ color: GRAY3 }}>· {b.motivo || ""}{b.pedido_codigo ? ` · ${b.pedido_codigo}` : ""} · {fmtF(b.created_at)}</span></div>
+            <button onClick={() => quitarBloqueo(b)} style={{ ...btn("transparent", "#B71C1C"), border: "1px solid #F5B5B5", padding: "5px 10px" }}>Quitar</button>
+          </div>
+        ))}
+      </div>
+
+      {/* ── Reglas ── */}
+      {cfgForm && (
+        <div style={caja}>
+          <div style={titulo}><Zap size={18} color={RED} /> Reglas de revisión</div>
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 700, marginBottom: 12 }}>
+            <input type="checkbox" checked={!!cfgForm.activo} onChange={e => setCfgForm({ ...cfgForm, activo: e.target.checked })} /> Retener pedidos riesgosos (si lo apagas, solo se registra el riesgo, no se frena nada)
+          </label>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", gap: 12, maxWidth: 760 }}>
+            {[["monto_alto", "Monto alto ($)", "suma 15 puntos"], ["monto_muy_alto", "Monto muy alto ($)", "suma 30 puntos"], ["avisar_desde", "Riesgo medio desde (puntos)", "solo se marca"], ["retener_desde", "Retener desde (puntos)", "queda retenido"]].map(([k, l, h]) => (
+              <label key={k} style={{ fontSize: 13, fontWeight: 700 }}>{l}<input value={cfgForm[k]} onChange={e => setCfgForm({ ...cfgForm, [k]: e.target.value })} inputMode="decimal" style={{ ...inp, width: "100%", marginTop: 4, boxSizing: "border-box" }} /><span style={{ fontWeight: 400, color: GRAY3, fontSize: 11 }}>{h}</span></label>
+            ))}
+          </div>
+          <button onClick={guardarConfig} style={{ ...btn(RED), marginTop: 14 }}>Guardar reglas</button>
+        </div>
+      )}
+
+      {/* ── Historial ── */}
+      <div style={caja}>
+        <div style={titulo}><ClipboardList size={18} color={RED} /> Actividad reciente</div>
+        {eventos.length === 0 && <div style={{ fontSize: 13, color: GRAY3 }}>Sin actividad todavía.</div>}
+        {eventos.map(e => (
+          <div key={e.id} style={{ borderTop: `1px solid ${GRAY2}`, padding: "6px 0", fontSize: 12, color: GRAY3, wordBreak: "break-word" }}>
+            <b style={{ color: BLACK }}>{e.tipo}</b> · {fmtF(e.created_at)} · {JSON.stringify(e.detalle || {}).slice(0, 220)}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+// ═══════════ MÉTRICAS DEL NEGOCIO (pestaña "Métricas") — panel oscuro con gráficas ═══════════
+// Colores validados para daltonismo sobre la superficie oscura (blue / orange / aqua del set de referencia).
+const MT = {
+  fondo: "#F7F7F8", tarjeta: "#FFFFFF", borde: "rgba(17,17,17,0.09)", rejilla: "rgba(17,17,17,0.07)", eje: "rgba(17,17,17,0.24)",
+  texto: "#111111", texto2: "#52525B", suave: "#767680",
+  rojo: "#E31E24", rojoOsc: "#B01519", tinta: "#2B2B2E",
+  bueno: "#0B7A2B", malo: "#C2410C", marca: "#E31E24",
+};
+// Montos de menos de $1,000 siempre con centavos: redondear a dólares enteros hacía ver $3.50 como "$4"
+// (la cifra real de la caja). Las cifras grandes siguen redondeadas a dólares para que se lean fácil.
+const usdM = (n, d = 2) => {
+  if (n === null || n === undefined || Number.isNaN(Number(n))) return "—";
+  const dd = (d === 0 && Math.abs(Number(n)) < 1000) ? 2 : d;
+  return "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: dd, maximumFractionDigits: dd });
+};
+const pctM = (n, d = 1) => (n === null || n === undefined || Number.isNaN(Number(n))) ? "—" : Number(n).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }) + "%";
+const numM = (n) => (n === null || n === undefined) ? "—" : Number(n).toLocaleString("en-US");
+const usdCorto = (v) => { const n = Number(v); if (!Number.isFinite(n)) return "—"; if (Math.abs(n) >= 1000) return "$" + (n / 1000).toFixed(n % 1000 === 0 ? 0 : 1) + "K"; return "$" + Math.round(n); };
+const MESES_C = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+const fechaCortaM = (iso) => { const [, m, d] = String(iso).split("-").map(Number); return `${d} ${MESES_C[(m || 1) - 1]}`; };
+const mesCortoM = (ym) => MESES_C[(Number(String(ym).split("-")[1]) || 1) - 1];
+
+function sumarDiasISO(iso, dias) {
+  const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + dias);
+  return d.toISOString().slice(0, 10);
+}
+function rangoPresetMetricas(preset) {
+  const hoy = fechaPanama();
+  const [a, m] = hoy.split("-").map(Number);
+  const primeroMes = `${a}-${String(m).padStart(2, "0")}-01`;
+  if (preset === "30") return [sumarDiasISO(hoy, -29), hoy];
+  if (preset === "60") return [sumarDiasISO(hoy, -59), hoy];
+  if (preset === "90") return [sumarDiasISO(hoy, -89), hoy];
+  if (preset === "mes") return [primeroMes, hoy];
+  if (preset === "mespasado") { const fin = sumarDiasISO(primeroMes, -1); return [fin.slice(0, 8) + "01", fin]; }
+  return ["2025-10-01", hoy];
+}
+function escalaBonita(max) {
+  if (!(max > 0)) return { top: 1, ticks: [0, 1] };
+  const raw = max / 4, mag = Math.pow(10, Math.floor(Math.log10(raw))), norm = raw / mag;
+  const paso = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
+  const top = Math.ceil(max / paso) * paso, ticks = [];
+  for (let v = 0; v <= top + 1e-9; v += paso) ticks.push(v);
+  return { top, ticks };
+}
+const sinMovimiento = () => typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// Cifra que "cuenta" hasta su valor
+function useContar(objetivo, dur = 900) {
+  const [v, setV] = useState(objetivo === null || objetivo === undefined ? null : (sinMovimiento() ? objetivo : 0));
+  const ant = useRef(0);
+  useEffect(() => {
+    if (objetivo === null || objetivo === undefined || Number.isNaN(Number(objetivo))) { setV(null); return; }
+    if (sinMovimiento()) { setV(objetivo); ant.current = objetivo; return; }
+    const ini = ant.current || 0, t0 = performance.now(); let raf;
+    const paso = (t) => { const k = Math.min(1, (t - t0) / dur); const e = 1 - Math.pow(1 - k, 3); setV(ini + (objetivo - ini) * e); if (k < 1) raf = requestAnimationFrame(paso); else ant.current = objetivo; };
+    raf = requestAnimationFrame(paso);
+    return () => cancelAnimationFrame(raf);
+  }, [objetivo]);
+  return v;
+}
+function Cifra({ valor, f }) { const v = useContar(valor); return <>{f(v)}</>; }
+function useMontado() { const [m, setM] = useState(false); useEffect(() => { const t = requestAnimationFrame(() => requestAnimationFrame(() => setM(true))); return () => cancelAnimationFrame(t); }, []); return m; }
+function useAncho(ref) {
+  const [w, setW] = useState(0);
+  useEffect(() => {
+    const el = ref.current; if (!el) return;
+    const medir = () => { const x = Math.floor(el.getBoundingClientRect().width); if (x > 0) setW(x); };
+    medir();
+    let ro; if (typeof ResizeObserver !== "undefined") { ro = new ResizeObserver(medir); ro.observe(el); }
+    window.addEventListener("resize", medir);
+    return () => { ro && ro.disconnect(); window.removeEventListener("resize", medir); };
+  }, []);
+  return w;
+}
+
+function Delta({ actual, previo, menorEsMejor = false }) {
+  if (actual === null || actual === undefined || !(Number(previo) > 0)) return <span style={{ fontSize: 12, color: MT.suave }}>sin periodo anterior para comparar</span>;
+  const pct = ((Number(actual) - Number(previo)) / Number(previo)) * 100;
+  if (!Number.isFinite(pct)) return null;
+  const sube = pct >= 0, bueno = menorEsMejor ? !sube : sube;
+  return <span style={{ fontSize: 12, fontWeight: 700, color: Math.abs(pct) < 0.5 ? MT.texto2 : bueno ? MT.bueno : MT.malo }}>{sube ? "▲" : "▼"} {Math.abs(pct).toFixed(Math.abs(pct) < 10 ? 1 : 0)}% <span style={{ fontWeight: 500, color: MT.suave }}>vs. periodo anterior</span></span>;
+}
+
+function Chispa({ valores, color }) {
+  const pts = valores.map(v => (v === null || v === undefined ? null : Number(v)));
+  const ok = pts.filter(v => v !== null);
+  if (ok.length < 2) return null;
+  const W = 96, H = 30, mn = Math.min(...ok), mx = Math.max(...ok), rg = mx - mn || 1;
+  const xy = pts.map((v, i) => v === null ? null : [4 + (i * (W - 8)) / (pts.length - 1), H - 4 - ((v - mn) / rg) * (H - 8)]).filter(Boolean);
+  const d = xy.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+  const u = xy[xy.length - 1];
+  return (
+    <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} aria-hidden="true" style={{ display: "block" }}>
+      <path d={d} fill="none" stroke={MT.suave} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" opacity="0.8" />
+      <circle cx={u[0]} cy={u[1]} r="3" fill={color} stroke={MT.tarjeta} strokeWidth="2" />
+    </svg>
+  );
+}
+
+// Tarjeta con título, cifra animada, comparación y "cómo se calcula"
+function Kpi({ etiqueta, children, pie, formula, grande, acento, retraso = 0 }) {
+  const [ver, setVer] = useState(false);
+  return (
+    <div className="met-card met-in" style={{ "--d": retraso + "ms", position: "relative", overflow: "hidden" }}>
+      {acento && <div style={{ position: "absolute", left: 0, top: 0, right: 0, height: 2, background: `linear-gradient(90deg, ${MT.marca}, rgba(227,30,36,0) 85%)` }} />}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+        <div className="met-lbl">{etiqueta}</div>
+        {formula && <button className="met-info" onClick={() => setVer(v => !v)} aria-expanded={ver} aria-label={`Cómo se calcula: ${etiqueta}`}>{ver ? "×" : "?"}</button>}
+      </div>
+      <div className={grande ? "met-big" : "met-num"}>{children}</div>
+      {pie}
+      {ver && formula && <div className="met-formula">{formula}</div>}
+    </div>
+  );
+}
+
+function Tooltip({ x, y, ancho, titulo, filas }) {
+  if (x === null) return null;
+  const izq = x > ancho * 0.6;
+  return (
+    <div className="met-tip" style={{ left: izq ? undefined : x + 14, right: izq ? ancho - x + 14 : undefined, top: Math.max(4, y) }}>
+      <div className="met-tip-t">{titulo}</div>
+      {filas.map((r, i) => (
+        <div key={i} className="met-tip-r">
+          <span style={{ width: 12, height: 3, borderRadius: 2, background: r.color || MT.suave, display: "inline-block" }} />
+          <b>{r.valor}</b><span style={{ color: MT.texto2 }}>{r.nombre}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Leyenda({ series }) {
+  if (series.length < 2) return null;
+  return <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 6 }}>{series.map(s => <span key={s.nombre} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: MT.texto2 }}><span style={{ width: 14, height: 3, borderRadius: 2, background: s.color }} />{s.nombre}</span>)}</div>;
+}
+
+// Líneas / áreas con cruz de lectura y tooltip. series: [{nombre,color,valores,formato,area}]; extra: filas solo para el tooltip
+function GraficaLineas({ etiquetas, series, extra = [], alto = 220, descripcion, etiquetaX }) {
+  const caja = useRef(null); const ancho = useAncho(caja);
+  const uid = useRef("g" + Math.random().toString(36).slice(2, 8));
+  const [hov, setHov] = useState(null);
+  const W = ancho || 600, H = alto, M = { l: 46, r: 18, t: 12, b: 26 };
+  const n = etiquetas.length;
+  const max = Math.max(0, ...series.flatMap(s => s.valores.filter(v => v !== null && v !== undefined).map(Number)));
+  const { top, ticks } = escalaBonita(max);
+  const px = (i) => M.l + (n <= 1 ? (W - M.l - M.r) / 2 : (i * (W - M.l - M.r)) / (n - 1));
+  const py = (v) => M.t + (1 - v / top) * (H - M.t - M.b);
+  const trazos = (vals) => { let d = "", abre = false; vals.forEach((v, i) => { if (v === null || v === undefined) { abre = false; return; } d += (abre ? "L" : "M") + px(i).toFixed(1) + " " + py(Number(v)).toFixed(1) + " "; abre = true; }); return d.trim(); };
+  const paso = Math.max(1, Math.ceil(n / Math.max(2, Math.floor((W - M.l - M.r) / 70))));
+  const mover = (e) => {
+    const r = caja.current.getBoundingClientRect(); const x = e.clientX - r.left;
+    let mejor = 0, dm = 1e9; for (let i = 0; i < n; i++) { const dd = Math.abs(px(i) - x); if (dd < dm) { dm = dd; mejor = i; } }
+    setHov(mejor);
+  };
+  const sig = series.map(s => s.valores.join(",")).join("|");
+  return (
+    <div>
+      <Leyenda series={series} />
+      <div ref={caja} style={{ position: "relative", width: "100%", height: H }} onPointerMove={mover} onPointerLeave={() => setHov(null)}>
+        {ancho > 0 && (
+          <svg key={sig} width={W} height={H} role="img" aria-label={descripcion} style={{ display: "block", overflow: "visible" }}>
+            <defs>{series.map((s, k) => <linearGradient key={k} id={`${uid.current}${k}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={s.color} stopOpacity="0.22" /><stop offset="100%" stopColor={s.color} stopOpacity="0" /></linearGradient>)}</defs>
+            {ticks.map(t => <g key={t}><line x1={M.l} x2={W - M.r} y1={py(t)} y2={py(t)} stroke={t === 0 ? MT.eje : MT.rejilla} strokeWidth="1" /><text x={M.l - 8} y={py(t) + 4} textAnchor="end" fontSize="11" fill={MT.suave}>{usdCorto(t)}</text></g>)}
+            {etiquetas.map((e, i) => (i % paso === 0 || i === n - 1) && <text key={i} x={px(i)} y={H - 6} textAnchor={i === 0 ? "start" : i === n - 1 ? "end" : "middle"} fontSize="11" fill={MT.suave}>{etiquetaX ? etiquetaX(e) : e}</text>)}
+            {series.map((s, k) => s.area && s.valores.some(v => v !== null) && <path key={"a" + k} className="met-fade" d={`${trazos(s.valores)} L${px(n - 1).toFixed(1)} ${py(0)} L${px(0).toFixed(1)} ${py(0)} Z`} fill={`url(#${uid.current}${k})`} stroke="none" />)}
+            {series.map((s, k) => <path key={"l" + k} className="met-draw" pathLength="1" d={trazos(s.valores)} fill="none" stroke={s.color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ filter: `drop-shadow(0 0 4px ${s.color}55)` }} />)}
+            {series.map((s, k) => { let u = -1; s.valores.forEach((v, i) => { if (v !== null && v !== undefined) u = i; }); return u >= 0 && hov === null ? <circle key={"d" + k} className="met-fade" cx={px(u)} cy={py(Number(s.valores[u]))} r="4.5" fill={s.color} stroke={MT.tarjeta} strokeWidth="2" /> : null; })}
+            {hov !== null && <g><line x1={px(hov)} x2={px(hov)} y1={M.t} y2={H - M.b} stroke={MT.eje} strokeWidth="1" />{series.map((s, k) => s.valores[hov] !== null && s.valores[hov] !== undefined && <circle key={k} cx={px(hov)} cy={py(Number(s.valores[hov]))} r="5" fill={s.color} stroke={MT.tarjeta} strokeWidth="2" />)}</g>}
+          </svg>
+        )}
+        {hov !== null && <Tooltip x={px(hov)} y={M.t + 6} ancho={W} titulo={etiquetaX ? etiquetaX(etiquetas[hov]) : etiquetas[hov]}
+          filas={[...series.map(s => ({ color: s.color, nombre: s.nombre, valor: s.valores[hov] === null || s.valores[hov] === undefined ? "—" : s.formato(s.valores[hov]) })), ...extra.map(x => ({ color: x.color, nombre: x.nombre, valor: x.formato(x.valores[hov]) }))]} />}
+      </div>
+    </div>
+  );
+}
+
+// Columnas agrupadas (misma unidad). 2px de separación, hasta 24px de grosor, 4px redondeado arriba
+function GraficaBarras({ etiquetas, series, alto = 220, descripcion, etiquetaX, valorSobreBarra, formatoEje = usdCorto }) {
+  const caja = useRef(null); const ancho = useAncho(caja);
+  const [hov, setHov] = useState(null);
+  const W = ancho || 600, H = alto, M = { l: 46, r: 12, t: 16, b: 26 };
+  const n = etiquetas.length, k = series.length;
+  const max = Math.max(0, ...series.flatMap(s => s.valores.map(v => Number(v) || 0)));
+  const { top, ticks } = escalaBonita(max);
+  const banda = (W - M.l - M.r) / Math.max(1, n);
+  const grosor = Math.max(6, Math.min(24, (banda * 0.7 - (k - 1) * 2) / k));
+  const py = (v) => M.t + (1 - v / top) * (H - M.t - M.b);
+  const base = H - M.b;
+  const barra = (x, v, color, i, j) => {
+    const h = Math.max(0, base - py(v)); if (h <= 0) return null;
+    const r = Math.min(4, h, grosor / 2), y = base - h;
+    const d = `M${x} ${base} V${y + r} Q${x} ${y} ${x + r} ${y} H${x + grosor - r} Q${x + grosor} ${y} ${x + grosor} ${y + r} V${base} Z`;
+    return <path key={i + "-" + j} className="met-grow" d={d} fill={color} opacity={hov === null || hov === i ? 1 : 0.45} style={{ animationDelay: (i * 40 + j * 70) + "ms" }} />;
+  };
+  const mover = (e) => { const r = caja.current.getBoundingClientRect(); const x = e.clientX - r.left - M.l; const i = Math.floor(x / banda); setHov(i >= 0 && i < n ? i : null); };
+  const ancGrupo = k * grosor + (k - 1) * 2;
+  return (
+    <div>
+      <Leyenda series={series} />
+      <div ref={caja} style={{ position: "relative", width: "100%", height: H }} onPointerMove={mover} onPointerLeave={() => setHov(null)}>
+        {ancho > 0 && (
+          <svg key={series.map(s => s.valores.join(",")).join("|")} width={W} height={H} role="img" aria-label={descripcion} style={{ display: "block", overflow: "visible" }}>
+            {ticks.map(t => <g key={t}><line x1={M.l} x2={W - M.r} y1={py(t)} y2={py(t)} stroke={t === 0 ? MT.eje : MT.rejilla} strokeWidth="1" /><text x={M.l - 8} y={py(t) + 4} textAnchor="end" fontSize="11" fill={MT.suave}>{formatoEje(t)}</text></g>)}
+            {etiquetas.map((e, i) => {
+              const x0 = M.l + i * banda + (banda - ancGrupo) / 2;
+              return <g key={i}>
+                {series.map((s, j) => barra(x0 + j * (grosor + 2), Number(s.valores[i]) || 0, s.color, i, j))}
+                {valorSobreBarra && series.map((s, j) => (Number(s.valores[i]) || 0) > 0 && <text key={"t" + j} x={x0 + j * (grosor + 2) + grosor / 2} y={py(Number(s.valores[i])) - 6} textAnchor="middle" fontSize="12" fontWeight="700" fill={MT.texto}>{s.formato(s.valores[i])}</text>)}
+                <text x={M.l + i * banda + banda / 2} y={H - 6} textAnchor="middle" fontSize="11" fill={hov === i ? MT.texto : MT.suave}>{etiquetaX ? etiquetaX(e) : e}</text>
+              </g>;
+            })}
+          </svg>
+        )}
+        {hov !== null && <Tooltip x={M.l + hov * banda + banda / 2} y={M.t} ancho={W} titulo={etiquetaX ? etiquetaX(etiquetas[hov]) : etiquetas[hov]} filas={series.map(s => ({ color: s.color, nombre: s.nombre, valor: s.formato(s.valores[hov]) }))} />}
+      </div>
+    </div>
+  );
+}
+
+// Barra horizontal que crece al entrar
+function BarraH({ etiqueta, valor, maximo, color, texto, sub, retraso = 0 }) {
+  const mont = useMontado();
+  const pct = maximo > 0 ? Math.max(valor > 0 ? 1.2 : 0, (valor / maximo) * 100) : 0;
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 13, marginBottom: 5 }}>
+        <span style={{ color: MT.texto2 }}>{etiqueta}</span>
+        <span style={{ color: MT.texto, fontWeight: 800 }}>{texto}{sub && <span style={{ color: MT.suave, fontWeight: 500 }}> · {sub}</span>}</span>
+      </div>
+      <div style={{ height: 10, borderRadius: 6, background: "rgba(17,17,17,0.07)", overflow: "hidden" }}>
+        <div style={{ height: "100%", width: mont ? pct + "%" : "0%", borderRadius: 6, background: color, transition: `width 900ms cubic-bezier(.2,.7,.2,1) ${retraso}ms`, boxShadow: `0 0 10px ${color}40` }} />
+      </div>
+    </div>
+  );
+}
+
+function Medidor({ etiqueta, valor, texto, nota }) {
+  const mont = useMontado();
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginBottom: 5 }}><span style={{ color: MT.texto2 }}>{etiqueta}</span><b style={{ color: MT.texto }}>{texto}</b></div>
+      <div style={{ height: 8, borderRadius: 6, background: "rgba(227,30,36,0.12)", overflow: "hidden" }}>
+        <div style={{ height: "100%", width: mont ? Math.min(100, Math.max(valor > 0 ? 1 : 0, valor || 0)) + "%" : "0%", borderRadius: 6, background: MT.rojo, transition: "width 1000ms cubic-bezier(.2,.7,.2,1)" }} />
+      </div>
+      {nota && <div style={{ fontSize: 11, color: MT.suave, marginTop: 4 }}>{nota}</div>}
+    </div>
+  );
+}
+
+const ESTILO_MET = `
+.met{position:relative;color:${MT.texto};border-radius:22px;padding:26px;overflow:hidden;
+  background:radial-gradient(900px 380px at 10% -10%,rgba(227,30,36,.10),transparent 62%),radial-gradient(700px 300px at 100% 0%,rgba(17,17,17,.05),transparent 60%),${MT.fondo};
+  border:1px solid ${MT.borde};font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+.met:before{content:"";position:absolute;inset:0;pointer-events:none;background-image:radial-gradient(rgba(17,17,17,.07) 1px,transparent 1px);background-size:22px 22px;mask-image:linear-gradient(180deg,#000,transparent 55%);-webkit-mask-image:linear-gradient(180deg,#000,transparent 55%)}
+.met>*{position:relative}
+.met-h1{font-size:26px;font-weight:800;letter-spacing:-.02em;margin:0;display:flex;align-items:center;gap:10px}
+.met-h1:before{content:"";width:6px;height:26px;border-radius:3px;background:linear-gradient(180deg,${MT.rojo},${MT.rojoOsc})}
+.met-sub{font-size:13px;color:${MT.texto2};max-width:720px;line-height:1.5}
+.met-sec{font-size:13px;font-weight:800;color:${MT.texto};letter-spacing:.01em;margin:30px 0 12px;display:flex;align-items:center;gap:10px}
+.met-sec:after{content:"";flex:1;height:1px;background:linear-gradient(90deg,rgba(17,17,17,.14),transparent)}
+.met-grid{display:grid;gap:14px}
+.met-card{background:${MT.tarjeta};border:1px solid ${MT.borde};border-radius:16px;padding:18px;box-shadow:0 1px 2px rgba(17,17,17,.04),0 12px 28px -18px rgba(17,17,17,.22);transition:border-color .2s,box-shadow .2s}
+.met-card:hover{border-color:rgba(227,30,36,.40);box-shadow:0 1px 2px rgba(17,17,17,.05),0 16px 32px -16px rgba(227,30,36,.28)}
+.met-lbl{font-size:12.5px;color:${MT.texto2};font-weight:600}
+.met-num{font-size:30px;font-weight:800;letter-spacing:-.02em;margin:8px 0 6px;line-height:1.05}
+.met-big{font-size:42px;font-weight:800;letter-spacing:-.03em;margin:8px 0 6px;line-height:1.02;color:${MT.rojo}}
+.met-info{width:22px;height:22px;border-radius:50%;border:1px solid ${MT.borde};background:#fff;color:${MT.texto2};font-size:12px;font-weight:700;cursor:pointer;flex-shrink:0;line-height:1}
+.met-info:hover{color:${MT.rojo};border-color:${MT.rojo}}
+.met-formula{margin-top:10px;padding-top:10px;border-top:1px solid ${MT.rejilla};font-size:12px;line-height:1.5;color:${MT.texto2}}
+.met-chip{padding:7px 14px;border-radius:999px;border:1px solid ${MT.borde};background:#fff;color:${MT.texto2};font-weight:600;font-size:13px;cursor:pointer;transition:all .18s}
+.met-chip:hover{color:${MT.texto};border-color:rgba(227,30,36,.5)}
+.met-chip.on{background:${MT.rojo};border-color:${MT.rojo};color:#fff;box-shadow:0 6px 18px -6px rgba(227,30,36,.55)}
+.met input[type=date]{color-scheme:light;background:#fff;color:${MT.texto};border:1px solid ${MT.borde};border-radius:10px;padding:7px 10px;font-size:13px}
+.met-tip{position:absolute;z-index:5;pointer-events:none;min-width:150px;background:rgba(17,17,17,.94);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:9px 11px;box-shadow:0 12px 30px rgba(17,17,17,.30)}
+.met-tip-t{font-size:12px;color:#C9C9D0;margin-bottom:6px;font-weight:600}
+.met-tip-r{display:flex;align-items:center;gap:7px;font-size:12px;margin-top:3px;color:#C9C9D0}
+.met-tip-r b{color:#fff;font-size:13px}
+.met-tip-r span:last-child{color:#C9C9D0!important}
+.met-scan{position:absolute;left:0;right:0;top:0;height:3px;overflow:hidden;z-index:6}
+.met-scan:after{content:"";position:absolute;top:0;height:3px;width:30%;background:linear-gradient(90deg,transparent,${MT.rojo},${MT.tinta},transparent);animation:metScan 1.1s linear infinite}
+.met-live{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:${MT.texto2};padding:5px 11px;border:1px solid ${MT.borde};border-radius:999px;background:#fff}
+.met-live i{width:7px;height:7px;border-radius:50%;background:#16A34A;box-shadow:0 0 0 0 rgba(22,163,74,.55);animation:metPulse 2s infinite}
+.met-in{animation:metIn .65s cubic-bezier(.2,.7,.2,1) both;animation-delay:var(--d,0ms)}
+.met-draw{stroke-dasharray:1;stroke-dashoffset:1;animation:metDraw 1.3s cubic-bezier(.3,.6,.2,1) .15s forwards}
+.met-fade{opacity:0;animation:metFade .9s ease .5s forwards}
+.met-grow{transform-box:fill-box;transform-origin:bottom;transform:scaleY(0);animation:metGrow .8s cubic-bezier(.2,.7,.2,1) forwards}
+.met-tabla{width:100%;border-collapse:collapse;font-size:13px;min-width:640px}
+.met-tabla th{padding:10px 12px;text-align:right;font-weight:700;color:${MT.texto2};border-bottom:1px solid ${MT.rejilla}}
+.met-tabla td{padding:9px 12px;text-align:right;border-bottom:1px solid ${MT.rejilla};font-variant-numeric:tabular-nums}
+.met-tabla th:first-child,.met-tabla td:first-child{text-align:left}
+.met-aviso{background:#FFF4D6;border:1px solid #F3D58A;color:#8A5A00;padding:9px 12px;border-radius:10px;font-size:12px;margin:10px 0}
+@keyframes metIn{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@keyframes metDraw{to{stroke-dashoffset:0}}
+@keyframes metFade{to{opacity:1}}
+@keyframes metGrow{to{transform:scaleY(1)}}
+@keyframes metScan{from{left:-30%}to{left:100%}}
+@keyframes metPulse{70%{box-shadow:0 0 0 8px rgba(22,163,74,0)}100%{box-shadow:0 0 0 0 rgba(22,163,74,0)}}
+@media (prefers-reduced-motion:reduce){.met-in,.met-draw,.met-fade,.met-grow,.met-scan:after,.met-live i{animation:none!important}.met-draw{stroke-dashoffset:0}.met-fade{opacity:1}.met-grow{transform:none}}
+@media (max-width:640px){.met{padding:16px;border-radius:16px}.met-big{font-size:34px}}
+`;
+
+function MetricasPanel({ desde, hasta, filtro }) {
+  const { showToast } = useApp();
+  const [m, setM] = useState(null);
+  const [previo, setPrevio] = useState(null);
+  const [extra, setExtra] = useState(null);
+  const [cargando, setCargando] = useState(true);
+  const [error, setError] = useState("");
+  const [actualizado, setActualizado] = useState(null);
+  const [margenTxt, setMargenTxt] = useState("");
+  const [guardando, setGuardando] = useState(false);
+  const peticion = useRef(0);
+
+  // Reintenta solo si la base de datos tarda de más justo al abrir (ver rpcConReintento)
+  const llamar = (fn, args) => rpcConReintento(fn, args);
+  const cargar = async (silencioso = false) => {
+    const id = ++peticion.current;
+    if (silencioso !== true) { setCargando(true); setError(""); setPrevio(null); }
+    try {
+      const dias = Math.round((new Date(hasta + "T12:00:00Z") - new Date(desde + "T12:00:00Z")) / 86400000) + 1;
+      const pDesde = sumarDiasISO(desde, -dias), pHasta = sumarDiasISO(desde, -1);
+      // Primero lo principal (con un solo cálculo pesado a la vez la base responde rápido)...
+      const [d, ex] = await Promise.all([
+        llamar("metricas_negocio", { p_desde: desde, p_hasta: hasta }),
+        llamar("metricas_extra", { p_desde: desde, p_hasta: hasta }).catch(() => null),
+      ]);
+      if (id !== peticion.current) return;
+      setM(d); setExtra(ex); setActualizado(new Date()); setError("");
+      setMargenTxt(t => (t === "" && d.margen_manual !== null && d.margen_manual !== undefined) ? String(d.margen_manual) : t);
+      setCargando(false);
+      // ...y después, sin bloquear la pantalla, el periodo anterior (solo sirve para las flechas de % de cambio).
+      llamar("metricas_negocio", { p_desde: pDesde, p_hasta: pHasta })
+        .then(ant => { if (id === peticion.current) setPrevio(ant); })
+        .catch(() => { if (id === peticion.current) setPrevio(null); });
+      return;
+    } catch (e) {
+      // Un refresco automático que falla no borra lo que ya se ve; solo una carga normal muestra el error
+      if (id === peticion.current && silencioso !== true) setError(String(e.message || e).slice(0, 200));
+    }
+    if (id === peticion.current) setCargando(false);
+  };
+  useEffect(() => { if (desde && hasta) cargar(); }, [desde, hasta]);
+  useRefrescoPeriodico(() => cargar(true), 120000);
+
+  const guardarMargen = async () => {
+    const txt = margenTxt.trim().replace(",", ".");
+    const n = txt === "" ? null : Number(txt);
+    if (n !== null && (!Number.isFinite(n) || n < 0 || n > 100)) { alert("Escribe un porcentaje entre 0 y 100."); return; }
+    setGuardando(true);
+    try { await sb.patch("metricas_config", 1, { margen_bruto: n, updated_at: new Date().toISOString() }); showToast("Margen guardado"); await cargar(); }
+    catch (e) { alert("No se pudo guardar el margen: " + (e.message || "")); }
+    setGuardando(false);
+  };
+
+  const serie = (m && m.serie) || [];
+  const diaria = (extra && extra.diaria) || [];
+  const dist = extra && extra.distribucion;
+  const hora = actualizado ? actualizado.toLocaleTimeString("es-PA", { timeZone: "America/Panama", hour: "2-digit", minute: "2-digit" }) : "";
+  const totalVentasRec = m ? Number(m.ventas_recurrentes || 0) : 0;
+  const pctRec = m && m.ventas > 0 ? Math.min(100, (totalVentasRec / m.ventas) * 100) : 0;
+
+  return (
+    <div className="met" style={{ opacity: cargando && m ? 0.72 : 1, transition: "opacity .25s" }}>
+      <style>{ESTILO_MET}</style>
+      {cargando && <div className="met-scan" />}
+
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <h2 className="met-h1">Métricas del negocio</h2>
+          <div className="met-sub" style={{ marginTop: 6 }}>Cuánto vendes, cuánto cuesta conseguir un cliente y cuánto vale. Toca la <b>?</b> de cada tarjeta para ver cómo se calcula con tus datos.</div>
+        </div>
+        <div className="met-live"><i /> En vivo{hora ? ` · ${hora}` : ""}</div>
+      </div>
+
+      <div style={{ margin: "18px 0 8px" }}>{filtro}</div>
+
+      {error && <div className="met-aviso" style={{ background: "#FDE8E8", borderColor: "#F5B5B5", color: "#B71C1C" }}>No se pudieron calcular las métricas: {error}</div>}
+      {!m && !error && <div style={{ padding: "60px 0", textAlign: "center", color: MT.texto2 }}>Calculando tus métricas…</div>}
+
+      {m && (
+        <>
+          {(m.ventas_desde && desde < m.ventas_desde) && <div className="met-aviso">Tus ventas registradas empiezan el {m.ventas_desde}; antes de esa fecha no hay datos.</div>}
+          {(m.analitica_desde && desde < m.analitica_desde) && <div className="met-aviso">Las visitas a la web se registran desde el {m.analitica_desde}; la conversión solo es confiable desde esa fecha.</div>}
+
+          {/* ── Tarjetas principales ── */}
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(185px,1fr))", marginTop: 18 }}>
+            <Kpi acento grande retraso={0} etiqueta="Ventas del periodo"
+              formula={`Suma de ${numM(m.pedidos)} pedidos pagados (sin cotizaciones) en ${m.dias} días${Number(m.reembolsos) > 0 ? `, menos ${usdM(m.reembolsos)} reembolsados por retornos de mercancía` : ""}.`}
+              pie={<div><Delta actual={m.ventas} previo={previo && previo.ventas} /><div style={{ marginTop: 8 }}><Chispa valores={serie.map(s => s.ventas)} color={MT.rojo} /></div></div>}>
+              <Cifra valor={Number(m.ventas)} f={(v) => usdM(v, 0)} />
+            </Kpi>
+            <Kpi retraso={70} etiqueta="Ticket promedio"
+              formula={`${usdM(m.ventas)} ÷ ${numM(m.pedidos)} pedidos. La mitad de los pedidos es menor a ${usdM(m.mediana, 0)} (mediana).`}
+              pie={<div><Delta actual={m.ticket} previo={previo && previo.ticket} /><div style={{ marginTop: 8 }}><Chispa valores={serie.map(s => s.ticket)} color={MT.rojo} /></div></div>}>
+              <Cifra valor={m.ticket === null ? null : Number(m.ticket)} f={(v) => usdM(v)} />
+            </Kpi>
+            <Kpi retraso={140} etiqueta="Clientes nuevos"
+              formula={`Clientes cuya primera compra pagada cae dentro del periodo. Compraron en total ${numM(m.compradores)} clientes; ${numM(m.recurrentes)} ya habían comprado antes.`}
+              pie={<div><Delta actual={m.nuevos} previo={previo && previo.nuevos} /><div style={{ marginTop: 8 }}><Chispa valores={serie.map(s => s.nuevos)} color={MT.rojo} /></div></div>}>
+              <Cifra valor={Number(m.nuevos)} f={(v) => numM(Math.round(v))} />
+            </Kpi>
+            <Kpi retraso={210} etiqueta="CAC · costo por cliente nuevo"
+              formula={`${usdM(m.gasto_ads)} gastados en Meta Ads ÷ ${numM(m.nuevos)} clientes nuevos. Es un CAC combinado: no distingue si el cliente llegó por un anuncio o por otro medio.`}
+              pie={<div><Delta actual={m.cac} previo={previo && previo.cac} menorEsMejor /><div style={{ marginTop: 8 }}><Chispa valores={serie.map(s => s.cac)} color={MT.tinta} /></div></div>}>
+              <Cifra valor={m.cac === null ? null : Number(m.cac)} f={(v) => usdM(v)} />
+            </Kpi>
+            <Kpi retraso={280} etiqueta="ROAS · venta por cada $1 en anuncios"
+              formula={`${usdM(m.ventas)} vendidos ÷ ${usdM(m.gasto_ads)} gastados en anuncios.`}
+              pie={<Delta actual={m.roas} previo={previo && previo.roas} />}>
+              <Cifra valor={m.roas === null ? null : Number(m.roas)} f={(v) => v === null ? "—" : "$" + Number(v).toFixed(2)} />
+            </Kpi>
+          </div>
+
+          {/* ── Día a día ── */}
+          <div className="met-sec">Ventas y anuncios día a día</div>
+          <div className="met-card met-in" style={{ "--d": "300ms" }}>
+            {diaria.length > 1 ? (
+              <GraficaLineas
+                etiquetas={diaria.map(d => d.f)} etiquetaX={fechaCortaM}
+                descripcion={`Ventas y gasto en anuncios por día entre ${desde} y ${hasta}`}
+                series={[
+                  { nombre: "Ventas", color: MT.rojo, valores: diaria.map(d => Number(d.ventas)), formato: (v) => usdM(v, 0), area: true },
+                  { nombre: "Gasto en anuncios", color: MT.tinta, valores: diaria.map(d => Number(d.gasto)), formato: (v) => usdM(v, 0) },
+                ]}
+                extra={[{ nombre: "pedidos", valores: diaria.map(d => d.pedidos), formato: numM }, { nombre: "clientes nuevos", color: MT.suave, valores: diaria.map(d => d.nuevos), formato: numM }]}
+                alto={250} />
+            ) : <div style={{ color: MT.texto2, fontSize: 13, padding: 20 }}>Elige un periodo de 2 días o más para ver la evolución diaria.</div>}
+          </div>
+
+          {/* ── Mes a mes ── */}
+          <div className="met-sec">Mes a mes</div>
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,430px),1fr))" }}>
+            <div className="met-card met-in" style={{ "--d": "360ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>Ventas vs. gasto en anuncios</div>
+              <GraficaBarras etiquetas={serie.map(s => s.mes)} etiquetaX={mesCortoM} descripcion="Ventas y gasto en anuncios por mes" alto={230}
+                series={[{ nombre: "Ventas", color: MT.rojo, valores: serie.map(s => Number(s.ventas)), formato: (v) => usdM(v, 0) }, { nombre: "Gasto en anuncios", color: MT.tinta, valores: serie.map(s => Number(s.gasto)), formato: (v) => usdM(v, 0) }]} />
+            </div>
+            <div className="met-card met-in" style={{ "--d": "420ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>CAC por mes (costo por cliente nuevo)</div>
+              <GraficaLineas etiquetas={serie.map(s => s.mes)} etiquetaX={mesCortoM} descripcion="CAC por mes" alto={230}
+                series={[{ nombre: "CAC", color: MT.tinta, valores: serie.map(s => s.cac === null ? null : Number(s.cac)), formato: (v) => usdM(v), area: true }]}
+                extra={[{ nombre: "clientes nuevos", color: MT.suave, valores: serie.map(s => s.nuevos), formato: numM }, { nombre: "gasto en anuncios", color: MT.tinta, valores: serie.map(s => s.gasto), formato: (v) => usdM(v, 0) }]} />
+              <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 6, lineHeight: 1.45 }}>Junio y julio salen altos porque tus ventas registradas empiezan el 16 de junio; el CAC reciente es el más confiable.</div>
+            </div>
+            <div className="met-card met-in" style={{ "--d": "480ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>Ticket promedio por mes</div>
+              <GraficaLineas etiquetas={serie.map(s => s.mes)} etiquetaX={mesCortoM} descripcion="Ticket promedio por mes" alto={200}
+                series={[{ nombre: "Ticket promedio", color: MT.rojo, valores: serie.map(s => s.ticket === null ? null : Number(s.ticket)), formato: (v) => usdM(v), area: true }]}
+                extra={[{ nombre: "pedidos", valores: serie.map(s => s.pedidos), formato: numM }]} />
+            </div>
+            <div className="met-card met-in" style={{ "--d": "540ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>Clientes nuevos por mes</div>
+              <GraficaBarras etiquetas={serie.map(s => s.mes)} etiquetaX={mesCortoM} descripcion="Clientes nuevos por mes" alto={200} formatoEje={(v) => String(Math.round(v))} valorSobreBarra
+                series={[{ nombre: "Clientes nuevos", color: MT.rojo, valores: serie.map(s => Number(s.nuevos)), formato: numM }]} />
+            </div>
+          </div>
+
+          {/* ── Conversión ── */}
+          <div className="met-sec">Conversión: de visitante a cliente</div>
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,340px),1fr))" }}>
+            <div className="met-card met-in" style={{ "--d": "100ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 14 }}>Embudo de la tienda web</div>
+              <BarraH etiqueta="Visitantes" valor={m.visitantes} maximo={m.visitantes} color={MT.rojo} texto={numM(m.visitantes)} />
+              <BarraH etiqueta="Agregaron al carrito" valor={m.con_carrito} maximo={m.visitantes} color={MT.rojo} texto={numM(m.con_carrito)} sub={pctM(m.conv_carrito_pct, 1) + " de visitantes"} retraso={120} />
+              <BarraH etiqueta="Iniciaron un pedido en la web" valor={m.web_iniciados} maximo={m.visitantes} color={MT.rojo} texto={numM(m.web_iniciados)} retraso={240} />
+              <BarraH etiqueta="Pagaron en la web" valor={m.web_pagados} maximo={m.visitantes} color={MT.rojo} texto={numM(m.web_pagados)} sub={pctM(m.conv_checkout_pct, 0) + " de los iniciados"} retraso={360} />
+              <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 4, lineHeight: 1.45 }}>Además, {numM(m.whatsapp)} visitantes tocaron un botón de WhatsApp: ahí se cierran muchas ventas que no pasan por el pago web.</div>
+            </div>
+            <div className="met-card met-in" style={{ "--d": "160ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 14 }}>Qué tan bien convierte</div>
+              <Medidor etiqueta="Conversión global (visitante → cliente nuevo)" valor={Number(m.conv_global_pct) * 10} texto={pctM(m.conv_global_pct, 2)} nota={`${numM(m.nuevos)} clientes nuevos ÷ ${numM(m.visitantes)} visitantes, por web y WhatsApp. (Medidor a escala: 10% = barra llena.)`} />
+              <Medidor etiqueta="Compra directa en la web" valor={Number(m.conv_web_pct) * 10} texto={pctM(m.conv_web_pct, 2)} nota={`${numM(m.web_pagados)} pedidos pagados en la web ÷ ${numM(m.visitantes)} visitantes.`} />
+              <Medidor etiqueta="Pago completado (checkout)" valor={Number(m.conv_checkout_pct)} texto={pctM(m.conv_checkout_pct, 0)} nota={`${numM(m.web_pagados)} pagados ÷ ${numM(m.web_iniciados)} pedidos iniciados.`} />
+            </div>
+          </div>
+
+          {/* ── Valor del cliente ── */}
+          <div className="met-sec">Valor del cliente (LTV)</div>
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,340px),1fr))" }}>
+            <div className="met-card met-in" style={{ "--d": "100ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 14 }}>Lo que deja un cliente nuevo vs. lo que cuesta conseguirlo</div>
+              {(() => {
+                const mx = Math.max(Number(m.cohorte.ltv) || 0, Number(m.cac) || 0, 1);
+                return <>
+                  <BarraH etiqueta={`Ingresos por cliente nuevo (LTV, ${numM(m.cohorte.clientes)} clientes)`} valor={Number(m.cohorte.ltv) || 0} maximo={mx} color={MT.rojo} texto={usdM(m.cohorte.ltv)} />
+                  {m.ltv_ganancia !== null && m.ltv_ganancia !== undefined && <BarraH etiqueta={`Ganancia bruta con ${pctM(m.margen_bruto, 0)} de margen${m.margen_origen === "real" ? " real" : ""}`} valor={Number(m.ltv_ganancia)} maximo={mx} color={MT.rojo} texto={usdM(m.ltv_ganancia)} retraso={120} />}
+                  <BarraH etiqueta="Lo que costó conseguirlo (CAC)" valor={Number(m.cac) || 0} maximo={mx} color={MT.tinta} texto={usdM(m.cac)} retraso={240} />
+                </>;
+              })()}
+              <div style={{ fontSize: 13, color: MT.texto2, lineHeight: 1.55, marginTop: 6 }}>
+                LTV ÷ CAC = <b style={{ color: MT.texto }}>{m.ltv_cac === null ? "—" : Number(m.ltv_cac).toFixed(2) + " veces"}</b> en ingresos. Para recuperar el CAC con la primera compra necesitas un margen bruto de al menos <b style={{ color: MT.texto }}>{pctM(m.margen_minimo_pct)}</b>.
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 12 }}>
+                <label style={{ fontSize: 12.5, color: MT.texto2, fontWeight: 600 }}>{m.margen_origen === "real" ? "Margen de respaldo (%)" : "Tu margen bruto (%)"}</label>
+                <input value={margenTxt} onChange={e => setMargenTxt(e.target.value)} inputMode="decimal" placeholder="ej. 30" style={{ width: 80, background: "#fff", color: MT.texto, border: `1px solid ${MT.borde}`, borderRadius: 10, padding: "7px 10px", fontSize: 13 }} />
+                <button className="met-chip on" onClick={guardarMargen} disabled={guardando}>Guardar</button>
+              </div>
+              {m.margen_origen === "real" ? (
+                <div data-testid="margen-real" style={{ marginTop: 8, fontSize: 12, color: MT.suave, lineHeight: 1.5 }}>
+                  Usando tu <b style={{ color: MT.texto2 }}>margen real de {pctM(m.margen_bruto, 1)}</b>, calculado con los costos de Odoo de lo que compraron estos clientes
+                  {m.margen_cobertura_pct !== null && m.margen_cobertura_pct !== undefined ? ` (hay costo en el ${pctM(m.margen_cobertura_pct, 0)} de sus compras)` : ""}. El campo de arriba solo se usa si algún día no hay costos cargados.
+                </div>
+              ) : m.margen_origen === "manual" ? (
+                <div style={{ marginTop: 8, fontSize: 12, color: MT.suave, lineHeight: 1.5 }}>Usando el margen que escribiste, porque todavía no hay costos de Odoo para estas compras.</div>
+              ) : null}
+              {m.ltv_cac_ganancia !== null && m.ltv_cac_ganancia !== undefined && (
+                <div style={{ marginTop: 10, fontSize: 13, color: MT.texto2 }}>Ganancia ÷ CAC = <b style={{ color: Number(m.ltv_cac_ganancia) >= 1 ? MT.bueno : MT.malo }}>{Number(m.ltv_cac_ganancia).toFixed(2)} veces</b> {Number(m.ltv_cac_ganancia) >= 1 ? "· recuperas lo gastado" : "· aún no recuperas lo gastado con la primera compra; depende de que vuelvan"}.</div>
+              )}
+            </div>
+            <div className="met-card met-in" style={{ "--d": "160ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>Cuántas veces compra cada cliente</div>
+              {dist ? (
+                <GraficaBarras etiquetas={["1 pedido", "2 pedidos", "3 pedidos", "4 o más"]} descripcion="Clientes según cuántos pedidos han hecho" alto={210} valorSobreBarra formatoEje={(v) => String(Math.round(v))}
+                  series={[{ nombre: "Clientes", color: MT.rojo, valores: [dist.un_pedido, dist.dos_pedidos, dist.tres_pedidos, dist.cuatro_mas], formato: numM }]} />
+              ) : <div style={{ color: MT.texto2, fontSize: 13 }}>No se pudo cargar esta gráfica.</div>}
+              <div style={{ marginTop: 10 }}>
+                <Medidor etiqueta="Recompra de los clientes nuevos del periodo" valor={Number(m.cohorte.recompra_pct) || 0} texto={pctM(m.cohorte.recompra_pct)} nota={`${numM(m.cohorte.recompraron)} de ${numM(m.cohorte.clientes)} ya volvieron a comprar.`} />
+                <Medidor etiqueta="Recompra histórica (todos los clientes)" valor={Number(m.global.recompra_pct) || 0} texto={pctM(m.global.recompra_pct)} nota={`Con 3 o más pedidos: ${pctM(m.global.recompra3_pct)}. LTV de todos los clientes: ${usdM(m.global.ltv)}.`} />
+              </div>
+            </div>
+          </div>
+
+          {/* ── Ritmo ── */}
+          <div className="met-sec">Ritmo de ventas (equivalente a MRR / ARR)</div>
+          <div className="met-sub" style={{ marginBottom: 12 }}>Ofertodo no vende por suscripción, así que no hay un MRR/ARR formal. Esto es lo que venderías al mes y al año si mantuvieras el ritmo del periodo elegido. No es ingreso asegurado.</div>
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(210px,1fr))" }}>
+            <Kpi retraso={0} etiqueta="Ventas por mes (ritmo)" formula={`${usdM(m.ventas)} ÷ ${m.dias} días × 30.4 días.`}><Cifra valor={Number(m.ritmo_mensual)} f={(v) => usdM(v, 0)} /></Kpi>
+            <Kpi acento retraso={70} etiqueta="Ventas por año (ritmo)" formula={`${usdM(m.ventas)} ÷ ${m.dias} días × 365.`}><Cifra valor={Number(m.ritmo_anual)} f={(v) => usdM(v, 0)} /></Kpi>
+            <Kpi retraso={140} etiqueta="Parte recurrente por mes" formula={`Ventas de clientes que ya habían comprado antes del periodo (${usdM(m.ventas_recurrentes)}) llevadas a un mes. Es lo más parecido a un MRR.`}><Cifra valor={Number(m.ritmo_mensual_recurrente)} f={(v) => usdM(v, 0)} /></Kpi>
+            <Kpi retraso={210} etiqueta="Parte recurrente por año" formula="La parte recurrente llevada a 12 meses."><Cifra valor={Number(m.ritmo_anual_recurrente)} f={(v) => usdM(v, 0)} /></Kpi>
+          </div>
+          <div className="met-card met-in" style={{ marginTop: 14, "--d": "250ms" }}>
+            <div className="met-lbl" style={{ marginBottom: 10 }}>De dónde vienen las ventas del periodo</div>
+            <div style={{ display: "flex", height: 8, borderRadius: 8, overflow: "hidden", gap: 2 }} role="img" aria-label={`Ventas de clientes recurrentes ${pctM(pctRec)} y de clientes nuevos u otros ${pctM(100 - pctRec)}`}>
+              <div style={{ width: pctRec + "%", background: MT.tinta, borderRadius: 8, transition: "width 900ms cubic-bezier(.2,.7,.2,1)" }} />
+              <div style={{ flex: 1, background: MT.rojo, borderRadius: 8 }} />
+            </div>
+            <div style={{ display: "flex", gap: 18, flexWrap: "wrap", marginTop: 10, fontSize: 12.5, color: MT.texto2 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><i style={{ width: 10, height: 10, borderRadius: 3, background: MT.tinta }} />Clientes que ya habían comprado: <b style={{ color: MT.texto }}>{usdM(m.ventas_recurrentes, 0)} ({pctM(pctRec, 0)})</b></span>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><i style={{ width: 10, height: 10, borderRadius: 3, background: MT.rojo }} />Clientes nuevos y otros: <b style={{ color: MT.texto }}>{usdM(Number(m.ventas) - totalVentasRec, 0)} ({pctM(100 - pctRec, 0)})</b></span>
+            </div>
+          </div>
+
+          {/* ── Tabla (la misma información, sin depender de color ni de pasar el cursor) ── */}
+          <details style={{ marginTop: 26 }}>
+            <summary style={{ cursor: "pointer", fontSize: 13, fontWeight: 700, color: MT.texto2 }}>Ver los datos mes a mes en tabla</summary>
+            <div className="met-card" style={{ marginTop: 10, overflowX: "auto", padding: 0 }}>
+              <table className="met-tabla">
+                <thead><tr>{["Mes", "Ventas", "Pedidos", "Ticket", "Clientes nuevos", "Gasto anuncios", "CAC"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                <tbody>{serie.map(s => <tr key={s.mes}><td>{s.mes}</td><td>{usdM(s.ventas, 0)}</td><td>{numM(s.pedidos)}</td><td>{usdM(s.ticket)}</td><td>{numM(s.nuevos)}</td><td>{usdM(s.gasto, 0)}</td><td><b>{usdM(s.cac)}</b></td></tr>)}</tbody>
+              </table>
+            </div>
+          </details>
+
+          <div style={{ marginTop: 8 }}><TiendaFisicaPanel desde={desde} hasta={hasta} /></div>
+
+          <RendimientoTiendaPanel desde={desde} hasta={hasta} />
+
+          <ZonasTiendaPanel desde={desde} hasta={hasta} />
+
+          <StockRotacionPanel />
+
+          <CrucePanel desde={desde} hasta={hasta} />
+
+          <div style={{ marginTop: 22, fontSize: 12, color: MT.suave, lineHeight: 1.6, maxWidth: 780 }}>
+            <b style={{ color: MT.texto2 }}>Cómo leer estas métricas.</b> Se cuentan pedidos pagados (web y los que crean tus vendedores); no se cuentan cotizaciones, pedidos sin pagar ni compras del equipo. “Cliente nuevo” es quien hace su primera compra pagada dentro del periodo, según tu historial desde el 16 de junio de 2026. Los pedidos sin cliente asignado suman a las ventas pero no al CAC ni al LTV. Las ventas del punto de venta de Odoo (tienda física) no entran en estas cifras: se muestran aparte, en la sección “Ventas de tienda física”. Fechas con hora de Panamá.
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ═══════════ ANÁLISIS DE STOCK Y COMPRAS (pestaña "Análisis de stock") — SOLO PARA EL DUEÑO ═══════════
+// Une compras (Odoo), costos, márgenes, stock y ventas (web + tienda) para decir QUÉ comprar, CUÁNTO y qué NO volver a traer.
+// Todo el cálculo vive en la función privada analisis_compras_stock del servidor (solo la puede ejecutar el dueño).
+const ESTILO_STK = `
+.stk-cat-h,.stk-cat-f{display:grid;grid-template-columns:minmax(150px,1.4fr) minmax(70px,1.6fr) 70px 78px 92px 78px;gap:12px;align-items:center}
+.stk-cat-h{font-size:12px;font-weight:700;color:${MT.texto2};padding:0 0 8px;border-bottom:1px solid ${MT.rejilla}}
+.stk-cat-h span:nth-child(n+3),.stk-cat-u,.stk-cat-v,.stk-cat-p{text-align:right}
+.stk-cat-pila{display:flex;height:26px;border-radius:7px;overflow:hidden;background:rgba(17,17,17,0.07)}
+.stk-cat-pila div{display:flex;align-items:center;justify-content:center;color:#fff;font-size:11.5px;font-weight:800;min-width:2px;transition:width 900ms cubic-bezier(.2,.7,.2,1);white-space:nowrap;overflow:hidden}
+.stk-cat-n .stk-cat-mob{display:none}
+.stk-cat-f{padding:10px 0;border-bottom:1px solid ${MT.rejilla};font-size:13px}
+.stk-cat-n b{display:block;font-weight:800;color:${MT.texto}}
+.stk-cat-n span{display:block;font-size:11.5px;color:${MT.suave};margin-top:2px}
+.stk-cat-b{height:10px;border-radius:6px;background:rgba(17,17,17,0.07);overflow:hidden}
+.stk-cat-b i{display:block;height:100%;border-radius:6px;transition:width 900ms cubic-bezier(.2,.7,.2,1)}
+.stk-cat-v{font-weight:800;color:${MT.texto}}
+.stk-cat-u,.stk-cat-p{color:${MT.texto2}}
+.stk-cat-t{border-bottom:0;border-top:2px solid ${MT.texto};font-weight:800}
+.stk-cat-t .stk-cat-u,.stk-cat-t .stk-cat-p{color:${MT.texto}}
+@media (max-width:640px){.stk-cat-h{display:none}.stk-cat-f{grid-template-columns:1fr auto auto;row-gap:6px}.stk-cat-n{grid-column:1 / 2}.stk-cat-b{grid-column:1 / -1;order:5}.stk-cat-t .stk-cat-b{display:none}.stk-cat-p{display:none}.stk-cat-n .stk-cat-mob{display:block}.stk-cat-t .stk-cat-n .stk-cat-mob{display:none}}
+.stk-tabla{width:100%;border-collapse:collapse;font-size:13px;min-width:900px}
+.stk-tabla th{padding:10px 12px;text-align:right;font-weight:700;color:${MT.texto2};border-bottom:1px solid ${MT.rejilla};white-space:nowrap;font-size:12.5px}
+.stk-tabla td{padding:12px;text-align:right;border-bottom:1px solid ${MT.rejilla};font-variant-numeric:tabular-nums;vertical-align:top}
+.stk-tabla th:first-child,.stk-tabla td:first-child{text-align:left}
+.stk-tabla tbody tr:hover td{background:rgba(227,30,36,.03)}
+.stk-nom{font-weight:700;color:${MT.texto};line-height:1.3}
+.stk-sub{font-size:11.5px;color:${MT.suave};margin-top:3px;line-height:1.45;font-weight:500}
+.stk-why{font-size:12px;color:${MT.texto2};margin-top:5px;line-height:1.45;font-weight:500}
+.stk-badge{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:800;padding:3px 9px;border-radius:999px;white-space:nowrap}
+.stk-badge i{width:6px;height:6px;border-radius:50%;background:currentColor}
+.stk-b-ya{background:rgba(227,30,36,.10);color:#B01519}
+.stk-b-pronto{background:#FFF1D6;color:#8A5A00}
+.stk-b-ok{background:rgba(11,122,43,.10);color:#0B7A2B}
+.stk-b-no{background:rgba(17,17,17,.08);color:#2B2B2E}
+.stk-b-nuevo{background:rgba(59,91,219,.10);color:#2F4AB5}
+.stk-prov{display:block;width:100%;text-align:left;background:none;border:1px solid transparent;border-radius:12px;padding:8px 10px 2px;cursor:pointer;font:inherit;color:inherit;transition:border-color .18s,background .18s}
+.stk-prov:hover{border-color:rgba(227,30,36,.35)}
+.stk-prov.on{border-color:${MT.rojo};background:rgba(227,30,36,.04)}
+.stk-sel{background:#fff;color:${MT.texto};border:1px solid ${MT.borde};border-radius:10px;padding:8px 10px;font-size:13px;max-width:100%}
+.stk-q{background:#fff;color:${MT.texto};border:1px solid ${MT.borde};border-radius:10px;padding:8px 12px;font-size:13px;min-width:200px;flex:1;max-width:340px}
+.stk-q:focus,.stk-sel:focus{outline:2px solid rgba(227,30,36,.45);outline-offset:1px}
+.stk-reglas{margin:10px 0 0;padding:0;list-style:none;display:grid;gap:10px}
+.stk-reglas li{font-size:13px;line-height:1.55;color:${MT.texto2};padding-left:14px;position:relative}
+.stk-reglas li:before{content:"";position:absolute;left:0;top:.62em;width:6px;height:6px;border-radius:2px;background:${MT.rojo}}
+.stk-reglas b{color:${MT.texto}}
+`;
+
+const STK_ESTADOS = {
+  comprar_ya: { clase: "stk-b-ya", texto: "Comprar ya" },
+  comprar_pronto: { clase: "stk-b-pronto", texto: "Comprar pronto" },
+  ok: { clase: "stk-b-ok", texto: "Stock sano" },
+  no_recomprar: { clase: "stk-b-no", texto: "No recomprar" },
+  nuevo: { clase: "stk-b-nuevo", texto: "Recién comprado" },
+  inactivo: { clase: "stk-b-no", texto: "Sin movimiento" },
+  sin_datos: { clase: "stk-b-no", texto: "Sin datos" },
+  sin_stock: { clase: "stk-b-no", texto: "Sin stock sincronizado" },
+};
+function InsigniaStock({ accion }) {
+  const e = STK_ESTADOS[accion] || STK_ESTADOS.sin_datos;
+  return <span className={`stk-badge ${e.clase}`}><i />{e.texto}</span>;
+}
+
+function ritmoTexto(v) {
+  const n = Number(v) || 0;
+  if (n <= 0) return "sin ventas";
+  if (n >= 10) return `${Math.round(n)}/día`;
+  if (n >= 1) return `${n.toFixed(1)}/día`;
+  return `${(n * 7).toFixed(1)}/semana`;
+}
+
+// Pista: cuántos días de venta le quedan al producto. La marca vertical es el tiempo que tarda en llegar tu mercancía.
+function PistaStock({ dias, lead = 7, tope = 60 }) {
+  const mont = useMontado();
+  if (dias === null || dias === undefined || Number.isNaN(Number(dias))) return <span style={{ color: MT.suave }}>—</span>;
+  const d = Math.max(0, Number(dias));
+  const pct = Math.min(100, (d / tope) * 100);
+  const color = d <= lead ? MT.rojo : d <= lead + 14 ? "#D97706" : d > 120 ? MT.suave : MT.bueno;
+  const txt = d > 365 ? "más de 1 año" : d > 120 ? `${Math.round(d)} días (de sobra)` : d === 0 ? "agotado" : `${Math.round(d)} día${Math.round(d) === 1 ? "" : "s"}`;
+  return (
+    <div style={{ width: 132, marginLeft: "auto" }} role="img" aria-label={`Alcanza para ${txt}`}>
+      <div style={{ position: "relative", height: 8, borderRadius: 6, background: "rgba(17,17,17,0.07)" }}>
+        <div style={{ height: "100%", width: mont ? Math.max(d > 0 ? 3 : 0, pct) + "%" : "0%", borderRadius: 6, background: color, transition: "width 900ms cubic-bezier(.2,.7,.2,1)", boxShadow: `0 0 8px ${color}55` }} />
+        <i title={`${lead} días: lo que tarda en llegar tu compra`} style={{ position: "absolute", left: (lead / tope) * 100 + "%", top: -3, width: 2, height: 14, background: MT.tinta, opacity: 0.5, borderRadius: 1 }} />
+      </div>
+      <div style={{ fontSize: 12, marginTop: 5, fontWeight: 700, color }}>{txt}</div>
+    </div>
+  );
+}
+
+function explicarStock(p, lead) {
+  const ritmo = ritmoTexto(p.vel_dia);
+  const cob = p.dias_cobertura;
+  switch (p.accion) {
+    case "comprar_ya":
+      if (!(Number(p.stock) > 0) && !(Number(p.pendiente) > 0)) return `Agotado${Number(p.muestra) > 0 ? " (solo queda la pieza de muestra, que no se vende)" : ""} y se vende ${ritmo}. Cada día sin stock es venta perdida.`;
+      return `Con ${ritmo} te alcanza ${cob} día${cob === 1 ? "" : "s"} y tu proveedor tarda ${lead}. Pide ya para no quedarte sin producto.`;
+    case "comprar_pronto":
+      return `Se vende ${ritmo}; te alcanza ${cob} días. Conviene pedir esta semana.`;
+    case "ok":
+      return `Se vende ${ritmo} y tienes para ${cob} días. No hace falta comprar todavía.`;
+    case "nuevo":
+      return p.motivo === "sin_ventas"
+        ? `Lo compraste hace poco y aún no registra ventas. Dale unas semanas antes de juzgarlo.`
+        : `Compra reciente con mucho stock para lo que se vende (${ritmo}). Espera a ver cómo rota.`;
+    case "no_recomprar":
+      if (p.motivo === "sin_ventas") return `Sin ventas en el periodo y con stock en bodega: dinero parado. Considera ofertarlo antes de comprar más.`;
+      if (p.motivo === "exceso") return `Tienes stock para ${cob > 365 ? "más de un año" : cob + " días"} al ritmo actual (${ritmo}). Comprar más solo inmoviliza dinero.`;
+      if (p.motivo === "venta_lenta") return `De tu última compra (${numM(p.ultima_compra_qty)} uds) solo has vendido el ${p.vendido_desde_compra_pct}% y ya pasaron ${Math.round((Date.now() - new Date(p.ultima_compra_fecha + "T12:00:00").getTime()) / 86400000)} días.`;
+      if (p.motivo === "margen_negativo") return `Vendes por debajo de lo que te cuesta. Corrige el precio antes de volver a comprar.`;
+      return "";
+    case "inactivo": return "Sin stock y sin ventas en el periodo.";
+    case "sin_stock": return `Se vende (${ritmo}) pero no hay stock sincronizado desde Odoo, así que no se puede calcular cuánto comprar.`;
+    default: return "";
+  }
+}
+
+function csvCelda(v) { const s = String(v ?? ""); return /[",\n;]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
+
+// Foto del producto (las del catálogo de la web, por referencia). Si no hay foto o falla, se muestra un cuadro neutro.
+function FotoProd({ url, size = 52 }) {
+  const [fallo, setFallo] = useState(false);
+  useEffect(() => { setFallo(false); }, [url]);
+  const caja = { width: size, height: size, borderRadius: 10, flexShrink: 0, background: "rgba(17,17,17,.05)", border: `1px solid ${MT.rejilla}`, overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center" };
+  if (!url || fallo) return <div style={caja} title="Sin foto" aria-hidden="true"><Package size={Math.round(size * 0.4)} color={MT.eje} /></div>;
+  return (
+    <a href={url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} style={{ ...caja, cursor: "zoom-in" }} title="Ver foto">
+      <img src={imagenOptimizada(url, 150)} alt="" loading="lazy" onError={() => setFallo(true)} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+    </a>
+  );
+}
+
+const STK_TIPO_ACC = {
+  comprar_mas: { clase: "stk-b-ok", texto: "Comprar más", orden: 0 },
+  mantener: { clase: "stk-b-nuevo", texto: "Mantener", orden: 1 },
+  reducir: { clase: "stk-b-pronto", texto: "Comprar menos", orden: 2 },
+  pausar: { clase: "stk-b-ya", texto: "Frenar compras", orden: 3 },
+  sin_ventas: { clase: "stk-b-no", texto: "Sin ventas", orden: 4 },
+};
+
+function motivoTipo(t) {
+  const di = t.dias_inventario, tend = t.tendencia_pct, ind = t.indice;
+  const inv = di === undefined ? "" : di === 0 ? "No te queda inventario" : `Tu inventario alcanza para ${numM(di)} días`;
+  const tn = tend === undefined ? "" : tend >= 15 ? `y lo que se vende subió ${numM(tend)}% este último mes` : tend <= -15 ? `y lo que se vende bajó ${numM(Math.abs(tend))}% este último mes` : "";
+  switch (t.accion) {
+    case "comprar_mas":
+      if (di !== undefined && di <= 30) return `${inv}${tn ? " " + tn : ""}. Deja ${usdM(t.ganancia_dia)} de ganancia al día y se está agotando.`;
+      if (ind && ind >= 1.25) return `Aporta más ganancia de la parte de tus compras que se lleva: el ${t.pct_comprado ?? 0}% de lo que compraste vs el ${t.pct_sugerido ?? 0}% que conviene. ${inv}.`;
+      return `Deja ganancia y casi no has comprado en el periodo. ${inv}.`;
+    case "mantener": return `${inv}${tn ? " " + tn : ""}. Compra al ritmo de lo que vendes.`;
+    case "reducir": return ind && ind <= 0.7 ? `Compras más de lo que aporta en ganancia (${t.pct_comprado ?? 0}% de tus compras vs ${t.pct_sugerido ?? 0}% de lo que conviene). ${inv}.` : `${inv}: ya tienes de sobra. Compra menos hasta que baje.`;
+    case "pausar": return t.ganancia <= 0 ? "No deja ganancia en el periodo: revisa precio o costo antes de volver a comprar." : `${inv}${tn ? " " + tn : ""}. No compres más hasta que se mueva lo que tienes.`;
+    default: return "";
+  }
+}
+
+function TiposTiendaSeccion({ dias, prods, imgs = {} }) {
+  const [d, setD] = useState(null);
+  const [cargando, setCargando] = useState(true);
+  const [error, setError] = useState("");
+  const [nivel, setNivel] = useState("tipo"); // tipo | linea
+  const [abierto, setAbierto] = useState(null);
+  const peticion = useRef(0);
+
+  const cargar = async (silencioso = false) => {
+    const id = ++peticion.current;
+    if (silencioso !== true) { setCargando(true); setError(""); }
+    try {
+      const r = await rpcConReintento("analisis_tipos_tienda", { p_dias: dias });
+      if (id !== peticion.current) return;
+      setD(r); setError("");
+    } catch (e) {
+      if (id === peticion.current && silencioso !== true) setError(String(e.message || e).slice(0, 220));
+    }
+    if (id === peticion.current) setCargando(false);
+  };
+  useEffect(() => { setAbierto(null); cargar(); }, [dias]);
+  useRefrescoPeriodico(() => cargar(true), 600000);
+
+  const filas = (d && (nivel === "tipo" ? d.tipos : d.lineas)) || [];
+  const mapa = (d && d.mapa) || {};
+  const res = (d && d.resumen) || {};
+  const lineaDe = (tp) => (!tp ? null : tp[1] === "Sin especificar" ? tp[0] : tp[0] + " · " + tp[1]);
+  const grupoDe = (ref) => { const tp = mapa[ref]; if (!tp) return null; return nivel === "tipo" ? tp[0] : lineaDe(tp); };
+  const porGrupo = (nombre) => (prods || []).filter(p => p.ref && grupoDe(p.ref) === nombre && p.origen !== "web");
+  const ordenadas = [...filas].sort((a, b) => (STK_TIPO_ACC[a.accion] || { orden: 9 }).orden - (STK_TIPO_ACC[b.accion] || { orden: 9 }).orden || Number(b.ganancia_dia || 0) - Number(a.ganancia_dia || 0));
+  const lista = (acc) => filas.filter(f => f.accion === acc).sort((a, b) => Number(b.ganancia_dia || 0) - Number(a.ganancia_dia || 0));
+  const masMax = Math.max(1, ...filas.map(f => Math.max(Number(f.pct_comprado || 0), Number(f.pct_sugerido || 0))));
+  const pctOtros = res.unidades > 0 ? (100 * Number(res.unidades_otros || 0)) / Number(res.unidades) : 0;
+
+  const resumenCol = (acc, titulo, color) => {
+    const l = lista(acc).slice(0, 6);
+    return (
+      <div className="met-card met-in" style={{ "--d": "60ms", borderTop: `3px solid ${color}` }}>
+        <div className="met-lbl" style={{ marginBottom: 10 }}>{titulo}</div>
+        {l.length === 0 ? <div style={{ fontSize: 13, color: MT.suave }}>Ninguno por ahora.</div> : l.map(f => (
+          <div key={f.nombre} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "5px 0", fontSize: 13.5, borderBottom: `1px solid ${MT.rejilla}` }}>
+            <b style={{ color: MT.texto }}>{f.nombre}</b>
+            <span style={{ color: MT.texto2, whiteSpace: "nowrap" }}>{usdM(f.ganancia_dia)}/día</span>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <div className="met-sec">Qué tipos de producto comprar en la tienda</div>
+      <div className="met-sub" style={{ marginBottom: 12 }}>
+        Cruza lo que ganas con cada tipo de producto en la caja, cuánto inventario te queda y cuánto de tu dinero de compras se fue a cada uno (últimos {dias} días). {d ? <>La ganancia de la tienda en el periodo fue <b>{usdM(res.ganancia, 0)}</b> y compraste <b>{usdM(res.comprado, 0)}</b> en mercancía.</> : null}
+      </div>
+      {cargando && !d && <div className="met-card" style={{ color: MT.texto2 }}>Calculando tipos de producto…</div>}
+      {error && !d && <div className="met-card" style={{ color: MT.malo }}>No se pudo cargar esta sección: {error} <button className="met-chip" style={{ marginLeft: 10 }} onClick={() => cargar()}>Reintentar</button></div>}
+      {d && (
+        <>
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,250px),1fr))" }}>
+            {resumenCol("comprar_mas", "Compra más de esto", MT.bueno)}
+            {resumenCol("mantener", "Sigue comprando igual", "#3B5BDB")}
+            {resumenCol("reducir", "Compra menos", "#D97706")}
+            {resumenCol("pausar", "Frena las compras", MT.rojo)}
+          </div>
+
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", margin: "18px 0 10px" }}>
+            <button className={"met-chip" + (nivel === "tipo" ? " on" : "")} onClick={() => { setNivel("tipo"); setAbierto(null); }}>Por tipo</button>
+            <button className={"met-chip" + (nivel === "linea" ? " on" : "")} onClick={() => { setNivel("linea"); setAbierto(null); }}>Por tipo y público (hombre / dama / niños)</button>
+            <span style={{ fontSize: 12, color: MT.suave }}>Toca una fila para ver los productos de ese grupo.</span>
+          </div>
+
+          <div className="met-card met-in" style={{ "--d": "100ms", padding: 0 }}>
+            <div style={{ overflowX: "auto" }}>
+              <table className="stk-tabla" style={{ minWidth: 860 }}>
+                <thead><tr><th>Tipo de producto</th><th>Ganancia</th><th>Venta último mes</th><th>Inventario</th><th>Tus compras vs lo que conviene</th><th>Qué hacer</th></tr></thead>
+                <tbody>
+                  {ordenadas.map(t => {
+                    const ab = abierto === t.nombre;
+                    const acc = STK_TIPO_ACC[t.accion] || STK_TIPO_ACC.sin_ventas;
+                    const items = ab ? porGrupo(t.nombre) : [];
+                    const comprarItems = items.filter(p => p.accion === "comprar_ya" || p.accion === "comprar_pronto").sort((a, b) => (a.accion === "comprar_ya" ? 0 : 1) - (b.accion === "comprar_ya" ? 0 : 1) || Number(b.ganancia_dia || 0) - Number(a.ganancia_dia || 0));
+                    const noItems = items.filter(p => p.accion === "no_recomprar");
+                    return (
+                      <Fragment key={t.nombre}>
+                        <tr onClick={() => setAbierto(ab ? null : t.nombre)} style={{ cursor: "pointer" }}>
+                          <td style={{ maxWidth: 260 }}>
+                            <div className="stk-nom">{ab ? "▾" : "▸"} {t.nombre}</div>
+                            <div className="stk-sub">{numM(t.unidades)} uds · {numM(t.skus)} productos · {numM(t.tickets)} ventas</div>
+                          </td>
+                          <td>
+                            <div style={{ fontWeight: 800, color: t.ganancia > 0 ? MT.bueno : MT.malo }}>{usdM(t.ganancia, 0)}</div>
+                            <div className="stk-sub">{t.margen_pct === undefined ? "sin costo" : `margen ${pctM(t.margen_pct, 0)}`} · {usdM(t.ganancia_dia)}/día</div>
+                          </td>
+                          <td>
+                            <div style={{ fontWeight: 800 }}>{numM(t.vendido_30)} uds</div>
+                            <div className="stk-sub" style={{ color: t.tendencia_pct >= 15 ? MT.bueno : t.tendencia_pct <= -15 ? MT.malo : MT.suave }}>
+                              {t.tendencia_pct === undefined ? "sin comparación" : `${t.tendencia_pct > 0 ? "+" : ""}${numM(t.tendencia_pct)}% vs. mes típico`}
+                            </div>
+                          </td>
+                          <td>
+                            <div style={{ fontWeight: 800 }}>{usdM(t.inv_valor, 0)}</div>
+                            <div className="stk-sub">{t.dias_inventario === undefined ? "—" : t.dias_inventario === 0 ? "agotado" : `alcanza ${numM(t.dias_inventario)} días`} · {numM(t.inv_uds)} uds</div>
+                          </td>
+                          <td style={{ minWidth: 220 }}>
+                            <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "4px 10px", alignItems: "center", textAlign: "left" }}>
+                              <div style={{ height: 6, borderRadius: 4, background: "rgba(17,17,17,.07)", overflow: "hidden" }}><div style={{ height: "100%", width: Math.max(1, (Number(t.pct_comprado || 0) / masMax) * 100) + "%", background: MT.suave, borderRadius: 4 }} /></div>
+                              <span className="stk-sub" style={{ margin: 0 }}>compraste {pctM(t.pct_comprado ?? 0, 0)}</span>
+                              <div style={{ height: 6, borderRadius: 4, background: "rgba(17,17,17,.07)", overflow: "hidden" }}><div style={{ height: "100%", width: Math.max(1, (Number(t.pct_sugerido || 0) / masMax) * 100) + "%", background: MT.rojo, borderRadius: 4 }} /></div>
+                              <span className="stk-sub" style={{ margin: 0, color: MT.rojoOsc, fontWeight: 700 }}>conviene {pctM(t.pct_sugerido ?? 0, 0)}</span>
+                            </div>
+                          </td>
+                          <td style={{ minWidth: 150 }}><span className={`stk-badge ${acc.clase}`}><i />{acc.texto}</span></td>
+                        </tr>
+                        {ab && (
+                          <tr>
+                            <td colSpan={6} style={{ textAlign: "left", background: "rgba(17,17,17,.025)", padding: "14px 18px" }}>
+                              <div style={{ fontSize: 13.5, color: MT.texto, marginBottom: 10 }}>{motivoTipo(t)}</div>
+                              {comprarItems.length > 0 ? (
+                                <>
+                                  <div className="met-lbl" style={{ marginBottom: 6 }}>Productos de este grupo que ya conviene comprar ({comprarItems.length})</div>
+                                  {comprarItems.slice(0, 8).map(p => (
+                                    <div key={p.ref} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, padding: "6px 0", fontSize: 13, borderBottom: `1px solid ${MT.rejilla}` }}>
+                                      <span style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}><FotoProd url={imgs[p.ref]} size={40} /><span><b>{p.nombre}</b> <span className="stk-sub" style={{ display: "inline" }}>· {p.ref}</span></span></span>
+                                      <span style={{ whiteSpace: "nowrap", color: MT.texto2 }}>stock {numM(Math.round(p.stock ?? 0))} · comprar <b style={{ color: MT.texto }}>{numM(p.sugerido)}</b></span>
+                                    </div>
+                                  ))}
+                                  {comprarItems.length > 8 && <div className="stk-sub">y {comprarItems.length - 8} más en la tabla “Qué comprar” de arriba.</div>}
+                                </>
+                              ) : <div className="stk-sub">Ningún producto de este grupo está por agotarse ahora mismo.</div>}
+                              {noItems.length > 0 && <div className="stk-sub" style={{ marginTop: 8 }}>Hay {numM(noItems.length)} producto{noItems.length === 1 ? "" : "s"} de este grupo marcado{noItems.length === 1 ? "" : "s"} como “No recomprar” (se mueven poco).</div>}
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                  {ordenadas.length === 0 && <tr><td colSpan={6} style={{ textAlign: "center", padding: "30px 12px", color: MT.texto2 }}>Aún no hay ventas de tienda en este periodo.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div className="stk-sub" style={{ marginTop: 10, lineHeight: 1.6 }}>
+            Los productos de Odoo no tienen categoría, así que el tipo se deduce del nombre (zapatilla, jeans, perfume, brasier…). {pctOtros > 0 ? `Un ${pctM(pctOtros, 1)} de las unidades vendidas no encaja en ningún tipo y queda en “Otros”. ` : ""}Las compras de mercancía son las mismas para web y tienda, por eso “lo que compraste” incluye ambos canales; la ganancia y las ventas son solo de la caja de la tienda.
+          </div>
+          <div className="met-card met-in" style={{ "--d": "100ms", marginTop: 14 }}>
+            <ul className="stk-reglas">
+              <li><b>Compra más.</b> Te alcanza el inventario menos de 30 días; o el tipo deja bastante más ganancia de la parte de tus compras que se lleva (y sigue vendiéndose); o deja ganancia y casi no compraste.</li>
+              <li><b>Compra menos.</b> Tienes inventario para más de 90 días, o compras mucho más de lo que ese tipo te deja de ganancia.</li>
+              <li><b>Frena las compras.</b> Inventario para más de 120 días, o el tipo no dejó ganancia en el periodo.</li>
+              <li><b>Conviene %.</b> Reparte tu presupuesto según la ganancia diaria de cada tipo, descontando los que ya tienen mucho inventario. Úsalo como guía de proporción, no como monto fijo.</li>
+            </ul>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+function AnalisisStockPanel({ categories = [], ingresoPorCategoria = [], ventasPorArea = [], extra = null }) {
+  const [dias, setDias] = useState(90);
+  const [d, setD] = useState(null);
+  const [cargando, setCargando] = useState(true);
+  const [error, setError] = useState("");
+  const [actualizado, setActualizado] = useState(null);
+  const [vista, setVista] = useState("comprar");
+  const [prov, setProv] = useState("todos");
+  const [cat, setCat] = useState("todas"); // tipo de producto (Perfumes, Calzado, Jeans...)
+  const [q, setQ] = useState("");
+  const [orden, setOrden] = useState("prioridad");
+  const [canal, setCanal] = useState("todos"); // todos | web | tienda
+  const [limite, setLimite] = useState(25);
+  const [tiendaTodo, setTiendaTodo] = useState(false);
+  const [rotOrden, setRotOrden] = useState("ganancia"); // sección "Rotación y ganancia por categoría": ganancia | margen | rotacion | retorno
+  const [stockPor, setStockPor] = useState("dinero"); // sección "Stock por categoría": barras por dinero o por unidades
+  const [imgs, setImgs] = useState({}); // referencia -> url de la foto
+  const peticion = useRef(0);
+
+  const cargar = async (silencioso = false) => {
+    const id = ++peticion.current;
+    if (silencioso !== true) { setCargando(true); setError(""); }
+    try {
+      const r = await rpcConReintento("analisis_compras_stock", { p_dias: dias });
+      if (id !== peticion.current) return;
+      setD(r); setActualizado(new Date()); setError("");
+    } catch (e) {
+      if (id === peticion.current && silencioso !== true) setError(String(e.message || e).slice(0, 220));
+    }
+    if (id === peticion.current) setCargando(false);
+  };
+  useEffect(() => { setLimite(25); cargar(); }, [dias]);
+  useRefrescoPeriodico(() => cargar(true), 300000);
+  // Las fotos se piden aparte: si fallan, la pantalla funciona igual (solo se ve el cuadro neutro)
+  useEffect(() => {
+    let vivo = true;
+    (async () => { try { const m = await rpcConReintento("analisis_imagenes", {}); if (vivo && m && typeof m === "object") setImgs(m); } catch (_e) { /* sin fotos */ } })();
+    return () => { vivo = false; };
+  }, []);
+
+  const r = d && d.resumen;
+  const prods = (d && d.productos) || [];
+  const tienda = (d && d.top_tienda) || [];
+  const lead = (r && r.lead_dias) || 7;
+  const hora = actualizado ? actualizado.toLocaleTimeString("es-PA", { timeZone: "America/Panama", hour: "2-digit", minute: "2-digit" }) : "";
+  const provDe = (p) => p.proveedor || "Sin proveedor";
+  const tipoDe = (p) => p.tipo || "Otros";
+  const catDe = (id) => ((categories || []).find(c => c.id === id) || {}).nombre || "";
+
+  const esComprar = (p) => p.accion === "comprar_ya" || p.accion === "comprar_pronto";
+  const porVista = {
+    comprar: prods.filter(esComprar),
+    no_recomprar: prods.filter(p => p.accion === "no_recomprar"),
+    nuevo: prods.filter(p => p.accion === "nuevo"),
+    todo: prods,
+  };
+  const nComprar = porVista.comprar.length, nNo = porVista.no_recomprar.length, nNuevo = porVista.nuevo.length;
+
+  // Suma lo que hay que comprar agrupado por proveedor o por categoría
+  const acumular = (lista, claveDe) => {
+    const m = {};
+    lista.forEach(p => {
+      const k = claveDe(p);
+      if (!m[k]) m[k] = { nombre: k, inversion: 0, unidades: 0, productos: 0, ya: 0, provs: new Set() };
+      m[k].inversion += Number(p.inversion_sugerida || 0); m[k].unidades += Number(p.sugerido || 0); m[k].productos += 1;
+      m[k].provs.add(provDe(p));
+      if (p.accion === "comprar_ya") m[k].ya += 1;
+    });
+    return Object.values(m).sort((a, b) => b.inversion - a.inversion);
+  };
+  const comprarCanal = porVista.comprar.filter(p => canal === "todos" || p.origen === canal);
+  // Por proveedor: respeta la categoría elegida (ej. en Perfumes, cuánto comprarle a cada proveedor)
+  const porProv = acumular(comprarCanal.filter(p => cat === "todas" || tipoDe(p) === cat), provDe);
+  // Por categoría: respeta el proveedor elegido
+  const porCat = acumular(comprarCanal.filter(p => prov === "todos" || provDe(p) === prov), tipoDe);
+
+  const prioridad = (p) => (p.accion === "comprar_ya" ? 0 : 1);
+  const ordenar = (a, b) => {
+    if (orden === "inversion") return Number(b.inversion_sugerida || 0) - Number(a.inversion_sugerida || 0) || Number(b.valor_stock || 0) - Number(a.valor_stock || 0);
+    if (orden === "venta") return Number(b.vel_dia || 0) - Number(a.vel_dia || 0);
+    if (orden === "margen") return Number(b.margen_pct ?? -999) - Number(a.margen_pct ?? -999);
+    if (orden === "capital") return Number(b.valor_stock || 0) - Number(a.valor_stock || 0);
+    // prioridad: lo urgente primero y, dentro de eso, lo que más ganancia diaria deja
+    if (vista === "comprar") return prioridad(a) - prioridad(b) || Number(b.ganancia_dia || 0) - Number(a.ganancia_dia || 0);
+    if (vista === "no_recomprar" || vista === "nuevo") return Number(b.valor_stock || 0) - Number(a.valor_stock || 0);
+    return Number(b.vendido_periodo || 0) - Number(a.vendido_periodo || 0);
+  };
+  const texto = q.trim().toLowerCase();
+  // Con texto en el buscador se busca en TODOS los productos, sin importar la pestaña:
+  // antes solo buscaba dentro de la pestaña activa (ej. "Comprar"), y un producto que estaba
+  // "ok" (stock suficiente) o en "observación" parecía no existir aunque sí estaba en el análisis.
+  const buscandoEnTodos = !!texto && vista !== "todo";
+  const filas = ((texto ? prods : porVista[vista]) || []).filter(p =>
+    (prov === "todos" || provDe(p) === prov) &&
+    (cat === "todas" || tipoDe(p) === cat) &&
+    (canal === "todos" || p.origen === canal) &&
+    (!texto || String(p.nombre || "").toLowerCase().includes(texto) || String(p.ref || "").toLowerCase().includes(texto))
+  ).sort(ordenar);
+  const visibles = filas.slice(0, limite);
+
+  const descargarLista = () => {
+    const lista = porVista.comprar.filter(p => (prov === "todos" || provDe(p) === prov) && (cat === "todas" || tipoDe(p) === cat) && (canal === "todos" || p.origen === canal))
+      .sort((a, b) => tipoDe(a).localeCompare(tipoDe(b)) || provDe(a).localeCompare(provDe(b)) || prioridad(a) - prioridad(b) || Number(b.ganancia_dia || 0) - Number(a.ganancia_dia || 0));
+    const cab = ["Categoría", "Proveedor", "Referencia", "Producto", "Dónde se vende", "Prioridad", "Stock", "Por llegar", "Se vende por día", "Días que alcanza", "Comprar (uds)", "Costo unitario", "Inversión", "Última compra (uds)", "Último precio de compra", "Fecha última compra", "Precio compra anterior", "Fecha compra anterior", "Proveedor compra anterior", "Margen %"];
+    const cuerpo = lista.map(p => [tipoDe(p), provDe(p), p.ref, p.nombre, p.origen === "tienda" ? "Solo tienda" : "Catálogo web", p.accion === "comprar_ya" ? "Comprar ya" : "Comprar pronto", p.stock ?? "", p.pendiente ?? 0, p.vel_dia ?? "", p.dias_cobertura ?? "", p.sugerido, p.costo ?? "", p.inversion_sugerida ?? "", p.ultima_compra_qty ?? "", p.ultima_compra_costo ?? "", p.ultima_compra_fecha ?? "", p.anterior_compra_costo ?? "", p.anterior_compra_fecha ?? "", p.anterior_compra_proveedor ?? "", p.margen_pct ?? ""]);
+    const csv = "﻿" + [cab, ...cuerpo].map(f => f.map(csvCelda).join(";")).join("\r\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    a.download = `lista-de-compra${cat !== "todas" ? "-" + cat.toLowerCase().replace(/[^a-z0-9áéíóúñ]+/g, "-") : ""}-${fechaPanama()}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+
+  // Stock por categoría: lo que hay físicamente en bodega (incluye muestras abiertas) y cuánto vale a costo
+  const stockCat = (() => {
+    const m = {};
+    prods.forEach(p => {
+      const fis = Number(p.stock_fisico ?? p.stock ?? 0);
+      if (!(fis > 0)) return;
+      const k = tipoDe(p);
+      if (!m[k]) m[k] = { nombre: k, unidades: 0, valor: 0, productos: 0, muestra: 0, sinCosto: 0, conCosto: 0 };
+      m[k].unidades += fis; m[k].productos += 1; m[k].muestra += Number(p.muestra || 0);
+      if (p.valor_stock === undefined || p.valor_stock === null) m[k].sinCosto += fis;
+      else { m[k].valor += Number(p.valor_stock); m[k].conCosto += fis; }
+    });
+    return Object.values(m).sort((a, b) => stockPor === "unidades" ? b.unidades - a.unidades : b.valor - a.valor || b.unidades - a.unidades);
+  })();
+  const stockTot = stockCat.reduce((t, c) => ({ unidades: t.unidades + c.unidades, valor: t.valor + c.valor, productos: t.productos + c.productos, muestra: t.muestra + c.muestra, sinCosto: t.sinCosto + c.sinCosto }), { unidades: 0, valor: 0, productos: 0, muestra: 0, sinCosto: 0 });
+  // Rotación y ganancia por categoría (ventas del periodo elegido arriba, a costo y precio reales)
+  const rotCat = (() => {
+    const m = {};
+    prods.forEach(p => {
+      const k = tipoDe(p);
+      if (!m[k]) m[k] = { nombre: k, uds: 0, ing: 0, costoV: 0, stockValor: 0, productos: 0 };
+      const ud = Number(p.vendido_periodo || 0);
+      if (ud > 0) {
+        m[k].uds += ud; m[k].productos += 1;
+        if (p.costo !== undefined && p.costo !== null && Number(p.precio) > 0) { m[k].ing += ud * Number(p.precio); m[k].costoV += ud * Number(p.costo); }
+      }
+      m[k].stockValor += Number(p.valor_stock || 0);
+    });
+    return Object.values(m).filter(c => c.uds > 0).map(c => {
+      const ganancia = c.ing - c.costoV;
+      return {
+        ...c, ganancia,
+        margen: c.ing > 0 ? (100 * ganancia / c.ing) : null,
+        diasInv: c.costoV > 0 && c.stockValor > 0 ? c.stockValor / (c.costoV / dias) : null, // cada cuántos días se vende todo el stock
+        retorno: c.stockValor > 0 && c.ing > 0 ? (100 * ganancia / c.stockValor) : null,      // ganancia del periodo por cada $100 en stock
+      };
+    });
+  })();
+  const rotElegibles = rotCat.filter(c => c.uds >= 5);
+  const mejorDe = (lista, f, mayor = true) => lista.filter(c => f(c) !== null && f(c) !== undefined).sort((a, b) => mayor ? f(b) - f(a) : f(a) - f(b))[0] || null;
+  const rotRapida = mejorDe(rotElegibles, c => c.diasInv, false);
+  const rotGana = mejorDe(rotElegibles, c => c.ing > 0 ? c.ganancia : null);
+  const rotMargen = mejorDe(rotElegibles, c => c.margen);
+  const rotRetorno = mejorDe(rotElegibles, c => c.retorno);
+  const gananciaTotalCat = rotCat.reduce((t, c) => t + (c.ing > 0 ? c.ganancia : 0), 0);
+  const rotOrdenada = [...rotCat].sort((a, b) => {
+    const v = (c) => rotOrden === "margen" ? c.margen : rotOrden === "rotacion" ? (c.diasInv === null ? null : -c.diasInv) : rotOrden === "retorno" ? c.retorno : (c.ing > 0 ? c.ganancia : null);
+    const x = v(a), y = v(b);
+    return (y === null ? -Infinity : y) - (x === null ? -Infinity : x);
+  });
+  const COLORES_CAT = ["#E31E24", "#1F2937", "#F59E0B", "#0A9D4F", "#2563EB", "#8B5CF6", "#0891B2"];
+  const colorCat = (() => {
+    const m = {};
+    [...stockCat].sort((a, b) => b.valor - a.valor || b.unidades - a.unidades).forEach((c, i) => { m[c.nombre] = i < COLORES_CAT.length ? COLORES_CAT[i] : "#9CA3AF"; });
+    return m;
+  })();
+  const pctDe = (parte, total) => total > 0 ? (100 * parte / total) : 0;
+  const descargarStockCat = () => {
+    const cab = ["Categoría", "Productos con stock", "Unidades en bodega", "% de las unidades", "De esas, muestras abiertas", "Valor a costo (USD)", "% del valor", "Unidades sin costo cargado"];
+    const cuerpo = stockCat.map(c => [c.nombre, c.productos, c.unidades, pctDe(c.unidades, stockTot.unidades).toFixed(1), c.muestra, c.valor.toFixed(2), stockTot.valor > 0 ? pctDe(c.valor, stockTot.valor).toFixed(1) : "", c.sinCosto]);
+    cuerpo.push(["TOTAL", stockTot.productos, stockTot.unidades, "100", stockTot.muestra, stockTot.valor.toFixed(2), "100", stockTot.sinCosto]);
+    const csv = "﻿" + [cab, ...cuerpo].map(f => f.map(csvCelda).join(";")).join("\r\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    a.download = `stock-por-categoria-${fechaPanama()}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+
+  // Cifras de arriba
+  const compradoCat = prods.reduce((s, p) => s + Number(p.comprado_periodo_usd || 0), 0);
+  const vendidoCosto = r ? Number(r.vendido_costo || 0) : 0;
+  const ingresoCC = r ? Number(r.ingreso_con_costo || 0) : 0;
+  const ganancia = ingresoCC - vendidoCosto;
+  const margenReal = ingresoCC > 0 ? (ganancia / ingresoCC) * 100 : null;
+  const diasInventario = r && vendidoCosto > 0 ? Math.round(Number(r.valor_inventario || 0) / (vendidoCosto / dias)) : null;
+  const maxProv = porProv.length ? porProv[0].inversion : 1;
+  const maxTienda = tienda.length ? Number(tienda[0].unidades) : 1;
+  const tiendaVisible = tiendaTodo ? tienda : tienda.slice(0, 10);
+
+  return (
+    <div className="met" style={{ opacity: cargando && d ? 0.72 : 1, transition: "opacity .25s" }} data-testid="analisis-stock">
+      <style>{ESTILO_MET}{ESTILO_STK}</style>
+      {cargando && <div className="met-scan" />}
+
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <h2 className="met-h1">Análisis de stock y compras</h2>
+          <div className="met-sub" style={{ marginTop: 6 }}>
+            Une lo que compraste, lo que te costó, lo que vendes (web y tienda) y lo que tienes en bodega para decirte <b>qué comprar, cuánto y qué no volver a traer</b>. Toca la <b>?</b> de cada tarjeta para ver cómo se calcula.
+          </div>
+        </div>
+        <div className="met-live"><i /> En vivo{hora ? ` · ${hora}` : ""}</div>
+      </div>
+
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "18px 0 8px" }}>
+        <span style={{ fontSize: 12.5, color: MT.texto2, fontWeight: 600, marginRight: 4 }}>Ventas analizadas:</span>
+        {[[60, "Últimos 60 días"], [90, "Últimos 90 días"], [180, "Últimos 6 meses"]].map(([v, t]) => (
+          <button key={v} className={"met-chip" + (dias === v ? " on" : "")} onClick={() => setDias(v)} aria-pressed={dias === v}>{t}</button>
+        ))}
+      </div>
+
+      {error && <div className="met-aviso" style={{ background: "#FDE8E8", borderColor: "#F5B5B5", color: "#B71C1C" }}>No se pudo calcular el análisis: {error}</div>}
+      {!d && !error && <div style={{ padding: "60px 0", textAlign: "center", color: MT.texto2 }}>Calculando tus compras y tu stock…</div>}
+
+      {d && r && (
+        <>
+          {/* ── Tarjetas principales ── */}
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", marginTop: 14 }}>
+            <Kpi acento grande retraso={0} etiqueta="Inversión sugerida ahora"
+              formula={`Suma de (unidades a comprar × costo) de los ${numM(nComprar)} productos en “Comprar ya” y “Comprar pronto”. Cada cantidad cubre ${r.cobertura_dias + lead} días de ventas (${r.cobertura_dias} de venta + ${lead} de espera del proveedor), menos lo que ya tienes y lo que viene en camino.`}
+              pie={<div style={{ fontSize: 12.5, color: MT.texto2 }}>{numM(r.unidades_sugeridas)} unidades en {numM(nComprar)} productos · <b style={{ color: MT.rojo }}>{numM(r.comprar_ya)} urgentes</b>{Number(r.comprar_tienda) > 0 ? <><br />De eso, solo tienda: <b style={{ color: MT.texto }}>{usdM(r.inversion_tienda, 0)}</b> en {numM(r.comprar_tienda)} productos</> : null}</div>}>
+              <Cifra valor={Number(r.inversion_sugerida)} f={(v) => usdM(v, 0)} />
+            </Kpi>
+            <Kpi retraso={70} etiqueta={`Compraste en ${dias} días`}
+              formula={`Compras confirmadas en Odoo de productos con referencia (web y tienda): ${usdM(compradoCat, 0)}. El total de órdenes del periodo es ${usdM(r.comprado_periodo, 0)} en ${numM(r.ordenes_periodo)} órdenes (incluye líneas sin referencia, como fletes o servicios). “Lo que vendiste te costó” es lo que te costó la mercancía que salió en el periodo (unidades vendidas por tienda y web × costo unitario), no lo que cobraste por ella. Se compara contra lo comprado al mismo costo, para comparar manzanas con manzanas.`}
+              pie={<div style={{ fontSize: 12.5, color: MT.texto2 }}>Lo que vendiste te costó <b style={{ color: MT.texto }}>{usdM(vendidoCosto, 0)}</b>{compradoCat > 0 ? ` · equivale al ${Math.round((vendidoCosto / compradoCat) * 100)}% de lo que compraste` : ""}{compradoCat > vendidoCosto ? <><br />Entró {usdM(compradoCat - vendidoCosto, 0)} más de lo que salió: ese dinero quedó en bodega</> : null}</div>}>
+              <Cifra valor={compradoCat} f={(v) => usdM(v, 0)} />
+            </Kpi>
+            <Kpi retraso={140} etiqueta="Dinero parado en productos a no recomprar"
+              formula={`Stock a costo de los ${numM(nNo)} productos marcados “No recomprar”: sin ventas en el periodo, con stock para más de 120 días, de venta muy lenta o con margen negativo. Es plata en bodega que no está rotando.`}
+              pie={<div style={{ fontSize: 12.5, color: MT.texto2 }}>{numM(nNo)} productos · {Number(r.valor_inventario) > 0 ? Math.round((Number(r.capital_inmovilizado) / Number(r.valor_inventario)) * 100) : 0}% de tu inventario</div>}>
+              <Cifra valor={Number(r.capital_inmovilizado)} f={(v) => usdM(v, 0)} />
+            </Kpi>
+            <Kpi retraso={210} etiqueta="Inventario a costo"
+              formula={`Stock actual de cada producto × su costo (Finanzas / Odoo). Los días de inventario son ese valor ÷ lo que vendes por día a costo (${usdM(vendidoCosto / dias)} diarios en los últimos ${dias} días).`}
+              pie={<div style={{ fontSize: 12.5, color: MT.texto2 }}>{diasInventario !== null ? <>Alcanza para <b style={{ color: MT.texto }}>{numM(diasInventario)} días</b> de ventas</> : "Sin ventas para estimar los días"}</div>}>
+              <Cifra valor={Number(r.valor_inventario)} f={(v) => usdM(v, 0)} />
+            </Kpi>
+            <Kpi retraso={280} etiqueta="Margen real de lo vendido"
+              formula={`(Ingresos − costo) ÷ ingresos de los productos que tienen costo cargado, en los últimos ${dias} días (web + tienda): ${usdM(ingresoCC, 0)} vendidos − ${usdM(vendidoCosto, 0)} de costo = ${usdM(ganancia, 0)} de ganancia bruta.`}
+              pie={<div style={{ fontSize: 12.5, color: MT.texto2 }}>Ganancia bruta <b style={{ color: MT.bueno }}>{usdM(ganancia, 0)}</b></div>}>
+              <Cifra valor={margenReal === null ? null : margenReal} f={(v) => v === null ? "—" : pctM(v, 1)} />
+            </Kpi>
+          </div>
+
+          {Number(r.stock_negativo) > 0 && <div className="met-aviso">{numM(r.stock_negativo)} producto{r.stock_negativo === 1 ? "" : "s"} tienen stock negativo en Odoo (se cuentan como 0). Conviene ajustar el inventario en Odoo para que las sugerencias sean exactas.</div>}
+          {r.tienda && Number(r.tienda.unidades_sin_ref) > 0 && <div className="met-aviso">{numM(r.tienda.unidades_sin_ref)} unidades ({usdM(r.tienda.ingreso_sin_ref, 0)}) vendidas en la tienda no tienen referencia en Odoo, así que solo se ven por nombre y no se les puede calcular stock ni sugerencia. Asígnales una referencia en Odoo para incluirlos.</div>}
+          {Number(r.productos_con_muestra) > 0 && <div className="met-aviso">{numM(r.unidades_muestra)} pieza{Number(r.unidades_muestra) === 1 ? "" : "s"} de muestra abierta en {numM(r.productos_con_muestra)} producto{Number(r.productos_con_muestra) === 1 ? "" : "s"}: no cuentan como stock para vender, así que las existencias, los días que alcanzan y las compras sugeridas ya las descuentan.</div>}
+          {Number(r.sin_costo) > 0 && <div className="met-aviso">{numM(r.sin_costo)} producto{r.sin_costo === 1 ? "" : "s"} no tienen costo cargado: se analizan, pero sin margen ni inversión.</div>}
+          {Number(r.sin_stock) > 0 && <div className="met-aviso">{numM(r.sin_stock)} producto{r.sin_stock === 1 ? "" : "s"} se venden pero no tienen stock sincronizado desde Odoo, por eso no tienen sugerencia.</div>}
+
+          {/* ── Stock por categoría: dinero y unidades ── */}
+          {stockCat.length > 0 && (
+            <>
+              <div className="met-sec">Cuánto stock tienes por categoría</div>
+              <div className="met-card met-in" style={{ "--d": "60ms", padding: "16px 18px 12px" }} data-testid="stock-por-categoria">
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 6 }}>
+                  <span style={{ fontSize: 12.5, color: MT.texto2, fontWeight: 600, marginRight: 4 }}>Barras por:</span>
+                  <button className={"met-chip" + (stockPor === "dinero" ? " on" : "")} onClick={() => setStockPor("dinero")} aria-pressed={stockPor === "dinero"}>Dinero</button>
+                  <button className={"met-chip" + (stockPor === "unidades" ? " on" : "")} onClick={() => setStockPor("unidades")} aria-pressed={stockPor === "unidades"}>Unidades</button>
+                  <button className="met-chip" onClick={descargarStockCat} style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6 }}><Download size={14} /> Descargar</button>
+                </div>
+                <div style={{ fontSize: 12, color: MT.suave, marginBottom: 12 }}>Existencias físicas en bodega valoradas a costo (Finanzas / Odoo). Incluye las muestras abiertas porque siguen siendo plata invertida.</div>
+                {/* Análisis vertical: cómo se reparte el 100% del stock entre categorías */}
+                {[["En dinero", "valor", stockTot.valor], ["En unidades", "unidades", stockTot.unidades]].map(([tit, campo, tot]) => (
+                  <div key={campo} style={{ marginBottom: 10 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: MT.texto2, marginBottom: 4 }}>{tit}: así se reparte el 100%</div>
+                    <div className="stk-cat-pila" role="img" aria-label={`${tit}: ` + stockCat.map(c => `${c.nombre} ${pctDe(c[campo], tot).toFixed(0)}%`).join(", ")}>
+                      {stockCat.filter(c => c[campo] > 0).sort((a, b) => b[campo] - a[campo]).map(c => {
+                        const pc = pctDe(c[campo], tot);
+                        return <div key={c.nombre} title={`${c.nombre}: ${pctM(pc, 1)}`} style={{ width: pc + "%", background: colorCat[c.nombre] }}>{pc >= 8 ? pctM(pc, 0) : ""}</div>;
+                      })}
+                    </div>
+                  </div>
+                ))}
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "4px 14px", margin: "8px 0 14px", fontSize: 12, color: MT.texto2 }}>
+                  {[...stockCat].sort((a, b) => b.valor - a.valor || b.unidades - a.unidades).map(c => (
+                    <span key={c.nombre} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}><i style={{ width: 10, height: 10, borderRadius: 3, background: colorCat[c.nombre], display: "inline-block" }} />{c.nombre}</span>
+                  ))}
+                </div>
+                <div className="stk-cat">
+                  <div className="stk-cat-h"><span>Categoría</span><span /><span>Unidades</span><span>% unidades</span><span>Valor a costo</span><span>% del valor</span></div>
+                  {stockCat.map(c => {
+                    const maximo = stockPor === "unidades" ? stockCat[0].unidades : stockCat[0].valor;
+                    const valorBarra = stockPor === "unidades" ? c.unidades : c.valor;
+                    const pct = maximo > 0 ? Math.max(valorBarra > 0 ? 1.5 : 0, (valorBarra / maximo) * 100) : 0;
+                    const pU = pctDe(c.unidades, stockTot.unidades);
+                    const pV = stockTot.valor > 0 && c.conCosto > 0 ? pctDe(c.valor, stockTot.valor) : null;
+                    return (
+                      <div className="stk-cat-f" key={c.nombre}>
+                        <div className="stk-cat-n">
+                          <b><i style={{ width: 9, height: 9, borderRadius: 3, background: colorCat[c.nombre], display: "inline-block", marginRight: 7 }} />{c.nombre}</b>
+                          <span>{numM(c.productos)} producto{c.productos === 1 ? "" : "s"}{c.muestra > 0 ? ` · ${numM(c.muestra)} de muestra` : ""}{c.sinCosto > 0 ? ` · ${numM(c.sinCosto)} uds sin costo` : ""}</span>
+                          <span className="stk-cat-mob">{pctM(pU, 1)} de las unidades{pV !== null ? ` · ${pctM(pV, 1)} del dinero` : ""}</span>
+                        </div>
+                        <div className="stk-cat-b"><i style={{ width: pct + "%", background: colorCat[c.nombre] }} /></div>
+                        <div className="stk-cat-u">{numM(c.unidades)}</div>
+                        <div className="stk-cat-p">{pctM(pU, 1)}</div>
+                        <div className="stk-cat-v">{c.conCosto > 0 ? usdM(c.valor, 0) : <span style={{ fontWeight: 600, color: MT.suave }}>sin costo</span>}</div>
+                        <div className="stk-cat-p">{pV !== null ? pctM(pV, 1) : "—"}</div>
+                      </div>
+                    );
+                  })}
+                  <div className="stk-cat-f stk-cat-t">
+                    <div className="stk-cat-n"><b>Total</b><span>{numM(stockTot.productos)} productos con stock</span></div>
+                    <div className="stk-cat-b" />
+                    <div className="stk-cat-u">{numM(stockTot.unidades)}</div>
+                    <div className="stk-cat-p">100%</div>
+                    <div className="stk-cat-v">{usdM(stockTot.valor, 0)}</div>
+                    <div className="stk-cat-p">100%</div>
+                  </div>
+                </div>
+                {stockTot.sinCosto > 0 && <div style={{ marginTop: 10, fontSize: 12, color: MT.suave }}>{numM(stockTot.sinCosto)} unidades no tienen costo cargado: aparecen en unidades pero no suman al dinero.</div>}
+              </div>
+            </>
+          )}
+
+          {/* ── Qué categoría rota mejor y gana más ── */}
+          {rotCat.length > 0 && (
+            <>
+              <div className="met-sec">Qué categoría rota mejor y gana más</div>
+              <div className="met-card met-in" style={{ "--d": "80ms", padding: "16px 18px 12px" }} data-testid="rotacion-por-categoria">
+                <div style={{ fontSize: 12, color: MT.suave, marginBottom: 12 }}>Con las ventas de los últimos {dias} días (web y tienda), al costo y precio reales. Solo compiten las categorías con 5 o más unidades vendidas.</div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", gap: 12, marginBottom: 16 }}>
+                  {[
+                    ["Rota más rápido", rotRapida, c => `Vende todo su stock cada ${numM(Math.round(c.diasInv))} día${Math.round(c.diasInv) === 1 ? "" : "s"}`, "Menos días = el dinero vuelve más rápido"],
+                    ["Gana más dinero", rotGana, c => `${usdM(c.ganancia, 0)} de ganancia${gananciaTotalCat > 0 ? ` · ${pctM(100 * c.ganancia / gananciaTotalCat, 0)} del total` : ""}`, "Ingresos menos costo de lo vendido"],
+                    ["Mejor margen", rotMargen, c => `${pctM(c.margen, 1)} de margen`, "Ganancia por cada $100 que vendes"],
+                    ["Mejor rendimiento del stock", rotRetorno, c => `Gana ${usdM(c.retorno, 0)} por cada $100 en stock`, `En ${dias} días`],
+                  ].map(([tit, c, lineaDe, nota]) => (
+                    <div key={tit} style={{ border: `1px solid ${MT.rejilla}`, borderRadius: 12, padding: "12px 14px", background: "rgba(17,17,17,0.02)" }}>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: MT.texto2 }}>{tit}</div>
+                      {c ? (
+                        <>
+                          <div style={{ fontSize: 20, fontWeight: 900, color: MT.texto, margin: "4px 0 2px", display: "flex", alignItems: "center", gap: 8 }}><i style={{ width: 10, height: 10, borderRadius: 3, background: colorCat[c.nombre] || "#9CA3AF", display: "inline-block", flexShrink: 0 }} />{c.nombre}</div>
+                          <div style={{ fontSize: 13, color: MT.texto, fontWeight: 700 }}>{lineaDe(c)}</div>
+                          <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 2 }}>{nota}</div>
+                        </>
+                      ) : <div style={{ fontSize: 13, color: MT.suave, marginTop: 6 }}>Sin datos suficientes</div>}
+                    </div>
+                  ))}
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
+                  <span style={{ fontSize: 12.5, color: MT.texto2, fontWeight: 600, marginRight: 4 }}>Ordenar por:</span>
+                  {[["ganancia", "Ganancia"], ["margen", "Margen"], ["rotacion", "Rotación"], ["retorno", "Rendimiento del stock"]].map(([k, t]) => (
+                    <button key={k} className={"met-chip" + (rotOrden === k ? " on" : "")} onClick={() => setRotOrden(k)} aria-pressed={rotOrden === k}>{t}</button>
+                  ))}
+                </div>
+                <div style={{ overflowX: "auto" }}>
+                  <table className="stk-tabla" style={{ minWidth: 640 }}>
+                    <thead><tr><th style={{ textAlign: "left" }}>Categoría</th><th>Vendido</th><th>Ganancia</th><th>Margen</th><th>Vende su stock cada</th><th>Gana por $100 en stock</th></tr></thead>
+                    <tbody>
+                      {rotOrdenada.map(c => (
+                        <tr key={c.nombre}>
+                          <td style={{ textAlign: "left" }}><b style={{ color: MT.texto }}><i style={{ width: 9, height: 9, borderRadius: 3, background: colorCat[c.nombre] || "#9CA3AF", display: "inline-block", marginRight: 7 }} />{c.nombre}</b>{c.uds < 5 && <div className="stk-sub">pocas ventas</div>}</td>
+                          <td>{numM(Math.round(c.uds))} uds</td>
+                          <td style={{ fontWeight: 800, color: c.ing > 0 ? (c.ganancia >= 0 ? MT.bueno : MT.malo) : MT.suave }}>{c.ing > 0 ? usdM(c.ganancia, 0) : "sin costo"}</td>
+                          <td>{c.margen !== null ? pctM(c.margen, 1) : "—"}</td>
+                          <td>{c.diasInv !== null ? `${numM(Math.round(c.diasInv))} días` : <span className="stk-sub">{c.stockValor > 0 ? "—" : "sin stock"}</span>}</td>
+                          <td>{c.retorno !== null ? usdM(c.retorno, 0) : "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div style={{ marginTop: 10, fontSize: 12, color: MT.suave }}>Ganancia = lo vendido menos lo que costó, solo de productos con costo cargado. “Vende su stock cada” = valor del stock ÷ lo que vendes por día a costo. “Gana por $100 en stock” = ganancia del periodo ÷ valor del stock × 100.</div>
+              </div>
+            </>
+          )}
+
+          {/* ── Qué comprar ── */}
+          <div className="met-sec">Qué comprar, cuánto y qué no volver a traer</div>
+          <div className="met-card met-in" style={{ "--d": "100ms", padding: 0 }}>
+            <div style={{ padding: "16px 18px 12px", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <button className={"met-chip" + (vista === "comprar" ? " on" : "")} onClick={() => { setVista("comprar"); setLimite(25); setOrden("prioridad"); }}>Comprar ({numM(nComprar)})</button>
+              <button className={"met-chip" + (vista === "no_recomprar" ? " on" : "")} onClick={() => { setVista("no_recomprar"); setLimite(25); setOrden("prioridad"); }}>No volver a comprar ({numM(nNo)})</button>
+              <button className={"met-chip" + (vista === "nuevo" ? " on" : "")} onClick={() => { setVista("nuevo"); setLimite(25); setOrden("prioridad"); }}>En observación ({numM(nNuevo)})</button>
+              <button className={"met-chip" + (vista === "todo" ? " on" : "")} onClick={() => { setVista("todo"); setLimite(25); setOrden("prioridad"); }}>Todos ({numM(prods.length)})</button>
+            </div>
+            <div style={{ padding: "0 18px 14px", display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+              <input className="stk-q" type="search" placeholder="Buscar por nombre o referencia" value={q} onChange={e => { setQ(e.target.value); setLimite(25); }} aria-label="Buscar producto" />
+              <select className="stk-sel" value={prov} onChange={e => { setProv(e.target.value); setLimite(25); }} aria-label="Filtrar por proveedor">
+                <option value="todos">Todos los proveedores</option>
+                {[...new Set(prods.map(provDe))].sort((a, b) => a.localeCompare(b)).map(n => <option key={n} value={n}>{n}</option>)}
+              </select>
+              <select className="stk-sel" value={cat} onChange={e => { setCat(e.target.value); setLimite(25); }} aria-label="Filtrar por categoría">
+                <option value="todas">Todas las categorías</option>
+                {[...new Set(prods.map(tipoDe))].sort((a, b) => a.localeCompare(b)).map(n => <option key={n} value={n}>{n}</option>)}
+              </select>
+              <select className="stk-sel" value={canal} onChange={e => { setCanal(e.target.value); setLimite(25); }} aria-label="Dónde se vende">
+                <option value="todos">Web y tienda física</option>
+                <option value="web">Catálogo web (y tienda)</option>
+                <option value="tienda">Solo tienda física</option>
+              </select>
+              <select className="stk-sel" value={orden} onChange={e => setOrden(e.target.value)} aria-label="Ordenar">
+                <option value="prioridad">Orden: lo más importante primero</option>
+                <option value="inversion">Orden: mayor inversión</option>
+                <option value="venta">Orden: se vende más rápido</option>
+                <option value="margen">Orden: mayor margen</option>
+                <option value="capital">Orden: más dinero en bodega</option>
+              </select>
+              {buscandoEnTodos && <div style={{ flexBasis: "100%", fontSize: 12.5, color: MT.texto2 }}>Buscando “{q.trim()}” en <b>todos los productos</b>, sin importar la pestaña elegida ({numM(filas.length)} resultado{filas.length === 1 ? "" : "s"}).</div>}
+              {vista === "comprar" && nComprar > 0 && (
+                <button className="met-chip" onClick={descargarLista} style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <Download size={14} /> Descargar lista de compra
+                </button>
+              )}
+            </div>
+
+            {vista === "comprar" && porCat.length > 0 && (
+              <div style={{ padding: "4px 18px 16px", borderTop: `1px solid ${MT.rejilla}` }}>
+                <div className="met-lbl" style={{ margin: "14px 0 8px" }}>Cuánto comprar por categoría <span style={{ fontWeight: 500, color: MT.suave }}>· toca una para ver y filtrar sus proveedores{prov !== "todos" ? ` · solo lo de ${prov}` : ""}</span></div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,320px),1fr))", gap: "2px 18px" }}>
+                  {porCat.slice(0, 14).map((c, i) => (
+                    <button key={c.nombre} className={"stk-prov" + (cat === c.nombre ? " on" : "")} onClick={() => { setCat(cat === c.nombre ? "todas" : c.nombre); setLimite(25); }} aria-pressed={cat === c.nombre}>
+                      <BarraH etiqueta={c.nombre} valor={c.inversion} maximo={porCat[0].inversion || 1} color={MT.rojo} texto={usdM(c.inversion, 0)} sub={`${numM(c.productos)} prod. · ${numM(c.unidades)} uds · ${c.provs.size} proveedor${c.provs.size === 1 ? "" : "es"}${c.ya ? ` · ${c.ya} urgente${c.ya === 1 ? "" : "s"}` : ""}`} retraso={i * 50} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {vista === "comprar" && porProv.length > 0 && (
+              <div style={{ padding: "4px 18px 16px", borderTop: `1px solid ${MT.rejilla}` }}>
+                <div className="met-lbl" style={{ margin: "14px 0 8px" }}>{cat !== "todas" ? <>En <b>{cat}</b>: cuánto comprarle a cada proveedor</> : "Cuánto comprarle a cada proveedor"} <span style={{ fontWeight: 500, color: MT.suave }}>· toca uno para filtrar{cat !== "todas" ? " · se muestra el costo promedio por unidad para comparar" : ""}</span></div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,320px),1fr))", gap: "2px 18px" }}>
+                  {porProv.slice(0, 8).map((p, i) => (
+                    <button key={p.nombre} className={"stk-prov" + (prov === p.nombre ? " on" : "")} onClick={() => { setProv(prov === p.nombre ? "todos" : p.nombre); setLimite(25); }} aria-pressed={prov === p.nombre}>
+                      <BarraH etiqueta={p.nombre} valor={p.inversion} maximo={maxProv} color={MT.rojo} texto={usdM(p.inversion, 0)} sub={`${numM(p.productos)} prod. · ${numM(p.unidades)} uds${cat !== "todas" && p.unidades > 0 ? ` · prom. ${usdM(p.inversion / p.unidades)} c/u` : ""}${p.ya ? ` · ${p.ya} urgente${p.ya === 1 ? "" : "s"}` : ""}`} retraso={i * 70} />
+                    </button>
+                  ))}
+                </div>
+                {cat !== "todas" && <div style={{ marginTop: 8, fontSize: 12, color: MT.suave }}>El proveedor de cada producto es el de su última compra en Odoo.</div>}
+              </div>
+            )}
+
+            <div style={{ overflowX: "auto", borderTop: `1px solid ${MT.rejilla}` }}>
+              <table className="stk-tabla">
+                <thead><tr>
+                  <th>Producto</th><th>Stock</th><th>Se vende</th><th>Alcanza para</th><th>Último precio de compra</th><th>{vista === "comprar" && !texto ? "Comprar" : "Qué hacer"}</th><th>Margen</th>
+                </tr></thead>
+                <tbody>
+                  {visibles.map(p => {
+                    const comprar = esComprar(p);
+                    return (
+                      <tr key={p.ref}>
+                        <td style={{ maxWidth: 400 }}>
+                          <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
+                            <FotoProd url={imgs[p.ref]} size={56} />
+                            <div style={{ minWidth: 0 }}>
+                              <div className="stk-nom">{p.nombre}</div>
+                              <div className="stk-sub">{p.ref}{provDe(p) !== "Sin proveedor" ? ` · ${provDe(p)}` : ""}{` · ${tipoDe(p)}`}{p.origen === "tienda" ? " · solo tienda física" : ""}</div>
+                              <div className="stk-why">{explicarStock(p, lead)}</div>
+                            </div>
+                          </div>
+                        </td>
+                        <td>
+                          <div style={{ fontWeight: 800, color: Number(p.stock) > 0 ? MT.texto : MT.rojo }}>{p.stock === undefined || p.stock === null ? "—" : numM(Math.round(p.stock))}</div>
+                          {Number(p.muestra) > 0 && <div className="stk-sub" style={{ color: "#92400E", fontWeight: 700 }} title="Pieza abierta de muestra: está en bodega pero no se vende como stock normal">{numM(p.stock_fisico)} en bodega − {numM(p.muestra)} muestra</div>}
+                          {p.stock_negativo && <div className="stk-sub" style={{ color: MT.malo }}>negativo en Odoo</div>}
+                          {Number(p.pendiente) > 0 && <div className="stk-sub">+{numM(Math.round(p.pendiente))} por llegar</div>}
+                        </td>
+                        <td>
+                          <div style={{ fontWeight: 800 }}>{ritmoTexto(p.vel_dia)}</div>
+                          <div className="stk-sub">{numM(Math.round(p.vendido_periodo || 0))} en {dias} días</div>
+                          {(Number(p.vendido_web) > 0 || Number(p.vendido_tienda) > 0) && <div className="stk-sub">web {numM(Math.round(p.vendido_web || 0))} · tienda {numM(Math.round(p.vendido_tienda || 0))}</div>}
+                          {p.tendencia === "sube" && <div className="stk-sub" style={{ color: MT.bueno, fontWeight: 700 }}>▲ acelerando</div>}
+                          {p.tendencia === "baja" && <div className="stk-sub" style={{ color: MT.malo, fontWeight: 700 }}>▼ frenando</div>}
+                        </td>
+                        <td><PistaStock dias={p.dias_cobertura} lead={lead} /></td>
+                        <td>
+                          {p.ultima_compra_qty ? (
+                            <>
+                              {p.ultima_compra_costo ? <div style={{ fontWeight: 800, fontSize: 15 }}>{usdM(p.ultima_compra_costo)} <span style={{ fontWeight: 600, fontSize: 11.5, color: MT.suave }}>c/u</span></div> : null}
+                              <div className="stk-sub">{numM(Math.round(p.ultima_compra_qty))} uds · {fechaCortaM(p.ultima_compra_fecha)}</div>
+                              {p.proveedor && <div className="stk-sub">{p.proveedor}</div>}
+                              {p.anterior_compra_costo && p.ultima_compra_costo ? (() => {
+                                const v = ((p.ultima_compra_costo - p.anterior_compra_costo) / p.anterior_compra_costo) * 100;
+                                const igual = Math.abs(v) < 1;
+                                return (
+                                  <div className="stk-sub" style={{ color: igual ? MT.suave : v > 0 ? MT.malo : MT.bueno, fontWeight: 700 }}>
+                                    {igual ? "= igual que la compra anterior" : `${v > 0 ? "▲ subió" : "▼ bajó"} ${Math.abs(v).toFixed(Math.abs(v) < 10 ? 1 : 0)}% vs. anterior`}
+                                    <span style={{ fontWeight: 500, color: MT.suave }}>{` (${usdM(p.anterior_compra_costo)}, ${fechaCortaM(p.anterior_compra_fecha)}${p.anterior_compra_proveedor && p.anterior_compra_proveedor !== p.proveedor ? ", " + p.anterior_compra_proveedor : ""})`}</span>
+                                  </div>
+                                );
+                              })() : null}
+                              {p.vendido_desde_compra_pct !== undefined && <div className="stk-sub" style={{ color: p.vendido_desde_compra_pct >= 80 ? MT.bueno : p.vendido_desde_compra_pct < 35 ? MT.malo : MT.suave, fontWeight: 700 }}>vendido {p.vendido_desde_compra_pct}% desde entonces</div>}
+                            </>
+                          ) : <span className="stk-sub">Sin compras en Odoo</span>}
+                        </td>
+                        <td>
+                          {comprar ? (
+                            <>
+                              <div style={{ fontWeight: 800, fontSize: 15, color: p.accion === "comprar_ya" ? MT.rojo : MT.texto }}>{numM(p.sugerido)} uds</div>
+                              <div className="stk-sub" style={{ color: MT.texto2, fontWeight: 700 }}>{p.costo ? usdM(p.inversion_sugerida, 0) : "sin costo"}</div>
+                              {p.pct_vs_ultima !== undefined && <div className="stk-sub">{p.pct_vs_ultima >= 0 ? "+" : ""}{p.pct_vs_ultima}% vs. última compra</div>}
+                              <div style={{ marginTop: 6 }}><InsigniaStock accion={p.accion} /></div>
+                            </>
+                          ) : <InsigniaStock accion={p.accion} />}
+                          {!comprar && Number(p.valor_stock) > 0 && <div className="stk-sub">{usdM(p.valor_stock, 0)} en bodega</div>}
+                        </td>
+                        <td>
+                          {p.margen_pct === undefined ? <span className="stk-sub">—</span> : (
+                            <>
+                              <div style={{ fontWeight: 800, color: p.margen_pct < 0 ? MT.rojo : p.margen_pct < 15 ? MT.malo : MT.texto }}>{pctM(p.margen_pct, 0)}</div>
+                              <div className="stk-sub">{usdM(p.costo)} → {usdM(p.precio)}</div>
+                              {p.margen_pct > 85 && <div className="stk-sub" style={{ color: MT.malo, fontWeight: 700 }}>¿costo correcto?</div>}
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {visibles.length === 0 && (
+                    <tr><td colSpan={7} style={{ textAlign: "center", padding: "36px 12px", color: MT.texto2 }}>
+                      {vista === "comprar" && !texto ? "No hay productos por comprar con estos filtros." : "No hay productos en esta lista con estos filtros."}
+                    </td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {filas.length > limite && (
+              <div style={{ padding: "12px 18px", borderTop: `1px solid ${MT.rejilla}`, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                <button className="met-chip" onClick={() => setLimite(l => l + 25)}>Ver 25 más</button>
+                <button className="met-chip" onClick={() => setLimite(filas.length)}>Ver todos ({numM(filas.length)})</button>
+                <span style={{ fontSize: 12, color: MT.suave }}>Mostrando {numM(Math.min(limite, filas.length))} de {numM(filas.length)}</span>
+              </div>
+            )}
+          </div>
+
+          {/* ── Tienda física ── */}
+          <div className="met-sec">Lo que más se vende en la tienda</div>
+          <div className="met-sub" style={{ marginBottom: 12 }}>
+            Punto de venta de Odoo, últimos {dias} días: <b>{numM(r.tienda && r.tienda.unidades)} unidades</b> y <b>{usdM(r.tienda && r.tienda.ingreso, 0)}</b> en total. Incluye los productos que solo vendes en la tienda; el stock sale de Odoo y las sugerencias de compra están en la tabla de arriba (filtro “Solo tienda física”).
+          </div>
+          <div className="met-card met-in" style={{ "--d": "100ms", padding: 0 }}>
+            <div style={{ overflowX: "auto" }}>
+              <table className="stk-tabla" style={{ minWidth: 760 }}>
+                <thead><tr><th>Producto</th><th>Unidades vendidas</th><th>Ingreso</th><th>Precio prom.</th><th>Margen</th><th>Ganancia</th><th>Bodega</th></tr></thead>
+                <tbody>
+                  {tiendaVisible.map((t, i) => (
+                    <tr key={(t.ref || t.nombre) + i}>
+                      <td style={{ maxWidth: 380 }}>
+                        <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+                          <FotoProd url={t.ref ? imgs[t.ref] : null} size={52} />
+                          <div style={{ minWidth: 0 }}>
+                            <div className="stk-nom"><span style={{ color: MT.suave, fontWeight: 700, marginRight: 8 }}>{i + 1}</span>{t.nombre}</div>
+                            <div className="stk-sub">{t.ref || "sin referencia en Odoo"} · {numM(t.tickets)} ventas · última {t.ultima_venta ? fechaCortaM(t.ultima_venta) : "—"}</div>
+                          </div>
+                        </div>
+                      </td>
+                      <td style={{ minWidth: 150 }}>
+                        <div style={{ fontWeight: 800 }}>{numM(t.unidades)} <span className="stk-sub" style={{ display: "inline" }}>· {pctM(t.pct_unidades, 1)} de la tienda</span></div>
+                        <div style={{ height: 6, borderRadius: 4, background: "rgba(17,17,17,.07)", marginTop: 6, overflow: "hidden" }}>
+                          <div style={{ height: "100%", width: Math.max(2, (Number(t.unidades) / maxTienda) * 100) + "%", background: MT.rojo, borderRadius: 4, boxShadow: `0 0 8px ${MT.rojo}40` }} />
+                        </div>
+                        <div className="stk-sub">{ritmoTexto(t.vel_dia)}</div>
+                      </td>
+                      <td><div style={{ fontWeight: 800 }}>{usdM(t.ingreso, 0)}</div><div className="stk-sub">{pctM(t.pct_ingreso, 1)} del ingreso</div></td>
+                      <td>{usdM(t.precio_prom)}</td>
+                      <td>{t.margen_pct === undefined ? <span className="stk-sub">sin costo</span> : <b style={{ color: t.margen_pct < 15 ? MT.malo : MT.texto }}>{pctM(t.margen_pct, 0)}</b>}</td>
+                      <td>{t.ganancia === undefined ? <span className="stk-sub">—</span> : <b style={{ color: MT.bueno }}>{usdM(t.ganancia, 0)}</b>}</td>
+                      <td>
+                        {t.accion ? (
+                          <><InsigniaStock accion={t.accion} /><div className="stk-sub">{t.stock !== undefined ? `${numM(Math.round(t.stock))} en stock` : ""}{t.sugerido > 0 ? ` · comprar ${numM(t.sugerido)}` : ""}</div></>
+                        ) : <span className="stk-sub">Sin referencia en Odoo: no se puede calcular</span>}
+                      </td>
+                    </tr>
+                  ))}
+                  {tiendaVisible.length === 0 && <tr><td colSpan={7} style={{ textAlign: "center", padding: "30px 12px", color: MT.texto2 }}>Aún no hay ventas de tienda en este periodo.</td></tr>}
+                </tbody>
+              </table>
+            </div>
+            {tienda.length > 10 && (
+              <div style={{ padding: "12px 18px", borderTop: `1px solid ${MT.rejilla}` }}>
+                <button className="met-chip" onClick={() => setTiendaTodo(v => !v)}>{tiendaTodo ? "Ver solo los 10 primeros" : `Ver los ${tienda.length} más vendidos`}</button>
+              </div>
+            )}
+          </div>
+
+          {/* ── Qué tipos de producto comprar (tienda) ── */}
+          <TiposTiendaSeccion dias={dias} prods={prods} imgs={imgs} />
+
+          {/* ── Ventas web por categoría y zona (histórico) ── */}
+          {(ingresoPorCategoria.length > 0 || ventasPorArea.length > 0) && (
+            <>
+              <div className="met-sec">Ventas de la web por categoría y por zona</div>
+              <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,340px),1fr))" }}>
+                {ingresoPorCategoria.length > 0 && (
+                  <div className="met-card met-in" style={{ "--d": "100ms" }}>
+                    <div className="met-lbl" style={{ marginBottom: 14 }}>Ingreso por categoría (todas las ventas pagadas de la web)</div>
+                    {ingresoPorCategoria.slice(0, 8).map((c, i) => (
+                      <BarraH key={c.categoria_id} etiqueta={c.categoria} valor={c.ingreso} maximo={ingresoPorCategoria[0].ingreso} color={MT.rojo} texto={usdM(c.ingreso, 0)} sub={`${numM(c.cantidad)} uds`} retraso={i * 60} />
+                    ))}
+                  </div>
+                )}
+                {ventasPorArea.length > 0 && (
+                  <div className="met-card met-in" style={{ "--d": "160ms" }}>
+                    <div className="met-lbl" style={{ marginBottom: 14 }}>Ventas por zona (sucursal de destino o dirección)</div>
+                    {ventasPorArea.slice(0, 8).map((a, i) => (
+                      <BarraH key={a.area} etiqueta={a.area} valor={a.total} maximo={ventasPorArea[0].total} color={MT.tinta} texto={usdM(a.total, 0)} sub={`${numM(a.pedidos)} pedido${a.pedidos === 1 ? "" : "s"}`} retraso={i * 60} />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          {/* ── Cómo decide ── */}
+          <div className="met-sec">Cómo se decide qué comprar</div>
+          <div className="met-card met-in" style={{ "--d": "100ms" }}>
+            <ul className="stk-reglas">
+              <li><b>Cuánto se vende de verdad.</b> Se suman las ventas de la web y de la tienda. El ritmo diario mezcla los últimos 30 días (60%) con el periodo elegido (40%), para reaccionar a lo reciente sin dejarse engañar por un día raro. Un producto nuevo se mide solo desde que salió a la venta.</li>
+              <li><b>Cuánto te alcanza.</b> Stock actual + lo que ya pediste y no ha llegado, dividido entre el ritmo diario. Es el “alcanza para” de la tabla.</li>
+              <li><b>Comprar ya.</b> Te alcanza menos de {lead} días (lo que tarda en llegar tu mercancía) o ya está agotado. <b>Comprar pronto:</b> te alcanza menos de {lead + 14} días.</li>
+              <li><b>Cuánto comprar.</b> Lo necesario para cubrir {r.cobertura_dias} días de ventas más los {lead} de espera, menos lo que ya tienes y lo que viene en camino. Se redondea a docenas o medias docenas cuando así compras ese producto. El % compara con tu última compra.</li>
+              <li><b>No volver a comprar.</b> Sin ventas en el periodo y con stock; o stock para más de 120 días; o vendiste menos del 35% de tu última compra pasados 60 días; o vendes por debajo del costo.</li>
+              <li><b>En observación.</b> Lo comprado en los últimos 30 días que todavía no ha tenido tiempo de rotar: no se juzga, solo se vigila.</li>
+              <li><b>Costos y margen.</b> El costo sale de Finanzas (Odoo); si falta, se usa el precio de tu última compra. El margen usa el precio real al que vendiste en el periodo, no el precio de lista.</li>
+              <li><b>Tienda física.</b> Los productos que solo vendes en la tienda se analizan igual: sus ventas vienen del punto de venta de Odoo y su stock y costo, de Odoo (se actualizan cada 10 minutos). Si una venta de tienda no tiene referencia en Odoo no se puede seguir su stock.</li>
+              <li><b>Límites.</b> Las ventas web no descuentan retornos de mercancía a nivel de producto, y un producto agotado vende menos de lo que podría, por eso el ritmo de los agotados puede quedarse corto. Es una guía para decidir, no una orden.</li>
+            </ul>
+          </div>
+        </>
+      )}
+      {extra}
+    </div>
+  );
+}
+
+
+// ═══════════ FINANZAS (pestaña "Finanzas") — SOLO PARA EL DUEÑO ═══════════
+// Todos los datos viven en tablas privadas de Supabase (sin acceso público). La página solo habla con
+// funciones del servidor que vuelven a comprobar que quien pregunta es el dueño. Un operador o un visitante
+// recibe "No autorizado" aunque conozca la dirección.
+const COSTOS_FIN = new Map(); // producto_id -> costo por pieza (solo se llena si eres el dueño)
+const COSTOS_ORIGEN = new Map(); // producto_id -> "manual" | "odoo"
+const costoProducto = (p) => { const c = p ? COSTOS_FIN.get(p.id) : undefined; return c === undefined ? 0 : Number(c); };
+// Llama a una función de lectura del servidor y, si la base de datos se pone lenta justo en ese
+// momento (tiempo de espera agotado, error 5xx o corte de red), vuelve a intentarlo sola hasta 2 veces
+// con una pausa corta. Los errores "de verdad" (sin permiso, datos inválidos) NO se reintentan.
+// soloTimeout: para funciones que ESCRIBEN datos, solo se reintenta cuando el servidor canceló la
+// operación por tiempo (así queda deshecha y es seguro repetirla), nunca ante un corte de red dudoso.
+const ES_TIMEOUT_DB = /57014|statement timeout|canceling statement/i;
+async function rpcConReintento(fn, args = {}, { soloTimeout = false, intentos = 2, pausaMs = 1500 } = {}) {
+  let ultimoError = null;
+  for (let i = 0; i <= intentos; i++) {
+    let reintentable = false;
+    try {
+      await sb.ensureFreshToken();
+      const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, { method: "POST", headers: sb.dataHeaders(), body: JSON.stringify(args) });
+      if (r.ok) return await r.json();
+      let t = await r.text();
+      try { t = JSON.parse(t).message || t; } catch (_e) { /* texto plano */ }
+      ultimoError = new Error(t);
+      const esTimeout = ES_TIMEOUT_DB.test(t);
+      reintentable = esTimeout || (!soloTimeout && (r.status >= 500 || r.status === 408 || r.status === 429));
+    } catch (e) {
+      ultimoError = e;
+      reintentable = !soloTimeout && e instanceof TypeError; // corte de red / "Failed to fetch"
+    }
+    if (!reintentable || i === intentos) break;
+    await new Promise(res => setTimeout(res, pausaMs * (i + 1)));
+  }
+  throw ultimoError;
+}
+async function finRpc(fn, args = {}) {
+  // Solo se reintenta ante tiempo de espera agotado (la operación queda cancelada, es seguro repetirla)
+  return rpcConReintento(fn, args, { soloTimeout: true });
+}
+async function finCargarCostos() {
+  const lista = await finRpc("fin_costos_listar");
+  COSTOS_FIN.clear(); COSTOS_ORIGEN.clear();
+  (lista || []).forEach(x => { COSTOS_FIN.set(Number(x.producto_id), Number(x.costo)); COSTOS_ORIGEN.set(Number(x.producto_id), x.origen || "manual"); });
+  return COSTOS_FIN;
+}
+const MODOS_ODOO = [["solo_vacios", "Odoo llena y actualiza los suyos; respeta los que escribo a mano (recomendado mientras configuras Odoo)"], ["siempre", "Odoo manda: actualizar siempre con el costo de Odoo"], ["apagado", "Apagado: no traer nada de Odoo"]];
+const METODOS_FIN = [["efectivo", "Efectivo"], ["transferencia", "Transferencia"], ["tarjeta", "Tarjeta"], ["yappy", "Yappy"], ["credito", "A crédito (aún sin pagar)"], ["otro", "Otro"]];
+const CANALES_GASTO = [["compartido", "Compartido (web y tienda)"], ["web", "Solo web"], ["tienda", "Solo tienda física"]];
+const METODOS_ABONO = METODOS_FIN.filter(([k]) => k !== "credito");
+const GRUPOS_FIN = { operativo: "Operativo", personal: "Personal", logistica: "Logística", marketing: "Marketing", impuestos: "Impuestos", financiero: "Financiero", inventario: "Compra de mercancía", otro: "Otros" };
+const inpF = { background: "#fff", color: MT.texto, border: `1px solid ${MT.borde}`, borderRadius: 10, padding: "8px 10px", fontSize: 13, minWidth: 0, fontFamily: "inherit" };
+const lblF = { fontSize: 11.5, color: MT.texto2, fontWeight: 600, display: "block", marginBottom: 4 };
+const ESTADO_DOC = { pendiente: ["Pendiente", MT.texto2], parcial: ["Pago parcial", "#8A5A00"], vencido: ["Vencido", MT.malo], pagado: ["Pagado", MT.bueno], anulado: ["Anulado", MT.suave] };
+
+function useFinDatos(fn, args, deps) {
+  const [datos, setDatos] = useState(null);
+  const [error, setError] = useState("");
+  const [cargando, setCargando] = useState(true);
+  const id = useRef(0);
+  const recargar = async () => {
+    const n = ++id.current;
+    setCargando(true); setError("");
+    try { const d = await finRpc(fn, args); if (n === id.current) setDatos(d); }
+    catch (e) { if (n === id.current) setError(String(e.message || e).slice(0, 220)); }
+    if (n === id.current) setCargando(false);
+  };
+  useEffect(() => { recargar(); }, deps);
+  return { datos, error, cargando, recargar };
+}
+const AvisoFin = ({ children, malo }) => <div className="met-aviso" style={malo ? { background: "#FDE8E8", borderColor: "#F5B5B5", color: "#B71C1C" } : undefined}>{children}</div>;
+
+// ── Resumen: estado de resultados (con análisis vertical), flujos de caja y equilibrio ──
+const CANAL_TXT = { total: "Todo el negocio", web: "Solo web", tienda: "Solo tienda física" };
+const nF = (x) => Number(x) || 0;
+const pctDe = (v, base) => (v === null || v === undefined || !(Math.abs(base) > 0)) ? null : (Number(v) / base) * 100;
+const signoUsd = (v, d = 0) => v === null || v === undefined ? "—" : (Number(v) < 0 ? "−" : "") + usdM(Math.abs(Number(v)), d);
+const signoPct = (v, d = 1) => v === null || v === undefined ? "—" : (Number(v) < 0 ? "−" : "") + pctM(Math.abs(Number(v)), d);
+
+// Arma el estado de resultados de la web, de la tienda física y del total con los datos del servidor.
+function armarEstadoResultados(r, pos, fl, cfg) {
+  const ct = cfg && cfg.comision_tarjeta_pct !== null && cfg.comision_tarjeta_pct !== undefined ? Number(cfg.comision_tarjeta_pct) : 0;
+  const cy = cfg && cfg.comision_yappy_pct !== null && cfg.comision_yappy_pct !== undefined ? Number(cfg.comision_yappy_pct) : 0;
+  const metPos = (m) => { const x = ((pos && pos.pagos) || []).find(p => String(p.metodo).toLowerCase().includes(m)); return x ? Math.max(0, nF(x.monto)) : 0; };
+  const gb = r.ganancia_bruta_est === null || r.ganancia_bruta_est === undefined ? null : Number(r.ganancia_bruta_est);
+  const ventasProdWeb = nF(r.ventas_productos);
+  const web = { ventasProd: ventasProdWeb, envio: nF(r.envio_cobrado), reembolsos: nF(r.reembolsos), costo: gb === null ? null : ventasProdWeb - gb,
+    ads: nF(r.gasto_ads), comisiones: nF(r.comisiones), gastos: fl ? nF(fl.op_web) : nF(r.gastos_operativos) };
+  let tienda = { ventasProd: 0, envio: 0, reembolsos: 0, costo: 0, ads: 0, comisiones: 0, gastos: 0 };
+  if (pos && nF(pos.tickets) > 0) {
+    const neto = nF(pos.ventas_sin_itbms), reemb = Math.abs(nF(pos.reembolsos));
+    const ge = pos.ganancia_est === null || pos.ganancia_est === undefined ? null : Number(pos.ganancia_est);
+    tienda = { ventasProd: neto + reemb, envio: 0, reembolsos: reemb, costo: ge === null ? null : neto - ge, ads: 0,
+      comisiones: metPos("tarjeta") * ct / 100 + metPos("yappy") * cy / 100, gastos: fl ? nF(fl.op_tienda) : 0 };
+  }
+  const compartido = fl ? nF(fl.op_compartido) : 0;
+  const cierra = (c, gastosExtra = 0) => {
+    const ventasTotales = c.ventasProd + c.envio;
+    const ventasNetas = ventasTotales - c.reembolsos;
+    const utilidadBruta = c.costo === null ? null : ventasNetas - c.costo;
+    const gastosTot = c.gastos + gastosExtra;
+    const neta = utilidadBruta === null ? null : utilidadBruta - c.ads - c.comisiones - gastosTot;
+    const margen = c.costo !== null && c.ventasProd > 0 ? 1 - c.costo / c.ventasProd : null;
+    const pe = margen !== null && margen > 0 ? Math.max(0, (gastosTot + c.ads + c.comisiones + c.reembolsos - c.envio) / margen) : null;
+    return { ...c, gastosCanal: c.gastos, gastos: gastosTot, ventasTotales, ventasNetas, utilidadBruta, neta, margen, pe, gastosCostoExtra: gastosExtra };
+  };
+  const W = cierra(web), T = cierra(tienda);
+  const suma = (k) => W[k] + T[k];
+  const costoTot = (W.costo === null && W.ventasProd > 0) || (T.costo === null && T.ventasProd > 0) ? null : (W.costo || 0) + (T.costo || 0);
+  const TOT = cierra({ ventasProd: suma("ventasProd"), envio: suma("envio"), reembolsos: suma("reembolsos"), costo: costoTot, ads: suma("ads"), comisiones: suma("comisiones"), gastos: suma("gastosCanal") }, compartido);
+  return { web: W, tienda: T, total: TOT, compartido };
+}
+
+function FilaFlujo({ et, v, signo, sub }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 13, padding: "6px 0", borderBottom: `1px solid ${MT.rejilla}` }}>
+      <span style={{ color: sub ? MT.suave : MT.texto2, paddingLeft: sub ? 14 : 0 }}>{et}</span>
+      <b style={{ color: signo < 0 ? MT.malo : MT.texto, fontWeight: sub ? 500 : 700 }}>{signo < 0 ? "−" : "+"}{usdM(Math.abs(nF(v)), 0)}</b>
+    </div>
+  );
+}
+
+function FlujoCaja({ fl, irA }) {
+  const [vista, setVista] = useState("unificado");
+  const metodos = Object.entries(fl.tienda_metodos || {}).sort((a, b) => Number(b[1]) - Number(a[1]));
+  const webEnt = [["Ventas web cobradas", fl.web_ventas]];
+  const webSal = [["Publicidad en Meta (automático)", fl.web_ads], ["Reembolsos a clientes", fl.web_reembolsos], ["Gastos asignados a la web", fl.caja_gastos_web]];
+  const tiEnt = [["Ventas de la tienda (caja)", fl.tienda_ventas]];
+  const tiSal = [["Gastos asignados a la tienda", fl.caja_gastos_tienda]];
+  const sum = (l) => l.reduce((a, x) => a + nF(x[1]), 0);
+  const netoWeb = sum(webEnt) - sum(webSal), netoTienda = sum(tiEnt) - sum(tiSal);
+  const uniEnt = [["Ventas web cobradas", fl.web_ventas], ["Ventas de la tienda física", fl.tienda_ventas], ["Cobros de cuentas por cobrar", fl.cobros]];
+  const uniSal = [[`Compras de mercancía en Odoo (${nF(fl.n_compras_odoo)} órdenes)`, fl.compras_odoo], ["Publicidad en Meta (automático)", fl.web_ads], ["Reembolsos a clientes", fl.web_reembolsos],
+    ["Gastos asignados a la web", fl.caja_gastos_web], ["Gastos asignados a la tienda", fl.caja_gastos_tienda], ["Gastos compartidos (web y tienda)", fl.caja_gastos_compartido], ["Pagos a proveedores (cuentas por pagar)", fl.pagos_proveedores]];
+  const netoUni = sum(uniEnt) - sum(uniSal);
+  const netoComp = netoUni - netoWeb - netoTienda;
+  const Tarjeta = ({ titulo, ent, sal, neto, extraEnt, notaPie }) => (
+    <div className="met-card met-in" style={{ "--d": "100ms" }}>
+      <div className="met-lbl" style={{ marginBottom: 6 }}>{titulo}</div>
+      <div style={{ fontSize: 11.5, fontWeight: 800, color: MT.bueno, margin: "8px 0 2px" }}>Entra dinero</div>
+      {ent.map(([et, v]) => <FilaFlujo key={et} et={et} v={v} signo={1} />)}
+      {extraEnt}
+      <div style={{ fontSize: 11.5, fontWeight: 800, color: MT.malo, margin: "12px 0 2px" }}>Sale dinero</div>
+      {sal.map(([et, v]) => <FilaFlujo key={et} et={et} v={v} signo={-1} />)}
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 14, fontWeight: 800, paddingTop: 10 }}><span>Movimiento neto de caja</span><span style={{ color: neto >= 0 ? MT.bueno : MT.malo }}>{signoUsd(neto)}</span></div>
+      {notaPie && <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.5 }}>{notaPie}</div>}
+    </div>
+  );
+  return (
+    <>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div className="met-sec" style={{ flex: 1, minWidth: 200 }}>Flujo de caja del periodo</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {[["unificado", "Unificado (principal)"], ["web", "Web"], ["tienda", "Tienda física"]].map(([k, l]) => <button key={k} className={"met-chip" + (vista === k ? " on" : "")} onClick={() => setVista(k)}>{l}</button>)}
+        </div>
+      </div>
+      {vista === "unificado" && (
+        <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,420px),1fr))" }}>
+          <Tarjeta titulo="Flujo de caja unificado: web + tienda física + compras" ent={uniEnt} sal={uniSal} neto={netoUni}
+            notaPie="Las compras de Odoo sin factura de proveedor se cuentan como salida de caja el día de la orden confirmada (estimado). Si la compra ya tiene factura en Odoo (compra a crédito), sale de caja el día que registras el pago, y mientras tanto aparece como deuda en “Por pagar”." />
+          <div className="met-card met-in" style={{ "--d": "160ms" }}>
+            <div className="met-lbl">Qué aporta cada parte al flujo</div>
+            <div style={{ marginTop: 10 }}>
+              {[["Web", netoWeb, "Ventas web − publicidad − reembolsos − gastos de la web"], ["Tienda física", netoTienda, "Ventas de la caja − gastos de la tienda"], ["Compras y gastos compartidos", netoComp, "Cobros − compras de Odoo − gastos compartidos − pagos a proveedores"]].map(([et, v, nota]) => (
+                <div key={et} style={{ padding: "8px 0", borderBottom: `1px solid ${MT.rejilla}` }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 14 }}><span style={{ fontWeight: 700 }}>{et}</span><b style={{ color: v >= 0 ? MT.bueno : MT.malo }}>{signoUsd(v)}</b></div>
+                  <div style={{ fontSize: 11.5, color: MT.suave }}>{nota}</div>
+                </div>
+              ))}
+            </div>
+            <div className="met-lbl" style={{ marginTop: 16 }}>Saldo de caja estimado hoy</div>
+            {fl.saldo_estimado === null || fl.saldo_estimado === undefined
+              ? <div style={{ fontSize: 13, color: MT.texto2, lineHeight: 1.55, marginTop: 8 }}>Para ver cuánto dinero deberías tener, escribe tu saldo inicial y la fecha en <button className="met-chip" style={{ padding: "2px 10px" }} onClick={() => irA("control")}>Ajustes</button>.</div>
+              : <>
+                <div className="met-num" style={{ color: Number(fl.saldo_estimado) >= 0 ? MT.texto : MT.malo }}>{usdM(fl.saldo_estimado, 0)}</div>
+                <div style={{ fontSize: 12, color: MT.suave, lineHeight: 1.5 }}>Saldo inicial {usdM(fl.saldo_inicial, 0)} al {fl.fecha_saldo} + todo lo que entró (web, tienda y cobros) − todo lo que salió (compras, publicidad, gastos, reembolsos y pagos). Es una estimación: no se concilia con el banco.</div>
+              </>}
+          </div>
+        </div>
+      )}
+      {vista === "web" && (
+        <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,420px),1fr))" }}>
+          <Tarjeta titulo="Flujo de caja de la web" ent={webEnt} sal={webSal} neto={netoWeb} notaPie="No incluye las compras de mercancía ni los gastos compartidos: esos se ven en el flujo unificado." />
+        </div>
+      )}
+      {vista === "tienda" && (
+        <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,420px),1fr))" }}>
+          <Tarjeta titulo="Flujo de caja de la tienda física" ent={[]} sal={tiSal} neto={netoTienda}
+            extraEnt={<>{metodos.length === 0 && <FilaFlujo et="Ventas de la tienda (caja)" v={fl.tienda_ventas} signo={1} />}{metodos.map(([m, v]) => <FilaFlujo key={m} et={`Ventas cobradas en ${String(m).toLowerCase()}`} v={v} signo={nF(v) < 0 ? -1 : 1} />)}</>}
+            notaPie="Son las ventas del punto de venta de Odoo, ya restados los reembolsos. No incluye las compras de mercancía ni los gastos compartidos." />
+        </div>
+      )}
+    </>
+  );
+}
+
+function FinResumen({ desde, hasta, irA }) {
+  const { datos: r, error, cargando } = useFinDatos("fin_resumen", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const { datos: pos, error: errPos } = useFinDatos("pos_resumen", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const { datos: fl, error: errFl } = useFinDatos("fin_flujo", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const { datos: cfg, error: errCfg } = useFinDatos("fin_config_leer", {}, []);
+  const [canal, setCanal] = useState("total");
+  const [verVertical, setVerVertical] = useState(false);
+  if (error) return <AvisoFin malo>No se pudo calcular: {error}</AvisoFin>;
+  if (!r || (!pos && !errPos) || (!fl && !errFl) || (!cfg && !errCfg)) return <div style={{ padding: "50px 0", textAlign: "center", color: MT.texto2 }}>Calculando tus finanzas…</div>;
+  const serie = r.serie || [];
+  const EST = armarEstadoResultados(r, errPos ? null : pos, errFl ? null : fl, errCfg ? null : cfg);
+  const E = EST[canal];
+  const base = E.ventasTotales;
+  const gastosTot = E.gastos + E.ads + E.comisiones;
+  const cobWeb = r.cobertura_pct === null || r.cobertura_pct === undefined ? 0 : Number(r.cobertura_pct);
+  const cobTienda = pos && pos.cobertura_costo_pct !== null && pos.cobertura_costo_pct !== undefined ? Number(pos.cobertura_costo_pct) : 100;
+  const avisoCobWeb = cobWeb < 100 && canal !== "tienda";
+  const avisoCobTienda = cobTienda < 97 && canal !== "web" && pos && nF(pos.tickets) > 0;
+  const pasos = [
+    ["Ventas de productos", E.ventasProd, MT.tinta, "+"],
+    [`Costo de la mercancía vendida (estimado)${canal !== "tienda" && nF(r.costo_devuelto) > 0 ? " · sin lo devuelto al inventario" : ""}`, E.costo, MT.suave, "−"],
+    ["Envíos cobrados a clientes", E.envio, MT.tinta, "+"],
+    ["Reembolsos a clientes", E.reembolsos, MT.malo, "−"],
+    ["Publicidad en Meta (automático)", E.ads, MT.malo, "−"],
+    ["Comisiones de tarjeta y Yappy (estimadas)", E.comisiones, MT.malo, "−"],
+    ["Gastos operativos que registraste", E.gastos, MT.malo, "−"],
+  ];
+  // Desglose de los gastos operativos por categoría (viene del servidor: categoría x canal)
+  const detLista = (r.gastos_detalle || []).map(x => ({ n: x.categoria, w: nF(x.web), t: nF(x.tienda), tot: nF(x.web) + nF(x.tienda) + nF(x.compartido) }))
+    .map(x => ({ ...x, v: canal === "web" ? x.w : canal === "tienda" ? x.t : x.tot })).filter(x => x.tot > 0.004);
+  const detCanal = detLista.filter(x => x.v > 0.004).sort((a, b) => b.v - a.v);
+  const detResto = E.gastos - detCanal.reduce((a, x) => a + x.v, 0);
+  if (detCanal.length) {
+    const i = pasos.findIndex(p => p[0] === "Gastos operativos que registraste");
+    pasos.splice(i, 1, ...detCanal.map(x => [`Gasto: ${x.n}`, x.v, MT.malo, "−"]), ...(detResto > 0.5 ? [["Gasto: otros sin categoría", detResto, MT.malo, "−"]] : []));
+  }
+  const maxPaso = Math.max(E.ventasProd, 1);
+  const cat = (r.gastos_por_categoria || []);
+  const maxCat = Math.max(1, ...cat.map(c => Number(c.total)));
+  // Filas del análisis vertical: [etiqueta, valorWeb, valorTienda, valorTotal, tipo]
+  const filasV = [
+    ["Ventas de productos", EST.web.ventasProd, EST.tienda.ventasProd, EST.total.ventasProd, "ing"],
+    ["Envíos cobrados a clientes", EST.web.envio, EST.tienda.envio, EST.total.envio, "ing"],
+    ["Ventas totales", EST.web.ventasTotales, EST.tienda.ventasTotales, EST.total.ventasTotales, "sub"],
+    ["(−) Reembolsos a clientes", EST.web.reembolsos, EST.tienda.reembolsos, EST.total.reembolsos, "egr"],
+    ["Ventas netas", EST.web.ventasNetas, EST.tienda.ventasNetas, EST.total.ventasNetas, "sub"],
+    ["(−) Costo de la mercancía vendida (estimado)", EST.web.costo, EST.tienda.costo, EST.total.costo, "egr"],
+    ["Utilidad bruta", EST.web.utilidadBruta, EST.tienda.utilidadBruta, EST.total.utilidadBruta, "sub"],
+    ["(−) Publicidad en Meta", EST.web.ads, EST.tienda.ads, EST.total.ads, "egr"],
+    ["(−) Comisiones de tarjeta y Yappy", EST.web.comisiones, EST.tienda.comisiones, EST.total.comisiones, "egr"],
+    ...(detLista.length ? [
+      ["(−) Gastos operativos", EST.web.gastosCanal, EST.tienda.gastosCanal, EST.total.gastos, "egr"],
+      ...detLista.map(x => [x.n, x.w, x.t, x.tot, "det"]),
+    ] : [
+      ["(−) Gastos operativos del canal", EST.web.gastosCanal, EST.tienda.gastosCanal, EST.total.gastosCanal, "egr"],
+      ["(−) Gastos compartidos (sin canal)", null, null, EST.compartido, "egr"],
+    ]),
+    ["Ganancia neta estimada", EST.web.neta, EST.tienda.neta, EST.total.neta, "tot"],
+  ];
+  const baseW = EST.web.ventasTotales, baseT = EST.tienda.ventasTotales, baseTot = EST.total.ventasTotales;
+  const celdaUsd = (v, tipo) => v === null || v === undefined || (tipo === "det" && Math.abs(Number(v)) < 0.005) ? "—" : ((tipo === "egr" || tipo === "det") && Number(v) > 0 ? "−" : (Number(v) < 0 ? "−" : "")) + usdM(Math.abs(Number(v)), 0);
+  const celdaPct = (v, b) => { const p = pctDe(v, b); return p === null ? "—" : pctM(Math.abs(p), 1); };
+  const T = EST.total;
+  const por100 = (x) => x === null || !(baseTot > 0) ? null : (x / baseTot) * 100;
+  return (
+    <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
+      {avisoCobWeb && <AvisoFin>Solo el <b>{pctM(cobWeb, 0)}</b> de las ventas web tiene costo cargado, por eso la ganancia es una <b>estimación</b> (se extiende el margen de los productos con costo al resto). Carga los costos en <button className="met-chip" style={{ padding: "2px 10px" }} onClick={() => irA("costos")}>Costos de productos</button> para tener la cifra real.</AvisoFin>}
+      {avisoCobTienda && <AvisoFin>Solo el <b>{pctM(cobTienda, 0)}</b> de las ventas de la tienda tiene costo en Odoo; la ganancia de la tienda es una estimación. Completa el costo de esos productos en Odoo y se corrige sola.</AvisoFin>}
+      {Number(r.gastos_operativos) === 0 && <AvisoFin>Aún no hay gastos operativos registrados en este periodo (alquiler, planilla, servicios…). Hasta que los registres, la ganancia neta se verá mejor de lo que realmente es. <button className="met-chip" style={{ padding: "2px 10px" }} onClick={() => irA("gastos")}>Registrar gastos</button></AvisoFin>}
+      {!r.comisiones_configuradas && <AvisoFin>Las comisiones de tarjeta y Yappy no están configuradas, así que no se descuentan. Ponlas en <button className="met-chip" style={{ padding: "2px 10px" }} onClick={() => irA("control")}>Ajustes</button>.</AvisoFin>}
+      {(errPos || errFl) && <AvisoFin malo>No se pudo cargar {errPos ? "la tienda física" : "el flujo de caja"}: {errPos || errFl}. Se muestra solo lo demás.</AvisoFin>}
+
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "14px 0 0" }}>
+        <span style={{ fontSize: 12.5, color: MT.texto2, fontWeight: 600 }}>Ver:</span>
+        {Object.entries(CANAL_TXT).map(([k, l]) => <button key={k} className={"met-chip" + (canal === k ? " on" : "")} onClick={() => setCanal(k)}>{l}</button>)}
+      </div>
+      {canal !== "total" && EST.compartido > 0 && <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 6 }}>No incluye {usdM(EST.compartido, 0)} de gastos compartidos (los que marcaste para web y tienda a la vez); esos se descuentan solo en “Todo el negocio”.</div>}
+
+      <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", marginTop: 14 }}>
+        <Kpi retraso={0} etiqueta="Ventas del periodo" formula={`Ventas de productos ${usdM(E.ventasProd)} + envíos cobrados ${usdM(E.envio)}. ${canal === "tienda" ? "Son las ventas del punto de venta de Odoo (sin restar reembolsos)." : canal === "web" ? `Suma de ${numM(r.pedidos)} pedidos pagados.` : "Web + tienda física."}`}>
+          <Cifra valor={E.ventasTotales} f={(v) => usdM(v, 0)} />
+        </Kpi>
+        <Kpi retraso={60} etiqueta="Utilidad bruta (estimada)" formula={`Ventas netas (productos + envíos cobrados − reembolsos) − costo de la mercancía vendida. El margen bruto es esa utilidad ÷ las ventas del periodo. Si solo miras los productos (sin envíos), el margen es ${E.margen === null ? "—" : pctM(E.margen * 100)}; la utilidad bruta es un poco mayor porque los envíos que cobras a los clientes no tienen costo de mercancía.`}
+          pie={<div style={{ fontSize: 12, color: MT.suave }}>Margen {E.utilidadBruta === null || !(base > 0) ? "—" : pctM((E.utilidadBruta / base) * 100)} de las ventas{E.margen !== null ? ` (${pctM(E.margen * 100)} solo en productos)` : ""}{canal !== "tienda" ? ` · costo cargado en ${pctM(cobWeb, 0)} de las ventas web` : ""}</div>}>
+          {E.utilidadBruta === null ? <span style={{ fontSize: 15, color: MT.suave }}>Carga costos para verla</span> : <Cifra valor={E.utilidadBruta} f={(v) => usdM(v, 0)} />}
+        </Kpi>
+        <Kpi retraso={120} etiqueta="Gastos, anuncios y comisiones" formula={`Gastos operativos ${usdM(E.gastos)} + anuncios Meta ${usdM(E.ads)} + comisiones ${usdM(E.comisiones)}. No incluye compras de mercancía (esas ya están en el costo de lo vendido).`}>
+          <Cifra valor={gastosTot} f={(v) => usdM(v, 0)} />
+        </Kpi>
+        <Kpi acento grande retraso={180} etiqueta="Ganancia neta (estimada)" formula="Utilidad bruta − anuncios − comisiones − gastos operativos."
+          pie={<div style={{ fontSize: 12, color: MT.suave }}>{E.neta === null || !(base > 0) ? "" : `${pctM((E.neta / base) * 100)} de las ventas`}</div>}>
+          {E.neta === null ? <span style={{ fontSize: 15, color: MT.suave }}>Carga costos para verla</span> : <span style={{ color: E.neta >= 0 ? MT.bueno : MT.malo }}><Cifra valor={E.neta} f={(v) => (v < 0 ? "−" : "") + usdM(Math.abs(v), 0)} /></span>}
+        </Kpi>
+      </div>
+
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div className="met-sec" style={{ flex: 1, minWidth: 220 }}>Cómo se llega a la ganancia (estado de resultados)</div>
+        <button className={"met-chip" + (verVertical ? " on" : "")} onClick={() => setVerVertical(v => !v)} aria-expanded={verVertical}>{verVertical ? "Ocultar análisis vertical" : "Ver análisis vertical"}</button>
+      </div>
+      <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,420px),1fr))" }}>
+        <div className="met-card met-in" style={{ "--d": "80ms" }}>
+          <div style={{ fontSize: 11.5, color: MT.suave, marginBottom: 10 }}>Cada cifra con su % sobre las ventas totales ({CANAL_TXT[canal].toLowerCase()}).</div>
+          {pasos.map(([et, val, color, signo], i) => val === null ? null : <BarraH key={et} etiqueta={et} valor={Math.abs(val)} maximo={maxPaso} color={color} texto={`${signo === "−" ? "−" : "+"}${usdM(Math.abs(val), 0)}`} sub={base > 0 ? pctM((Math.abs(val) / base) * 100, 1) + " de las ventas" : undefined} retraso={i * 80} />)}
+          <div style={{ borderTop: `1px solid ${MT.rejilla}`, marginTop: 6, paddingTop: 10, display: "flex", justifyContent: "space-between", fontSize: 14, fontWeight: 800 }}>
+            <span>Ganancia neta estimada</span>
+            <span style={{ color: E.neta === null ? MT.suave : E.neta >= 0 ? MT.bueno : MT.malo }}>{E.neta === null ? "—" : signoUsd(E.neta)}{E.neta !== null && base > 0 ? <span style={{ fontSize: 12, fontWeight: 600, color: MT.suave }}> · {signoPct((E.neta / base) * 100)}</span> : null}</span>
+          </div>
+        </div>
+        <div className="met-card met-in" style={{ "--d": "140ms" }}>
+          <div className="met-lbl" style={{ marginBottom: 12 }}>Punto de equilibrio</div>
+          {E.pe === null
+            ? <div style={{ fontSize: 13, color: MT.texto2 }}>Se calcula cuando tienes costos cargados.</div>
+            : <>
+              <div style={{ fontSize: 13, color: MT.texto2, lineHeight: 1.55, marginBottom: 12 }}>Para cubrir tus gastos de este periodo necesitas vender unos <b style={{ color: MT.texto }}>{usdM(E.pe, 0)}</b> en productos. Llevas <b style={{ color: MT.texto }}>{usdM(E.ventasProd, 0)}</b>.</div>
+              <Medidor etiqueta="Avance hacia el equilibrio" valor={E.pe > 0 ? (E.ventasProd / E.pe) * 100 : 100} texto={E.pe > 0 ? pctM((E.ventasProd / E.pe) * 100, 0) : "—"} nota="100% = ya cubriste todos los gastos del periodo." />
+            </>}
+          <div className="met-lbl" style={{ margin: "16px 0 8px" }}>Por cobrar y por pagar (hoy)</div>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <button className="met-card" style={{ flex: 1, minWidth: 140, textAlign: "left", cursor: "pointer", padding: 12 }} onClick={() => irA("cuentas")}>
+              <div className="met-lbl">Te deben</div><div style={{ fontSize: 22, fontWeight: 800 }}>{usdM(r.por_cobrar.total, 0)}</div>
+              <div style={{ fontSize: 11.5, color: Number(r.por_cobrar.vencido) > 0 ? MT.malo : MT.suave }}>{Number(r.por_cobrar.vencido) > 0 ? `${usdM(r.por_cobrar.vencido, 0)} vencido` : `${r.por_cobrar.documentos} documento(s)`}</div>
+            </button>
+            <button className="met-card" style={{ flex: 1, minWidth: 140, textAlign: "left", cursor: "pointer", padding: 12 }} onClick={() => irA("cuentas")}>
+              <div className="met-lbl">Debes</div><div style={{ fontSize: 22, fontWeight: 800 }}>{usdM(r.por_pagar.total, 0)}</div>
+              <div style={{ fontSize: 11.5, color: Number(r.por_pagar.vencido) > 0 ? MT.malo : MT.suave }}>{Number(r.por_pagar.vencido) > 0 ? `${usdM(r.por_pagar.vencido, 0)} vencido` : `${r.por_pagar.documentos} documento(s) · incluye facturas de Odoo`}</div>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {verVertical && (
+        <div className="met-card met-in" style={{ marginTop: 14, padding: 0, overflowX: "auto" }} data-testid="analisis-vertical">
+          <div style={{ padding: "16px 18px 6px" }}>
+            <div className="met-lbl" style={{ fontSize: 14, color: MT.texto }}>Análisis vertical del estado de resultados</div>
+            <div style={{ fontSize: 12, color: MT.suave, marginTop: 4, lineHeight: 1.5 }}>Cada línea se expresa como porcentaje de las <b>ventas totales</b> de su columna (que es el 100%). Así ves cuánto de cada dólar vendido se va en costo, publicidad y gastos, y cuánto te queda.</div>
+          </div>
+          <table className="met-tabla" style={{ minWidth: 720 }}>
+            <thead><tr><th>Concepto</th><th>Total $</th><th>Total %</th><th>Web $</th><th>Web %</th><th>Tienda $</th><th>Tienda %</th></tr></thead>
+            <tbody>
+              {filasV.map(([et, w, t, tot, tipo]) => {
+                const fuerte = tipo === "sub" || tipo === "tot";
+                const estilo = { fontWeight: fuerte ? 800 : tipo === "det" ? 400 : 500, fontSize: tipo === "det" ? 12.5 : undefined, background: tipo === "tot" ? "rgba(227,30,36,0.06)" : fuerte ? "rgba(17,17,17,0.03)" : "transparent" };
+                const color = tipo === "tot" ? (tot !== null && tot < 0 ? MT.malo : MT.bueno) : tipo === "egr" || tipo === "det" ? MT.texto2 : MT.texto;
+                const det = tipo === "det";
+                const pTot = pctDe(tot, baseTot);
+                return (
+                  <tr key={et} style={estilo}>
+                    <td style={{ color: tipo === "egr" || tipo === "det" ? MT.texto2 : MT.texto, paddingLeft: det ? 40 : tipo === "egr" || tipo === "ing" ? 22 : 12 }}>{det ? "· " : ""}{et}{et.includes("compartidos") ? <div style={{ fontSize: 11, color: MT.suave, fontWeight: 400 }}>solo se descuentan en el total</div> : null}</td>
+                    <td style={{ color }}>{celdaUsd(tot, tipo)}</td>
+                    <td style={{ color, minWidth: 96 }}>{celdaPct(tot, baseTot)}{pTot !== null && Math.abs(pTot) <= 100 && tipo !== "tot" && <div style={{ height: 4, borderRadius: 3, background: "rgba(17,17,17,0.07)", marginTop: 3 }}><div style={{ height: "100%", width: Math.min(100, Math.abs(pTot)) + "%", borderRadius: 3, background: tipo === "egr" || tipo === "det" ? MT.suave : MT.tinta }} /></div>}</td>
+                    <td style={{ color }}>{celdaUsd(w, tipo)}</td><td style={{ color }}>{celdaPct(w, baseW)}</td>
+                    <td style={{ color }}>{celdaUsd(t, tipo)}</td><td style={{ color }}>{celdaPct(t, baseT)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <div style={{ padding: "12px 18px 16px", fontSize: 12.5, color: MT.texto2, lineHeight: 1.6 }}>
+            {T.neta === null || !(baseTot > 0)
+              ? "Carga los costos de tus productos para ver cuánto te queda de cada dólar."
+              : <>Por cada <b style={{ color: MT.texto }}>$100</b> que vende el negocio: <b>{usdM(por100(T.costo), 2)}</b> se van en costo de la mercancía, <b>{usdM(por100(T.reembolsos), 2)}</b> en reembolsos, <b>{usdM(por100(T.ads), 2)}</b> en publicidad, <b>{usdM(por100(T.comisiones), 2)}</b> en comisiones y <b>{usdM(por100(T.gastos), 2)}</b> en gastos. Te {T.neta >= 0 ? "quedan" : "faltan"} <b style={{ color: T.neta >= 0 ? MT.bueno : MT.malo }}>{usdM(Math.abs(por100(T.neta)), 2)}</b>.</>}
+            <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 6 }}>{detLista.length ? "Cada gasto operativo aparece desglosado por categoría. " : ""}Las columnas Web y Tienda no incluyen los gastos compartidos (solo están en Total), por eso su ganancia neta es “antes de gastos compartidos”. Para repartirlos, marca el canal de cada gasto en Gastos.</div>
+          </div>
+        </div>
+      )}
+
+      {fl && !errFl && <FlujoCaja fl={fl} irA={irA} />}
+
+      <div className="met-sec">Mes a mes (web)</div>
+      <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,430px),1fr))" }}>
+        <div className="met-card met-in" style={{ "--d": "100ms" }}>
+          <div className="met-lbl" style={{ marginBottom: 8 }}>Ventas web vs. gastos (anuncios + operativos)</div>
+          <GraficaBarras etiquetas={serie.map(s => s.mes)} etiquetaX={mesCortoM} descripcion="Ventas y gastos por mes" alto={230}
+            series={[{ nombre: "Ventas", color: MT.rojo, valores: serie.map(s => Number(s.ventas)), formato: (v) => usdM(v, 0) }, { nombre: "Gastos", color: MT.tinta, valores: serie.map(s => Number(s.gasto_ads) + Number(s.gastos_operativos)), formato: (v) => usdM(v, 0) }]} />
+        </div>
+        <div className="met-card met-in" style={{ "--d": "160ms" }}>
+          <div className="met-lbl" style={{ marginBottom: 8 }}>Ganancia neta estimada por mes (web)</div>
+          <GraficaLineas etiquetas={serie.map(s => s.mes)} etiquetaX={mesCortoM} descripcion="Ganancia neta estimada por mes" alto={230}
+            series={[{ nombre: "Ganancia neta", color: MT.rojo, valores: serie.map(s => s.ganancia_neta_est === null || s.ganancia_neta_est === undefined || Number(s.ganancia_neta_est) < 0 ? (s.ganancia_neta_est === null || s.ganancia_neta_est === undefined ? null : 0) : Number(s.ganancia_neta_est)), formato: (v) => usdM(v, 0), area: true }]}
+            extra={[{ nombre: "ganancia real del mes", valores: serie.map(s => s.ganancia_neta_est), formato: (v) => v === null || v === undefined ? "—" : (Number(v) < 0 ? "−" : "") + usdM(Math.abs(v), 0) }]} />
+          <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 6, lineHeight: 1.45 }}>Los meses con pérdida se dibujan en $0; el tooltip muestra la cifra real. Antes de cargar tus gastos de cada mes, la ganancia sale más alta de lo real.</div>
+        </div>
+      </div>
+
+      <div className="met-sec">Gastos por categoría</div>
+      <div className="met-card met-in" style={{ "--d": "100ms" }}>
+        {cat.length === 0 ? <div className="met-sub" style={{ fontSize: 13, color: MT.texto2 }}>No hay gastos registrados en este periodo. El gasto de Meta Ads ({usdM(r.gasto_ads, 0)}) se suma solo.</div>
+          : cat.map((c, i) => <BarraH key={c.categoria} etiqueta={c.categoria} valor={Number(c.total)} maximo={maxCat} color={c.grupo === "inventario" ? MT.suave : MT.rojo} texto={usdM(c.total, 0)} sub={GRUPOS_FIN[c.grupo] || c.grupo} retraso={i * 60} />)}
+        {cat.some(c => c.grupo === "inventario") && <div style={{ fontSize: 11.5, color: MT.suave, lineHeight: 1.45 }}>Las compras de mercancía (gris) salen de tu caja pero no se restan de la ganancia: ya están dentro del costo de lo vendido.</div>}
+      </div>
+
+      <details style={{ marginTop: 22 }}>
+        <summary style={{ cursor: "pointer", fontSize: 13, fontWeight: 700, color: MT.texto2 }}>Ver los datos mes a mes en tabla</summary>
+        <div className="met-card" style={{ marginTop: 10, overflowX: "auto", padding: 0 }}>
+          <table className="met-tabla">
+            <thead><tr>{["Mes", "Ventas web", "Anuncios", "Gastos operativos", "Ganancia neta est. (web)"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+            <tbody>{serie.map(s => <tr key={s.mes}><td>{s.mes}</td><td>{usdM(s.ventas, 0)}</td><td>{usdM(s.gasto_ads, 0)}</td><td>{usdM(s.gastos_operativos, 0)}</td><td><b>{s.ganancia_neta_est === null || s.ganancia_neta_est === undefined ? "—" : usdM(s.ganancia_neta_est, 0)}</b></td></tr>)}</tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+  );
+}
+
+// ── Gastos ──
+function FinGastos({ desde, hasta }) {
+  const { showToast } = useApp();
+  const { datos: lista, error, cargando, recargar } = useFinDatos("fin_gastos_listar", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const [cats, setCats] = useState([]);
+  const [provs, setProvs] = useState([]);
+  const vacio = { fecha: fechaPanama(), categoria_id: "", monto: "", metodo: "efectivo", proveedor_id: "", descripcion: "", comprobante: "", canal: "compartido" };
+  const [f, setF] = useState(vacio);
+  const [editId, setEditId] = useState(null);
+  const [guardando, setGuardando] = useState(false);
+  useEffect(() => {
+    finRpc("fin_categorias_listar").then(c => setCats((c || []).filter(x => x.activo))).catch(() => {});
+    sb.get("proveedores", "?select=id,nombre&order=nombre").then(p => setProvs(p || [])).catch(() => {});
+  }, []);
+  const guardar = async () => {
+    setGuardando(true);
+    try {
+      await finRpc("fin_gasto_guardar", { p: { ...f, id: editId || undefined } });
+      showToast(editId ? "Gasto actualizado" : "Gasto registrado");
+      setF({ ...vacio, fecha: f.fecha, categoria_id: f.categoria_id }); setEditId(null); recargar();
+    } catch (e) { showToast("No se pudo guardar: " + String(e.message || e).slice(0, 140)); }
+    setGuardando(false);
+  };
+  const anular = async (g) => {
+    const motivo = prompt(`¿Anular el gasto de ${usdM(g.monto)} (${g.categoria || "sin categoría"})? Escribe el motivo:`);
+    if (motivo === null) return;
+    try { await finRpc("fin_gasto_anular", { p_id: g.id, p_motivo: motivo }); showToast("Gasto anulado"); recargar(); }
+    catch (e) { showToast("No se pudo anular: " + String(e.message || e).slice(0, 140)); }
+  };
+  const editar = (g) => { setEditId(g.id); setF({ fecha: g.fecha, categoria_id: g.categoria_id || "", monto: String(g.monto), metodo: g.metodo, proveedor_id: g.proveedor_id || "", descripcion: g.descripcion || "", comprobante: g.comprobante || "", canal: g.canal || "compartido" }); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const vivos = (lista || []).filter(g => !g.anulado);
+  const total = vivos.reduce((s, g) => s + Number(g.monto), 0);
+  return (
+    <div>
+      <div className="met-card" style={{ marginTop: 14 }}>
+        <div className="met-lbl" style={{ marginBottom: 10 }}>{editId ? "Editar gasto" : "Registrar un gasto"} <span style={{ color: MT.suave, fontWeight: 500 }}>· la publicidad de Meta no se registra aquí: entra sola</span></div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+          <div><label style={lblF}>Fecha</label><input type="date" style={inpF} value={f.fecha} max={fechaPanama()} onChange={e => setF({ ...f, fecha: e.target.value })} /></div>
+          <div><label style={lblF}>Categoría</label>
+            <select style={{ ...inpF, minWidth: 190 }} value={f.categoria_id} onChange={e => setF({ ...f, categoria_id: e.target.value })}>
+              <option value="">Elegir…</option>{cats.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+            </select></div>
+          <div><label style={lblF}>Monto ($)</label><input style={{ ...inpF, width: 100 }} inputMode="decimal" placeholder="0.00" value={f.monto} onChange={e => setF({ ...f, monto: e.target.value.replace(",", ".") })} /></div>
+          <div><label style={lblF}>Cómo se pagó</label>
+            <select style={inpF} value={f.metodo} onChange={e => setF({ ...f, metodo: e.target.value })}>{METODOS_FIN.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+          <div><label style={lblF}>¿De qué canal es?</label>
+            <select style={inpF} value={f.canal} onChange={e => setF({ ...f, canal: e.target.value })}>{CANALES_GASTO.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+          <div><label style={lblF}>Proveedor (opcional)</label>
+            <select style={{ ...inpF, minWidth: 150 }} value={f.proveedor_id} onChange={e => setF({ ...f, proveedor_id: e.target.value })}><option value="">—</option>{provs.map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}</select></div>
+          <div style={{ flex: 1, minWidth: 180 }}><label style={lblF}>Detalle</label><input style={{ ...inpF, width: "100%", boxSizing: "border-box" }} placeholder="ej. Alquiler de bodega, noviembre" value={f.descripcion} onChange={e => setF({ ...f, descripcion: e.target.value })} /></div>
+          <div><label style={lblF}>N.º de factura / recibo</label><input style={{ ...inpF, width: 130 }} value={f.comprobante} onChange={e => setF({ ...f, comprobante: e.target.value })} /></div>
+          <button className="met-chip on" disabled={guardando || !f.categoria_id || !(Number(f.monto) > 0)} onClick={guardar} style={{ opacity: guardando || !f.categoria_id || !(Number(f.monto) > 0) ? 0.5 : 1 }}>{editId ? "Guardar cambios" : "Registrar gasto"}</button>
+          {editId && <button className="met-chip" onClick={() => { setEditId(null); setF(vacio); }}>Cancelar</button>}
+        </div>
+        <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.5 }}>{(cats.find(c => String(c.id) === String(f.categoria_id)) || {}).grupo === "inventario" && <b style={{ color: "#8A5A00" }}>Las compras que haces en Odoo (módulo Compras) ya entran solas: registra aquí solo las compras que NO estén en Odoo, para no contarlas dos veces. </b>}El canal sirve para armar el flujo de caja y el estado de resultados de la web y de la tienda por separado; si el gasto sirve a los dos (alquiler, planilla), déjalo en “Compartido”. “A crédito” significa que lo debes y aún no sale dinero: se cuenta como gasto pero no baja la caja hasta que lo pagues desde Por cobrar y pagar. Los meses cerrados no se pueden modificar.</div>
+      </div>
+      {error && <AvisoFin malo>{error}</AvisoFin>}
+      <div className="met-sec">Gastos del periodo · {usdM(total)} en {vivos.length} registro(s)</div>
+      <div className="met-card" style={{ padding: 0, overflowX: "auto", opacity: cargando ? 0.7 : 1 }}>
+        <table className="met-tabla">
+          <thead><tr>{["Fecha", "Categoría", "Detalle", "Canal", "Pago", "Monto", ""].map(h => <th key={h}>{h}</th>)}</tr></thead>
+          <tbody>
+            {(lista || []).length === 0 && <tr><td colSpan={7} style={{ color: MT.texto2, padding: 18 }}>Aún no hay gastos en este periodo. Cambia las fechas de arriba o registra el primero.</td></tr>}
+            {(lista || []).map(g => (
+              <tr key={g.id} style={{ opacity: g.anulado ? 0.45 : 1, textDecoration: g.anulado ? "line-through" : "none" }}>
+                <td>{g.fecha}</td><td>{g.categoria || "—"}</td>
+                <td>{g.descripcion || ""}{g.proveedor ? <span style={{ color: MT.suave }}> · {g.proveedor}</span> : null}{g.comprobante ? <span style={{ color: MT.suave }}> · #{g.comprobante}</span> : null}</td>
+                <td>{(CANALES_GASTO.find(c => c[0] === g.canal) || [0, "Compartido"])[1].replace(/ \(.*\)/, "")}</td>
+                <td>{(METODOS_FIN.find(m => m[0] === g.metodo) || [0, g.metodo])[1]}</td>
+                <td><b>{usdM(g.monto)}</b></td>
+                <td style={{ whiteSpace: "nowrap" }}>{!g.anulado && <>{g.origen === "odoo_pos" ? <span style={{ fontSize: 11.5, color: MT.suave, marginRight: 6 }}>desde el POS</span> : <><button className="met-chip" style={{ padding: "3px 10px", fontSize: 12 }} onClick={() => editar(g)}>Editar</button> </>}<button className="met-chip" style={{ padding: "3px 10px", fontSize: 12 }} onClick={() => anular(g)}>Anular</button></>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ── Comisiones de guías (salidas de caja del POS de Odoo + registro manual) — SOLO DUEÑO ──
+// Las salidas de efectivo del POS de Odoo cuyo motivo dice comisión / guía (o variantes) se leen solas (solo lectura, cada 10 min)
+// y desde septiembre entran a Gastos como "Comisiones a guías". Antes de septiembre ya están en tus libros: aquí solo se muestran.
+function FinComisiones({ desde, hasta }) {
+  const { showToast } = useApp();
+  const { datos: d, error, cargando, recargar } = useFinDatos("fin_comisiones_datos", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const vacio = { fecha: fechaPanama(), guia: "", monto: "", base_venta: "", pct: "10", orden_pos: "", metodo: "efectivo", nota: "" };
+  const [f, setF] = useState(vacio);
+  const [editId, setEditId] = useState(null);
+  const [editPos, setEditPos] = useState(false);
+  const [guardando, setGuardando] = useState(false);
+  const [sincro, setSincro] = useState(false);
+  const [dest, setDest] = useState({});      // motivo_norm -> destino elegido
+  const [aplicar, setAplicar] = useState({}); // motivo_norm -> false si solo esa línea
+  const [verLibros, setVerLibros] = useState(false);
+  const [filtroGuia, setFiltroGuia] = useState("");
+
+  const items = (d && d.items) || [];
+  const vivos = items.filter(x => !x.anulado);
+  const total = vivos.reduce((s, x) => s + Number(x.monto), 0);
+  const guias = (d && d.por_guia) || [];
+  const nombresGuia = Array.from(new Set(items.map(x => x.guia).filter(Boolean)));
+  const pend = (d && d.pendientes) || [];
+  const grupos = {};
+  pend.filter(p => p.estado === "por_clasificar").forEach(p => {
+    const k = (p.motivo || "").trim().toLowerCase();
+    const g = grupos[k] || (grupos[k] = { k, motivo: p.motivo, n: 0, total: 0, primero: p.bsl_id, ultima: p.fecha });
+    g.n += 1; g.total += Number(p.monto); if (p.fecha > g.ultima) g.ultima = p.fecha;
+  });
+  const listaGrupos = Object.values(grupos).sort((a, b) => b.total - a.total);
+  const revisar = pend.filter(p => p.estado === "revisar");
+  const cerrados = pend.filter(p => p.estado === "periodo_cerrado");
+  const sync = (d && d.sync) || {};
+  const res = sync.resumen || {};
+  const sinGuia = vivos.filter(x => !x.guia).length;
+
+  const base = Number(f.base_venta), pct = Number(f.pct), monto = Number(f.monto);
+  const sugerido = base > 0 && pct >= 0 ? Math.round(base * pct) / 100 : null;
+  const difSug = sugerido !== null && monto > 0 ? Math.round((monto - sugerido) * 100) / 100 : null;
+
+  const sincronizar = async () => {
+    setSincro(true);
+    try {
+      await sb.ensureFreshToken();
+      const r = await fetch(`${SUPABASE_URL}/functions/v1/sync-odoo-caja`, { method: "POST", headers: sb.functionHeaders(), body: "{}" });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detalle || j.error || "Error");
+      showToast(`Odoo: ${(j.resumen && j.resumen.nuevos) || 0} salidas nuevas leídas`);
+      recargar();
+    } catch (e) { showToast("No se pudo leer Odoo: " + String(e.message || e).slice(0, 140)); }
+    setSincro(false);
+  };
+  const guardar = async () => {
+    setGuardando(true);
+    try {
+      await finRpc("fin_comision_guardar", { p: { ...f, id: editId || undefined } });
+      showToast(editId ? "Comisión actualizada" : "Comisión registrada");
+      setF({ ...vacio, fecha: f.fecha }); setEditId(null); setEditPos(false); recargar();
+    } catch (e) { showToast("No se pudo guardar: " + String(e.message || e).slice(0, 140)); }
+    setGuardando(false);
+  };
+  const editar = (x) => {
+    setEditId(x.id); setEditPos(x.origen === "odoo_pos");
+    setF({ fecha: x.fecha, guia: x.guia || "", monto: String(x.monto), base_venta: x.base_venta ? String(x.base_venta) : "", pct: String(x.pct ?? 10), orden_pos: x.orden_pos || "", metodo: "efectivo", nota: x.origen === "odoo_pos" && (x.nota || "").startsWith("Motivo en el POS") ? "" : (x.nota || "") });
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  const anular = async (x) => {
+    const motivo = prompt(`¿Anular la comisión de ${usdM(x.monto)}${x.guia ? " de " + x.guia : ""}? Escribe el motivo:`);
+    if (motivo === null) return;
+    try { await finRpc("fin_comision_anular", { p_id: x.id, p_motivo: motivo }); showToast("Comisión anulada"); recargar(); }
+    catch (e) { showToast("No se pudo anular: " + String(e.message || e).slice(0, 140)); }
+  };
+  const clasificar = async (g) => {
+    const destino = dest[g.k];
+    if (!destino) return;
+    try {
+      await finRpc("fin_salida_clasificar", { p_bsl: g.primero, p_destino: destino, p_aplicar: aplicar[g.k] !== false });
+      showToast("Listo: " + (destino === "comision" ? "se registró como comisión de guía" : destino === "ignorar" ? "no se contará como gasto" : "se registró como gasto"));
+      recargar();
+    } catch (e) { showToast("No se pudo clasificar: " + String(e.message || e).slice(0, 140)); }
+  };
+  const ignorarLinea = async (p) => {
+    try { await finRpc("fin_salida_clasificar", { p_bsl: p.bsl_id, p_destino: "ignorar", p_aplicar: false }); showToast("Línea ignorada"); recargar(); }
+    catch (e) { showToast("No se pudo: " + String(e.message || e).slice(0, 140)); }
+  };
+
+  if (error && !d) return <AvisoFin malo>{error}</AvisoFin>;
+  if (!d) return <div style={{ padding: "50px 0", textAlign: "center", color: MT.texto2 }}>Cargando comisiones…</div>;
+  const mostrados = filtroGuia ? items.filter(x => (x.guia || "Sin asignar") === filtroGuia) : items;
+  const puedeGuardar = !guardando && (editPos || (Number(f.monto) > 0 && f.fecha));
+
+  return (
+    <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
+      <style>{".com-t th,.com-t td{text-align:left !important}"}</style>
+      <div className="met-card" style={{ marginTop: 14, display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
+        <div style={{ fontSize: 13, color: MT.texto2, lineHeight: 1.6, flex: 1, minWidth: 260 }}>
+          <b style={{ color: MT.texto }}>Se leen solas desde la caja del POS de Odoo.</b> Toda salida de efectivo cuyo motivo diga “comisión”, “guía” o una variante (comision guia, COMISION, pago guia…) se registra como gasto <b>Comisiones a guías</b> en la tienda física, desde el {sync.desde || "1-sep-2026"}. Los meses anteriores ya están en tus libros, por eso aquí solo se muestran. {sync.ultima ? <>Última lectura: <b>{haceCuanto(sync.ultima)}</b>.</> : "Aún no se ha leído Odoo."}
+        </div>
+        <button className="met-chip on" onClick={sincronizar} disabled={sincro} style={{ opacity: sincro ? 0.6 : 1 }}>{sincro ? "Leyendo Odoo…" : "Leer Odoo ahora"}</button>
+      </div>
+
+      <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", marginTop: 14 }}>
+        <Kpi etiqueta="Comisiones del periodo" grande acento formula="Suma de las comisiones pagadas a guías en las fechas elegidas (las anuladas no cuentan). Incluye las leídas del POS de Odoo y las que registres a mano."
+          pie={<div style={{ fontSize: 12, color: MT.suave }}>{vivos.length} pago(s) · promedio {usdM(vivos.length ? total / vivos.length : 0)}</div>}>{usdM(total)}</Kpi>
+        <Kpi retraso={60} etiqueta="Guías con pagos" formula="Cantidad de guías distintos con comisión en el periodo. Los pagos del POS vienen sin nombre; asígnalo con “Editar”."
+          pie={<div style={{ fontSize: 12, color: sinGuia ? "#8A5A00" : MT.suave }}>{sinGuia ? `${sinGuia} pago(s) sin guía asignado` : "Todos con guía asignado"}</div>}>{guias.filter(g => g.guia !== "Sin asignar").length}</Kpi>
+        <Kpi retraso={120} etiqueta="Otras salidas por clasificar" formula="Salidas de caja del POS que no dicen comisión (envíos, gasolina, insumos…). Dime a qué categoría van y se registran como gasto; mientras tanto no cuentan."
+          pie={<div style={{ fontSize: 12, color: MT.suave }}>{listaGrupos.length} motivo(s) distintos</div>}>{usdM(listaGrupos.reduce((s, g) => s + g.total, 0), 0)}</Kpi>
+      </div>
+
+      <div className="met-card" style={{ marginTop: 14 }}>
+        <div className="met-lbl" style={{ marginBottom: 10 }}>{editId ? (editPos ? "Completar comisión leída del POS" : "Editar comisión") : "Registrar una comisión"} <span style={{ color: MT.suave, fontWeight: 500 }}>· para las que no pasaron por la caja del POS (transferencia, Yappy, efectivo aparte)</span></div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+          <div><label style={lblF}>Fecha</label><input type="date" style={inpF} value={f.fecha} max={fechaPanama()} disabled={editPos} onChange={e => setF({ ...f, fecha: e.target.value })} /></div>
+          <div><label style={lblF}>Guía</label><input style={{ ...inpF, width: 140 }} list="lista-guias" placeholder="Nombre" value={f.guia} onChange={e => setF({ ...f, guia: e.target.value })} /><datalist id="lista-guias">{nombresGuia.map(n => <option key={n} value={n} />)}</datalist></div>
+          <div><label style={lblF}>Venta base ($)</label><input style={{ ...inpF, width: 100 }} inputMode="decimal" placeholder="opcional" value={f.base_venta} onChange={e => setF({ ...f, base_venta: e.target.value.replace(",", ".") })} /></div>
+          <div><label style={lblF}>% acordado</label><input style={{ ...inpF, width: 70 }} inputMode="decimal" value={f.pct} onChange={e => setF({ ...f, pct: e.target.value.replace(",", ".") })} /></div>
+          <div><label style={lblF}>Monto pagado ($)</label><input style={{ ...inpF, width: 100 }} inputMode="decimal" placeholder="0.00" value={f.monto} disabled={editPos} onChange={e => setF({ ...f, monto: e.target.value.replace(",", ".") })} /></div>
+          {!editPos && <div><label style={lblF}>Cómo se pagó</label><select style={inpF} value={f.metodo} onChange={e => setF({ ...f, metodo: e.target.value })}>{METODOS_FIN.filter(([k]) => k !== "credito").map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>}
+          <div><label style={lblF}>Orden del POS</label><input style={{ ...inpF, width: 110 }} placeholder="opcional" value={f.orden_pos} onChange={e => setF({ ...f, orden_pos: e.target.value })} /></div>
+          <div style={{ flex: 1, minWidth: 160 }}><label style={lblF}>Nota</label><input style={{ ...inpF, width: "100%", boxSizing: "border-box" }} placeholder="ej. venta grande, se descontó lo acumulado" value={f.nota} onChange={e => setF({ ...f, nota: e.target.value })} /></div>
+          <button className="met-chip on" disabled={!puedeGuardar} onClick={guardar} style={{ opacity: puedeGuardar ? 1 : 0.5 }}>{editId ? "Guardar cambios" : "Registrar comisión"}</button>
+          {editId && <button className="met-chip" onClick={() => { setEditId(null); setEditPos(false); setF(vacio); }}>Cancelar</button>}
+        </div>
+        <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.55 }}>
+          {sugerido !== null && <><b style={{ color: MT.texto2 }}>{pct}% de {usdM(base)} = {usdM(sugerido)}.</b> {difSug !== null && Math.abs(difSug) >= 0.01 ? <>Pagaste {usdM(Math.abs(difSug))} {difSug < 0 ? "menos" : "más"} (descuento o acumulado ajustado). </> : null}{!(monto > 0) && <button className="met-chip" style={{ padding: "1px 8px", fontSize: 11.5 }} onClick={() => setF({ ...f, monto: String(sugerido) })}>Usar {usdM(sugerido)}</button>} </>}
+          {editPos ? "Esta comisión viene del POS: el monto y la fecha son los de Odoo y no se cambian aquí; completa el guía, la venta base y las notas." : "El monto es lo que realmente pagaste: puede ser menos del porcentaje si vendiste con descuento, o un monto justo cuando la venta fue muy grande y se restó lo acumulado. Las comisiones que registres aquí entran a Gastos (tienda física) y quedan marcadas “pendiente en Odoo” (ver abajo)."}
+        </div>
+      </div>
+
+      {guias.length > 0 && <>
+        <SecT sub="Toca un guía para filtrar la lista de abajo. “% real” solo se calcula con los pagos que tienen venta base.">Por guía en este periodo</SecT>
+        <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+          <table className="met-tabla com-t">
+            <thead><tr>{["Guía", "Pagos", "Comisión", "Venta base", "% real"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+            <tbody>{guias.map(g => (
+              <tr key={g.guia} onClick={() => setFiltroGuia(filtroGuia === g.guia ? "" : g.guia)} style={{ cursor: "pointer", background: filtroGuia === g.guia ? "rgba(227,30,36,.06)" : undefined }}>
+                <td><b style={{ color: g.guia === "Sin asignar" ? "#8A5A00" : undefined }}>{g.guia}</b></td><td>{g.n}</td><td><b>{usdM(g.total)}</b></td>
+                <td>{g.base ? usdM(g.base, 0) : <span style={{ color: MT.suave }}>—</span>}</td><td>{g.pct_real === null || g.pct_real === undefined ? <span style={{ color: MT.suave }}>—</span> : `${g.pct_real}%`}</td>
+              </tr>))}</tbody>
+          </table>
+        </div>
+      </>}
+
+      <SecT sub={filtroGuia ? `Mostrando solo: ${filtroGuia}. Toca el guía otra vez para quitar el filtro.` : "Más recientes primero. Las de antes de septiembre salen como “en tus libros”: ya están contadas en tu contabilidad y no se vuelven a sumar a Gastos."}>Comisiones del periodo · {usdM(total)} en {vivos.length} pago(s)</SecT>
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="met-tabla com-t">
+          <thead><tr>{["Fecha", "Guía", "Detalle", "Venta base", "Origen", "Monto", ""].map(h => <th key={h}>{h}</th>)}</tr></thead>
+          <tbody>
+            {mostrados.length === 0 && <tr><td colSpan={7} style={{ color: MT.texto2, padding: 18 }}>No hay comisiones en este periodo. Cambia las fechas de arriba o registra la primera.</td></tr>}
+            {mostrados.map(x => (
+              <tr key={x.id} style={{ opacity: x.anulado ? 0.45 : 1, textDecoration: x.anulado ? "line-through" : "none" }}>
+                <td style={{ whiteSpace: "nowrap" }}>{x.fecha}</td>
+                <td>{x.guia || <span style={{ color: "#8A5A00" }}>sin asignar</span>}</td>
+                <td>{x.origen === "odoo_pos" ? <span style={{ color: MT.texto2 }}>POS: “{x.motivo}”</span> : <span style={{ color: MT.texto2 }}>Registrada en la web</span>}{x.nota && !String(x.nota).startsWith("Motivo en el POS") ? <span style={{ color: MT.suave }}> · {x.nota}</span> : null}{x.orden_pos ? <span style={{ color: MT.suave }}> · {x.orden_pos}</span> : null}{x.anulado && x.anulado_motivo ? <span style={{ color: MT.suave }}> · {x.anulado_motivo}</span> : null}</td>
+                <td>{x.base_venta ? <>{usdM(x.base_venta, 0)} <span style={{ color: MT.suave }}>({Math.round(1000 * Number(x.monto) / Number(x.base_venta)) / 10}%)</span></> : <span style={{ color: MT.suave }}>—</span>}</td>
+                <td style={{ whiteSpace: "nowrap", fontSize: 12 }}>{x.origen === "odoo_pos" ? (x.en_libros ? <span style={{ color: MT.suave }}>POS · en tus libros</span> : <span style={{ color: MT.bueno, fontWeight: 700 }}>POS · en Gastos</span>) : <span style={{ color: "#8A5A00", fontWeight: 700 }}>Web · pendiente en Odoo</span>}</td>
+                <td><b>{usdM(x.monto)}</b></td>
+                <td style={{ whiteSpace: "nowrap" }}>{!x.anulado && <><button className="met-chip" style={{ padding: "3px 10px", fontSize: 12 }} onClick={() => editar(x)}>{x.origen === "odoo_pos" ? "Completar" : "Editar"}</button> <button className="met-chip" style={{ padding: "3px 10px", fontSize: 12 }} onClick={() => anular(x)}>Anular</button></>}</td>
+              </tr>))}
+          </tbody>
+        </table>
+      </div>
+      {items.length >= 1500 && <div style={{ fontSize: 12, color: MT.suave, marginTop: 8 }}>Se muestran las primeras 1,500; acorta el rango de fechas para ver el resto.</div>}
+
+      <SecT sub="Salidas de la caja del POS (desde septiembre) cuyo motivo no dice comisión ni guía. Elige a dónde van y se registran solas, también las futuras con el mismo motivo. Las entradas de efectivo (cambio, vuelto, reposición) no se cuentan como gasto.">Otras salidas de caja por clasificar</SecT>
+      {listaGrupos.length === 0 ? <div className="met-card" style={{ color: MT.texto2, fontSize: 13 }}>No hay salidas pendientes de clasificar.</div> : (
+        <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+          <table className="met-tabla com-t">
+            <thead><tr>{["Motivo en el POS", "Veces", "Total", "Registrar como", "Solo esta", ""].map(h => <th key={h}>{h}</th>)}</tr></thead>
+            <tbody>{listaGrupos.map(g => (
+              <tr key={g.k}>
+                <td><b>{g.motivo}</b><div style={{ fontSize: 11.5, color: MT.suave }}>última: {g.ultima}</div></td>
+                <td>{g.n}</td><td><b>{usdM(g.total)}</b></td>
+                <td><select style={{ ...inpF, minWidth: 180 }} value={dest[g.k] || ""} onChange={e => setDest({ ...dest, [g.k]: e.target.value })}>
+                  <option value="">Elegir…</option>
+                  <option value="comision">Comisión de guía</option>
+                  {((d && d.categorias) || []).filter(c => c.nombre !== "Comisiones a guías").map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+                  <option value="ignorar">No es gasto (ignorar)</option>
+                </select></td>
+                <td><label style={{ fontSize: 12, color: MT.texto2, whiteSpace: "nowrap" }}><input type="checkbox" checked={aplicar[g.k] === false} onChange={e => setAplicar({ ...aplicar, [g.k]: e.target.checked ? false : true })} /> solo la más reciente</label></td>
+                <td><button className="met-chip on" style={{ padding: "3px 12px", fontSize: 12, opacity: dest[g.k] ? 1 : 0.5 }} disabled={!dest[g.k]} onClick={() => clasificar(g)}>Guardar</button></td>
+              </tr>))}</tbody>
+          </table>
+        </div>
+      )}
+      {revisar.length > 0 && <AvisoFin>Hay {revisar.length} entrada(s) de efectivo con texto de comisión que no corresponden a ninguna salida igual: {revisar.slice(0, 5).map(p => `${p.fecha} ${usdM(p.monto)} “${p.motivo}”`).join("; ")}. Revísalas en el POS. <button className="met-chip" style={{ padding: "2px 10px" }} onClick={() => revisar.forEach(ignorarLinea)}>Ignorar</button></AvisoFin>}
+      {cerrados.length > 0 && <AvisoFin malo>{cerrados.length} salida(s) no se pudieron registrar porque su mes está cerrado en Finanzas. Abre el mes en “Ajustes y control” y se registran solas en la próxima lectura.</AvisoFin>}
+
+      <ComisionesOdooAsientos />
+
+      <details style={{ marginTop: 18 }} open={verLibros} onToggle={e => setVerLibros(e.currentTarget.open)}>
+        <summary style={{ cursor: "pointer", fontSize: 13, fontWeight: 700, color: MT.texto2 }}>Cotejo mes a mes: tus libros contra lo que sacó el POS</summary>
+        <div className="met-card" style={{ marginTop: 10, overflowX: "auto", padding: 0 }}>
+          <table className="met-tabla com-t">
+            <thead><tr>{["Mes", "Comisiones en tus libros", "Salidas del POS con comisión/guía", "Diferencia", "Pagos POS"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+            <tbody>{(d.cotejo || []).map(c => { const dif = Math.round((Number(c.odoo) - Number(c.libros)) * 100) / 100; return (
+              <tr key={c.mes}><td>{c.mes}</td><td>{Number(c.libros) ? usdM(c.libros) : <span style={{ color: MT.suave }}>—</span>}</td><td>{usdM(c.odoo)}</td>
+                <td style={{ color: Number(c.libros) && Math.abs(dif) >= 1 ? "#8A5A00" : MT.suave }}>{Number(c.libros) ? signoUsd(dif, 2) : "—"}</td><td>{c.n_odoo}</td></tr>); })}</tbody>
+          </table>
+        </div>
+        <div style={{ fontSize: 11.5, color: MT.suave, margin: "8px 2px 0", lineHeight: 1.6 }}>Sirve para ver si los libros a mano coinciden con lo que realmente salió de la caja. Una diferencia no siempre es un error: en tus libros algunos meses las comisiones se anotaron junto con los envíos o en otra fecha.</div>
+      </details>
+    </div>
+  );
+}
+
+// ── Asientos de reclasificación en Odoo (botón) ──
+// Cada salida de caja del POS queda en Odoo contra la cuenta transitoria 111.002. Al cerrar el mes se manda un asiento por concepto:
+// débito a la cuenta de gasto (6500100 comisiones a guías / 6500200 envíos netos) y crédito a 111.002. Solo meses cerrados.
+function ComisionesOdooAsientos() {
+  const { showToast } = useApp();
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState("");
+  const [ocupado, setOcupado] = useState(false);
+  const llamar = async (modo, extra = {}) => {
+    await sb.ensureFreshToken();
+    const r = await fetch(`${SUPABASE_URL}/functions/v1/odoo-ajuste-caja`, { method: "POST", headers: sb.functionHeaders(), body: JSON.stringify({ modo, ...extra }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detalle || j.error || "Error");
+    return j;
+  };
+  const cargar = async () => { try { setD(await llamar("estado")); setErr(""); } catch (e) { setErr(String(e.message || e).slice(0, 200)); } };
+  useEffect(() => { cargar(); }, []);
+  const filas = ((d && d.filas) || []).slice().sort((x, y) => (y.mes + y.concepto).localeCompare(x.mes + x.concepto));
+  const pend = filas.filter(f => f.estado === "pendiente" || f.estado === "cambio");
+  const nBorr = (d && d.borradores) || 0;
+  const accion = async (modo, extra, ok) => {
+    setOcupado(true);
+    try {
+      const j = await llamar(modo, extra);
+      const fallos = [...(j.creados || []), ...(j.publicados || [])].filter(x => x && x.error);
+      if (!j.ok || fallos.length) throw new Error((fallos[0] && fallos[0].error) || j.detalle || j.error || "No se pudo completar");
+      showToast(ok);
+    } catch (e) { showToast("Odoo: " + String(e.message || e).slice(0, 160)); }
+    await cargar(); setOcupado(false);
+  };
+  const enviar = (publicar) => {
+    const t = pend.reduce((s, f) => s + f.falta, 0);
+    const txt = `Se ${publicar ? "crearán y publicarán" : "crearán en borrador"} ${pend.length} asiento(s) en Odoo por ${usdM(t)} (débito a la cuenta de gasto, crédito a 111.002 Bank Suspense). ¿Continuar?`;
+    if (!window.confirm(txt)) return;
+    accion("crear", { publicar }, publicar ? "Asientos creados y publicados en Odoo" : "Asientos creados en borrador en Odoo");
+  };
+  const ETQ = { al_dia: ["En Odoo", MT.bueno], pendiente: ["Falta enviar", "#8A5A00"], cambio: ["Cambió: falta ajustar", "#8A5A00"], borrador: ["Borrador en Odoo", "#8A5A00"], en_curso: ["Mes en curso: se envía al cerrar", MT.suave] };
+  return (
+    <div className="met-card" style={{ marginTop: 18 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "flex-start" }}>
+        <div style={{ flex: 1, minWidth: 260 }}>
+          <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 6 }}>Y la contabilidad de Odoo</div>
+          <div style={{ fontSize: 12.5, color: MT.texto2, lineHeight: 1.7 }}>
+            Cada salida de caja del POS queda en Odoo contra la cuenta transitoria <b>111.002 Bank Suspense</b>. Al cerrar cada mes, este botón manda un asiento por concepto: <b>débito</b> a <b>6500100 Comisiones a guías turísticos</b> o <b>6500200 Gastos de envío a clientes</b> y <b>crédito</b> a 111.002. Solo se envían meses cerrados; si un mes ya enviado cambia (una comisión anulada o corregida), se manda solo la diferencia como un asiento de ajuste. Las comisiones que registres a mano no pasan por la caja del POS y no entran aquí.
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button className="met-chip on" disabled={ocupado || pend.length === 0} style={{ opacity: ocupado || pend.length === 0 ? 0.5 : 1 }} onClick={() => enviar(true)}>{ocupado ? "Trabajando…" : `Enviar a Odoo${pend.length ? ` (${pend.length})` : ""}`}</button>
+          <button className="met-chip" disabled={ocupado || pend.length === 0} style={{ opacity: ocupado || pend.length === 0 ? 0.5 : 1 }} onClick={() => enviar(false)}>Solo crear borrador</button>
+          {nBorr > 0 && <button className="met-chip" disabled={ocupado} onClick={() => { if (window.confirm(`Se publicarán ${nBorr} borrador(es) en Odoo. ¿Continuar?`)) accion("publicar", {}, "Borradores publicados en Odoo"); }}>Publicar {nBorr} borrador(es)</button>}
+        </div>
+      </div>
+      {err && <AvisoFin malo>{err}</AvisoFin>}
+      {!d && !err && <div style={{ fontSize: 12.5, color: MT.texto2, marginTop: 10 }}>Revisando qué falta enviar…</div>}
+      {d && (
+        <div style={{ overflowX: "auto", marginTop: 12 }}>
+          <table className="met-tabla com-t">
+            <thead><tr>{["Mes", "Concepto", "En la web", "Ya en Odoo", "Falta", "Estado"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+            <tbody>
+              {filas.length === 0 && <tr><td colSpan={6} style={{ color: MT.texto2, padding: 14 }}>Aún no hay salidas de caja para enviar.</td></tr>}
+              {filas.map(f => { const e = ETQ[f.estado] || [f.estado, MT.suave]; return (
+                <tr key={f.mes + f.concepto}>
+                  <td style={{ whiteSpace: "nowrap" }}>{f.mes}</td>
+                  <td>{f.titulo} <span style={{ color: MT.suave }}>· {f.cuenta}</span></td>
+                  <td>{usdM(f.calculado)}</td><td>{usdM(f.en_odoo)}</td>
+                  <td>{Math.abs(f.falta) < 0.01 ? <span style={{ color: MT.suave }}>—</span> : <b>{signoUsd(f.falta, 2)}</b>}</td>
+                  <td style={{ whiteSpace: "nowrap", fontWeight: 700, color: e[1] }}>{e[0]}</td>
+                </tr>); })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.55 }}>“Enviar a Odoo” crea y publica los asientos; “Solo crear borrador” los deja para revisarlos en Odoo (Contabilidad → Asientos, diario Miscellaneous Operations) y publicarlos después. Nada se borra ni se modifica en Odoo: solo se agregan asientos.</div>
+    </div>
+  );
+}
+
+// ── Margen por producto y categoría ──
+// Márgenes por canal: cada bloque trae { u: piezas, v: ventas sin ITBMS, vcc: ventas que tienen costo, co: costo de esas ventas }.
+const mcSuma = (a, b) => ({ u: (Number(a?.u) || 0) + (Number(b?.u) || 0), v: (Number(a?.v) || 0) + (Number(b?.v) || 0), vcc: (Number(a?.vcc) || 0) + (Number(b?.vcc) || 0), co: (Number(a?.co) || 0) + (Number(b?.co) || 0) });
+const mcPct = (x) => (x && Number(x.vcc) > 0 ? 100 * (1 - Number(x.co) / Number(x.vcc)) : null);
+const mcGan = (x) => { const p = mcPct(x); return p === null ? null : (Number(x.v) * p) / 100; };
+const mcCob = (x) => (x && Number(x.v) > 0 ? (100 * Number(x.vcc)) / Number(x.v) : null);
+const mcColorPct = (p) => (p === null ? MT.suave : p < 20 ? MT.malo : MT.texto);
+
+function FinMargen({ desde, hasta, irA }) {
+  const { datos: d, error, cargando } = useFinDatos("fin_productos_margen", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const { datos: c, error: errC } = useFinDatos("fin_margen_canales", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const [orden, setOrden] = useState("ingreso");
+  const [solo, setSolo] = useState("todos");
+  const [canal, setCanal] = useState("unificado");
+  if (error) return <AvisoFin malo>{error}</AvisoFin>;
+  if (!d) return <div style={{ padding: "50px 0", textAlign: "center", color: MT.texto2 }}>Calculando márgenes…</div>;
+  const cats = d.categorias || [];
+  const maxC = Math.max(1, ...cats.map(c => Number(c.ingreso)));
+  // ── Web vs tienda vs unificado ──
+  const pick = (x) => (canal === "web" ? x?.web : canal === "tienda" ? x?.tienda : mcSuma(x?.web, x?.tienda));
+  const cWeb = c ? c.web : null, cTie = c ? c.tienda : null, cUni = c ? mcSuma(c.web, c.tienda) : null;
+  const filasCanal = c ? (c.productos || []).map(p => ({ ...p, m: pick(p) })).filter(p => Number(p.m.v) !== 0 || Number(p.m.u) !== 0) : [];
+  let filasC = filasCanal;
+  if (solo === "sin") filasC = filasC.filter(p => !(Number(p.m.vcc) > 0));
+  if (solo === "bajo") filasC = filasC.filter(p => { const pc = mcPct(p.m); return pc !== null && pc < 20; });
+  filasC = [...filasC].sort((a, b) => orden === "margen_pct" ? ((mcPct(a.m) ?? 1e9) - (mcPct(b.m) ?? 1e9)) : orden === "margen" ? ((mcGan(b.m) ?? -1e9) - (mcGan(a.m) ?? -1e9)) : Number(b.m.v) - Number(a.m.v));
+  // Respaldo: si por algo no cargan los márgenes por canal, se sigue viendo la tabla de la web de siempre
+  let filas = [...(d.productos || [])];
+  if (solo === "sin") filas = filas.filter(p => p.costo_unit === null || p.costo_unit === undefined);
+  if (solo === "bajo") filas = filas.filter(p => p.margen_pct !== null && p.margen_pct !== undefined && Number(p.margen_pct) < 20);
+  filas.sort((a, b) => orden === "margen_pct" ? (Number(a.margen_pct ?? 1e9) - Number(b.margen_pct ?? 1e9)) : orden === "margen" ? (Number(b.margen ?? -1e9) - Number(a.margen ?? -1e9)) : Number(b.ingreso) - Number(a.ingreso));
+  const tarjetaCanal = (rotulo, x, acento, retraso, texto) => (
+    <Kpi acento={acento} retraso={retraso} etiqueta={`Margen · ${rotulo}`} formula={texto}
+      pie={x ? <div style={{ fontSize: 12, color: MT.suave }}>{usdM(x.v, 0)} en ventas · {mcGan(x) === null ? "sin costos" : `${usdM(mcGan(x), 0)} de ganancia`}{mcCob(x) !== null ? ` · costo en ${pctM(mcCob(x), 0)} de las ventas` : ""}</div> : null}>
+      {!x ? <span style={{ fontSize: 15, color: MT.suave }}>Cargando…</span> : mcPct(x) === null ? <span style={{ fontSize: 15, color: MT.suave }}>Faltan costos</span> : <Cifra valor={mcPct(x)} f={(v) => pctM(v, 1)} />}
+    </Kpi>
+  );
+  return (
+    <div style={{ opacity: cargando ? 0.7 : 1 }}>
+      <div className="met-sec">Margen por canal</div>
+      {errC ? <AvisoFin>No se pudo cargar el margen de la tienda y el unificado: {errC}</AvisoFin> : <>
+        <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(230px,1fr))" }}>
+          {tarjetaCanal("Web", cWeb, false, 0, "Pedidos pagados de la web y de tus vendedores (sin cotizaciones), sin ITBMS y ya sin lo devuelto. Margen = 1 − costo ÷ ventas de los productos que tienen costo cargado en Finanzas.")}
+          {tarjetaCanal("Tienda física", cTie, false, 60, "Ventas del punto de venta de Odoo, sin ITBMS y con los reembolsos restados. Margen = 1 − costo ÷ ventas de las líneas que tienen costo en Odoo.")}
+          {tarjetaCanal("Unificado", cUni, true, 120, "Web + tienda física juntas: se suman las ventas y los costos de ambos canales. Margen = 1 − costo total ÷ ventas con costo de los dos canales.")}
+        </div>
+        {c && <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.55 }}>Todas las cifras son ventas sin ITBMS y no descuentan gastos operativos. La ganancia es una estimación: aplica el margen de los productos con costo a todas las ventas del canal.</div>}
+      </>}
+      {c && (c.tipos || []).length > 0 && (
+        <>
+          <div className="met-sec">Margen por tipo de producto: web, tienda y unificado</div>
+          <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+            <table className="met-tabla" style={{ minWidth: 640 }}>
+              <thead><tr><th>Tipo</th><th>Web · ventas</th><th>Web · margen</th><th>Tienda · ventas</th><th>Tienda · margen</th><th>Unificado · ventas</th><th>Unificado · margen</th></tr></thead>
+              <tbody>
+                {c.tipos.map(t => {
+                  const uni = mcSuma(t.web, t.tienda); const pw = mcPct(t.web), pt = mcPct(t.tienda), pu = mcPct(uni);
+                  return (
+                    <tr key={t.tipo}>
+                      <td style={{ textAlign: "left" }}><b>{t.tipo}</b></td>
+                      <td>{Number(t.web.v) ? usdM(t.web.v, 0) : <span style={{ color: MT.suave }}>—</span>}</td>
+                      <td style={{ color: mcColorPct(pw) }}>{pw === null ? "—" : pctM(pw, 0)}</td>
+                      <td>{Number(t.tienda.v) ? usdM(t.tienda.v, 0) : <span style={{ color: MT.suave }}>—</span>}</td>
+                      <td style={{ color: mcColorPct(pt) }}>{pt === null ? "—" : pctM(pt, 0)}</td>
+                      <td><b>{usdM(uni.v, 0)}</b></td>
+                      <td><b style={{ color: mcColorPct(pu) }}>{pu === null ? "—" : pctM(pu, 0)}</b></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.55 }}>El tipo se asigna igual en los dos canales (por la categoría del producto en la web o por su nombre), así se pueden comparar.</div>
+        </>
+      )}
+      {Number(d.vendidos_sin_costo) > 0 && <AvisoFin>{d.vendidos_sin_costo} de los {d.vendidos_total} productos vendidos en este periodo no tienen costo cargado; no aparecen con margen. Quedan {d.activos_sin_costo} de {d.activos_total} productos activos sin costo. <button className="met-chip" style={{ padding: "2px 10px" }} onClick={() => irA("costos")}>Cargar costos</button></AvisoFin>}
+      <div className="met-sec">Margen por categoría de la web</div>
+      <div className="met-card">
+        {cats.length === 0 ? <div style={{ fontSize: 13, color: MT.texto2 }}>No hay ventas en este periodo.</div> : cats.map((c, i) => (
+          <BarraH key={c.categoria} etiqueta={c.categoria} valor={Number(c.ingreso)} maximo={maxC} color={c.margen_pct === null || c.margen_pct === undefined ? MT.suave : MT.rojo}
+            texto={usdM(c.ingreso, 0)} sub={c.margen_pct === null || c.margen_pct === undefined ? "sin costos cargados" : `margen ${pctM(c.margen_pct, 0)} · ${usdM(c.margen, 0)} de ganancia`} retraso={i * 50} />
+        ))}
+      </div>
+      <div className="met-sec">Productos</div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+        {c && <>{[["unificado", "Unificado"], ["web", "Web"], ["tienda", "Tienda física"]].map(([k, l]) => <button key={k} className={"met-chip" + (canal === k ? " on" : "")} onClick={() => setCanal(k)}>{l}</button>)}
+        <span style={{ width: 10 }} /></>}
+        {[["ingreso", "Más vendidos"], ["margen", "Más ganancia"], ["margen_pct", "Menor margen %"]].map(([k, l]) => <button key={k} className={"met-chip" + (orden === k ? " on" : "")} onClick={() => setOrden(k)}>{l}</button>)}
+        <span style={{ width: 10 }} />
+        {[["todos", "Todos"], ["bajo", "Margen menor a 20%"], ["sin", "Sin costo"]].map(([k, l]) => <button key={k} className={"met-chip" + (solo === k ? " on" : "")} onClick={() => setSolo(k)}>{l}</button>)}
+      </div>
+      {c ? (
+        <>
+          <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+            <table className="met-tabla">
+              <thead><tr>{["Producto", "Tipo", "Piezas", "Ventas", "Costo", "Ganancia", "Margen"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+              <tbody>
+                {filasC.length === 0 && <tr><td colSpan={7} style={{ padding: 18, color: MT.texto2 }}>Nada para mostrar con este filtro.</td></tr>}
+                {filasC.slice(0, 150).map(p => {
+                  const pc = mcPct(p.m); const sinCosto = !(Number(p.m.vcc) > 0);
+                  return (
+                    <tr key={p.k}>
+                      <td><b>{p.nombre}</b>{p.k && !String(p.k).startsWith("n:") ? <span style={{ color: MT.suave }}> · {p.k}</span> : null}</td>
+                      <td>{p.tipo}</td><td>{numM(Math.round(Number(p.m.u) || 0))}</td><td>{usdM(p.m.v, 0)}</td>
+                      <td>{sinCosto ? <span style={{ color: MT.suave }}>sin costo</span> : usdM(p.m.co, 0)}</td>
+                      <td>{sinCosto ? "—" : usdM(Number(p.m.vcc) - Number(p.m.co), 0)}</td>
+                      <td><b style={{ color: pc === null ? MT.suave : pc < 20 ? MT.malo : MT.bueno }}>{pc === null ? "—" : pctM(pc, 0)}</b></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {filasC.length > 150 && <div style={{ fontSize: 12, color: MT.suave, marginTop: 8 }}>Se muestran los primeros 150 de {filasC.length}.</div>}
+          <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.55 }}>Los 400 productos con más ventas entre web y tienda. En “Unificado”, un mismo producto suma lo que vendió en los dos canales (se reconoce por su referencia). La ganancia de cada producto es sobre las ventas que tienen costo.</div>
+        </>
+      ) : (
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="met-tabla">
+          <thead><tr>{["Producto", "Categoría", "Piezas", "Ventas", "Costo", "Ganancia", "Margen"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+          <tbody>
+            {filas.length === 0 && <tr><td colSpan={7} style={{ padding: 18, color: MT.texto2 }}>Nada para mostrar con este filtro.</td></tr>}
+            {filas.slice(0, 150).map(p => (
+              <tr key={p.producto_id}>
+                <td><b>{p.nombre}</b>{p.referencia ? <span style={{ color: MT.suave }}> · {p.referencia}</span> : null}</td>
+                <td>{p.categoria}</td><td>{numM(p.piezas)}</td><td>{usdM(p.ingreso, 0)}</td>
+                <td>{p.costo_unit === null || p.costo_unit === undefined ? <span style={{ color: MT.suave }}>sin costo</span> : usdM(p.costo_total, 0)}</td>
+                <td>{p.margen === null || p.margen === undefined ? "—" : usdM(p.margen, 0)}</td>
+                <td><b style={{ color: p.margen_pct === null || p.margen_pct === undefined ? MT.suave : Number(p.margen_pct) < 20 ? MT.malo : MT.bueno }}>{p.margen_pct === null || p.margen_pct === undefined ? "—" : pctM(p.margen_pct, 0)}</b></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      )}
+      {!c && filas.length > 150 && <div style={{ fontSize: 12, color: MT.suave, marginTop: 8 }}>Se muestran los primeros 150 de {filas.length}.</div>}
+    </div>
+  );
+}
+
+// ── Costos de productos (privados) ──
+function FinCostos({ productos, onGuardado }) {
+  const { showToast } = useApp();
+  const [listo, setListo] = useState(false);
+  const [error, setError] = useState("");
+  const [edits, setEdits] = useState({}); // id -> texto
+  const [buscar, setBuscar] = useState("");
+  const [solo, setSolo] = useState("sin");
+  const [limite, setLimite] = useState(80);
+  const [pegar, setPegar] = useState("");
+  const [verPegar, setVerPegar] = useState(false);
+  const [guardando, setGuardando] = useState(false);
+  const [, setVer] = useState(0);
+  const [cfg, setCfg] = useState(null);
+  const [sincro, setSincro] = useState(false);
+  useEffect(() => { finCargarCostos().then(() => setListo(true)).catch(e => setError(String(e.message || e).slice(0, 200))); finRpc("fin_config_leer").then(setCfg).catch(() => {}); }, []);
+  const traerOdoo = async () => {
+    setSincro(true);
+    try {
+      await sb.ensureFreshToken();
+      const r = await fetch(`${SUPABASE_URL}/functions/v1/sync-odoo-costos`, { method: "POST", headers: sb.functionHeaders(), body: "{}" });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.detalle || j.error || "Error");
+      await finCargarCostos(); setVer(v => v + 1); onGuardado && onGuardado(); setCfg(await finRpc("fin_config_leer"));
+      const rs = j.resumen || {}; showToast(rs.nota || `Odoo: ${rs.nuevos || 0} nuevos, ${rs.actualizados || 0} actualizados`);
+    } catch (e) { showToast("No se pudo traer de Odoo: " + String(e.message || e).slice(0, 140)); }
+    setSincro(false);
+  };
+  const actuales = (id) => COSTOS_FIN.get(id);
+  const valor = (p) => edits[p.id] !== undefined ? edits[p.id] : (actuales(p.id) !== undefined ? String(actuales(p.id)) : "");
+  const activos = (productos || []).filter(p => p.activo !== false);
+  const sinCosto = activos.filter(p => actuales(p.id) === undefined).length;
+  const t = buscar.trim().toLowerCase();
+  let filas = activos.filter(p => (!t || (p.referencia || "").toLowerCase().includes(t) || (p.nombre || "").toLowerCase().includes(t)));
+  if (solo === "sin") filas = filas.filter(p => actuales(p.id) === undefined || edits[p.id] !== undefined);
+  const cambios = Object.keys(edits).length;
+  const aplicarPegado = () => {
+    const mapa = new Map(); (productos || []).forEach(p => { if (p.referencia) mapa.set(String(p.referencia).trim().toLowerCase(), p.id); });
+    const nuevo = { ...edits }; let ok = 0, fallo = 0;
+    pegar.split(/\r?\n/).forEach(l => {
+      const partes = l.split(/[\t;,]/).map(x => x.trim()); if (partes.length < 2 || !partes[0]) return;
+      const id = mapa.get(partes[0].toLowerCase()); const c = Number(partes[1].replace("$", "").replace(",", "."));
+      if (id !== undefined && Number.isFinite(c) && c >= 0) { nuevo[id] = String(c); ok++; } else fallo++;
+    });
+    setEdits(nuevo); setPegar(""); setVerPegar(false);
+    showToast(`${ok} costo(s) listos para guardar${fallo ? ` · ${fallo} línea(s) no se reconocieron` : ""}`);
+  };
+  const guardar = async () => {
+    setGuardando(true);
+    try {
+      const items = Object.entries(edits).map(([id, v]) => ({ producto_id: Number(id), costo: String(v).trim() === "" ? null : Number(String(v).replace(",", ".")) }));
+      if (items.some(i => i.costo !== null && !(i.costo >= 0))) throw new Error("Hay un costo que no es un número válido");
+      await finRpc("fin_costos_guardar", { p_items: items });
+      await finCargarCostos(); setEdits({}); setVer(v => v + 1); onGuardado && onGuardado();
+      showToast("Costos guardados");
+    } catch (e) { showToast("No se pudo guardar: " + String(e.message || e).slice(0, 140)); }
+    setGuardando(false);
+  };
+  if (error) return <AvisoFin malo>No se pudieron cargar los costos: {error}</AvisoFin>;
+  if (!listo) return <div style={{ padding: "50px 0", textAlign: "center", color: MT.texto2 }}>Cargando costos…</div>;
+  return (
+    <div>
+      <div className="met-aviso" style={{ background: "#EEF6FF", borderColor: "#BBD7F5", color: "#1D4F86" }}>
+        Costo de <b>cada pieza</b> (lo que te cuesta a ti, por unidad). Son <b>privados</b>: se guardan en una tabla cerrada que ni los clientes ni tus operadores pueden leer. Se traen <b>solos desde Odoo cada hora</b> (solo lectura: la web nunca cambia nada en Odoo); si escribes uno a mano, ese manda y Odoo no lo pisa (salvo que cambies el modo a “Odoo manda”). Los que vienen de Odoo se mantienen al día solos.
+      </div>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginTop: 10, fontSize: 12.5, color: MT.texto2 }}>
+        <button className="met-chip on" onClick={traerOdoo} disabled={sincro} style={{ opacity: sincro ? 0.6 : 1 }}>{sincro ? "Trayendo de Odoo…" : "Traer costos de Odoo ahora"}</button>
+        {cfg && cfg.costos_odoo_ultima
+          ? <span>Última vez: {new Date(cfg.costos_odoo_ultima).toLocaleString("es-PA", { timeZone: "America/Panama", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}{cfg.costos_odoo_resumen ? ` · ${cfg.costos_odoo_resumen.nuevos} nuevos, ${cfg.costos_odoo_resumen.actualizados} actualizados, ${cfg.costos_odoo_resumen.sin_costo_en_odoo} sin costo en Odoo` : ""}</span>
+          : <span>Aún no se ha traído ninguno.</span>}
+        {cfg && cfg.costos_odoo_modo !== "solo_vacios" && <span style={{ color: MT.malo }}>Modo: {cfg.costos_odoo_modo === "siempre" ? "Odoo manda" : "apagado"} (se cambia en Ajustes y control)</span>}
+      </div>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", margin: "12px 0" }}>
+        <input style={{ ...inpF, minWidth: 230 }} placeholder="Buscar por referencia o nombre…" value={buscar} onChange={e => { setBuscar(e.target.value); setLimite(80); }} />
+        {[["sin", `Sin costo (${sinCosto})`], ["todos", "Todos"]].map(([k, l]) => <button key={k} className={"met-chip" + (solo === k ? " on" : "")} onClick={() => { setSolo(k); setLimite(80); }}>{l}</button>)}
+        <button className="met-chip" onClick={() => setVerPegar(v => !v)}>Pegar desde Excel</button>
+        <span style={{ flex: 1 }} />
+        <button className="met-chip on" disabled={!cambios || guardando} style={{ opacity: !cambios || guardando ? 0.5 : 1 }} onClick={guardar}>{guardando ? "Guardando…" : `Guardar ${cambios || ""} cambio(s)`}</button>
+        {cambios > 0 && <button className="met-chip" onClick={() => setEdits({})}>Descartar</button>}
+      </div>
+      {verPegar && (
+        <div className="met-card" style={{ marginBottom: 12 }}>
+          <div className="met-lbl" style={{ marginBottom: 6 }}>Una línea por producto: referencia, un espacio de tabulación (o coma) y el costo por pieza</div>
+          <textarea style={{ ...inpF, width: "100%", boxSizing: "border-box", minHeight: 110, fontFamily: "ui-monospace,monospace" }} placeholder={"99140\t2.15\n99141,3.40"} value={pegar} onChange={e => setPegar(e.target.value)} />
+          <div style={{ marginTop: 8 }}><button className="met-chip on" onClick={aplicarPegado} disabled={!pegar.trim()}>Cargar a la lista</button> <span style={{ fontSize: 12, color: MT.suave }}>Revisa la lista y toca “Guardar” para confirmar.</span></div>
+        </div>
+      )}
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="met-tabla">
+          <thead><tr>{["Referencia", "Producto", "Precio pieza", "Costo por pieza", "Margen"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+          <tbody>
+            {filas.length === 0 && <tr><td colSpan={5} style={{ padding: 18, color: MT.texto2 }}>{solo === "sin" ? "¡Todos los productos activos tienen costo!" : "Nada que mostrar."}</td></tr>}
+            {filas.slice(0, limite).map(p => {
+              const v = valor(p); const c = Number(String(v).replace(",", ".")); const pr = Number(p.precio_pieza) || 0;
+              const mg = v !== "" && Number.isFinite(c) && pr > 0 ? ((pr - c) / pr) * 100 : null;
+              return (
+                <tr key={p.id} style={edits[p.id] !== undefined ? { background: "#FFF8E5" } : undefined}>
+                  <td>{p.referencia || "—"}</td><td>{p.nombre}</td><td>{pr > 0 ? usdM(pr) : "—"}</td>
+                  <td><input style={{ ...inpF, width: 96 }} inputMode="decimal" placeholder="0.00" value={v} onChange={e => setEdits({ ...edits, [p.id]: e.target.value.replace(",", ".") })} />{edits[p.id] === undefined && COSTOS_ORIGEN.get(p.id) === "odoo" && <span style={{ marginLeft: 6, fontSize: 11, color: MT.suave }}>de Odoo</span>}</td>
+                  <td><b style={{ color: mg === null ? MT.suave : mg < 0 ? MT.malo : mg < 20 ? "#8A5A00" : MT.bueno }}>{mg === null ? "—" : pctM(mg, 0)}</b></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {filas.length > limite && <div style={{ marginTop: 10 }}><button className="met-chip" onClick={() => setLimite(l => l + 120)}>Mostrar más ({filas.length - limite} restantes)</button></div>}
+    </div>
+  );
+}
+
+// ── Por cobrar y por pagar ──
+// ── Facturas de proveedores que vienen de Odoo (solo lectura) y cuánto tiempo queda para pagarlas ──
+// La función facturas-proveedor lee las facturas confirmadas en Odoo cada 15 minutos. Cuando una vence manda un correo, y otro cada mes mientras siga sin pagarse.
+function FacturasProveedorOdoo({ fp }) {
+  const { showToast } = useApp();
+  const { datos: d, error, cargando, recargar } = fp;
+  const [ocupado, setOcupado] = useState("");
+  const llamar = async (accion) => {
+    await sb.ensureFreshToken();
+    const r = await fetch(`${SUPABASE_URL}/functions/v1/facturas-proveedor`, { method: "POST", headers: sb.functionHeaders(), body: JSON.stringify({ accion }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.motivo || j.detalle || j.error || "Error");
+    return j;
+  };
+  const actualizar = async () => { setOcupado("sync"); try { await llamar("sync"); showToast("Facturas actualizadas desde Odoo"); recargar(); } catch (e) { showToast("Odoo: " + String(e.message || e).slice(0, 140)); } setOcupado(""); };
+  const prueba = async () => { setOcupado("prueba"); try { await llamar("prueba"); showToast("Correo de prueba enviado"); } catch (e) { showToast("No se pudo enviar: " + String(e.message || e).slice(0, 140)); } setOcupado(""); };
+  const lista = (d && d.facturas) || [];
+  const total = lista.reduce((s, f) => s + nF(f.saldo), 0);
+  const vencido = lista.filter(f => f.dias !== null && f.dias < 0).reduce((s, f) => s + nF(f.saldo), 0);
+  const estado = (f) => {
+    if (f.dias === null || f.dias === undefined) return ["Sin fecha de vencimiento", MT.suave];
+    if (f.dias < 0) return [`Vencida hace ${-f.dias} día${f.dias === -1 ? "" : "s"}`, MT.malo];
+    if (f.dias === 0) return ["Vence hoy", MT.malo];
+    if (f.dias <= 15) return [`Quedan ${f.dias} día${f.dias === 1 ? "" : "s"}`, "#8A5A00"];
+    return [`Quedan ${f.dias} días`, MT.bueno];
+  };
+  const fmtF = (iso) => iso ? `${String(iso).slice(8, 10)}/${String(iso).slice(5, 7)}/${String(iso).slice(0, 4)}` : "—";
+  return (
+    <div className="met-card" style={{ marginTop: 14 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "flex-start" }}>
+        <div style={{ flex: 1, minWidth: 240 }}>
+          <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 4 }}>Facturas de proveedores en Odoo</div>
+          <div style={{ fontSize: 12.5, color: MT.texto2, lineHeight: 1.6 }}>
+            Son las facturas de compra confirmadas en Odoo que aún no has pagado. Se actualizan solas cada 15 minutos{d && d.ultima_sync ? ` (última: ${haceCuanto(d.ultima_sync)})` : ""}. Te llega un correo el día que vence una factura y otro cada mes mientras siga sin pagarse. Cuando la pagues en Odoo (Registrar pago), desaparece de aquí y dejan de llegar avisos.
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button className="met-chip on" disabled={!!ocupado} style={{ opacity: ocupado ? 0.5 : 1 }} onClick={actualizar}>{ocupado === "sync" ? "Leyendo Odoo…" : "Actualizar desde Odoo"}</button>
+          <button className="met-chip" disabled={!!ocupado} style={{ opacity: ocupado ? 0.5 : 1 }} onClick={prueba} title="Te manda un correo con tus facturas sin pagar para ver cómo se ve el recordatorio">{ocupado === "prueba" ? "Enviando…" : "Enviarme un correo de prueba"}</button>
+        </div>
+      </div>
+      {error && <AvisoFin malo>{error}</AvisoFin>}
+      {!d && !error && <div style={{ fontSize: 12.5, color: MT.texto2, marginTop: 10 }}>Cargando facturas…</div>}
+      {d && lista.length === 0 && <div style={{ fontSize: 13, color: MT.texto2, marginTop: 12 }}>{d.hay_datos ? "No tienes facturas de proveedor pendientes de pago en Odoo." : "Todavía no hay facturas de proveedor en Odoo. Cuando confirmes una (Compras → orden → Crear factura → Confirmar), aparece aquí en unos minutos."}</div>}
+      {lista.length > 0 && <>
+        <div style={{ fontSize: 13, color: MT.texto2, marginTop: 12 }}>Total en facturas de Odoo: <b style={{ color: MT.texto }}>{usdM(total, 2)}</b>{vencido > 0 ? <> · <b style={{ color: MT.malo }}>{usdM(vencido, 2)} vencido</b></> : null}. Ya está sumado en “Total que debes”, en Resumen y en el flujo de caja.</div>
+        <div style={{ overflowX: "auto", marginTop: 10, opacity: cargando ? 0.7 : 1 }}>
+          <table className="met-tabla" style={{ minWidth: 640 }}>
+            <thead><tr><th style={{ textAlign: "left" }}>Proveedor</th><th style={{ textAlign: "left" }}>Factura</th><th>Vence</th><th>Debes</th><th style={{ textAlign: "left" }}>Tiempo para pagar</th></tr></thead>
+            <tbody>
+              {lista.map(f => { const [txt, col] = estado(f); return (
+                <tr key={f.id}>
+                  <td style={{ textAlign: "left", fontWeight: 700 }}>{f.proveedor}</td>
+                  <td style={{ textAlign: "left", fontSize: 12.5 }}>{f.nombre}{f.origen ? <span style={{ color: MT.suave }}> · orden {f.origen}</span> : null}</td>
+                  <td style={{ whiteSpace: "nowrap" }}>{fmtF(f.vence)}</td>
+                  <td style={{ fontWeight: 800 }}>{usdM(f.saldo, 2)}{nF(f.saldo) < nF(f.total) - 0.005 ? <div style={{ fontSize: 11, color: MT.suave, fontWeight: 400 }}>de {usdM(f.total, 2)}</div> : null}</td>
+                  <td style={{ textAlign: "left", whiteSpace: "nowrap", fontWeight: 700, color: col }}>{txt}{f.avisos > 0 ? <div style={{ fontSize: 11, color: MT.suave, fontWeight: 400 }}>{f.avisos} aviso{f.avisos === 1 ? "" : "s"} enviado{f.avisos === 1 ? "" : "s"} por correo</div> : null}</td>
+                </tr>); })}
+            </tbody>
+          </table>
+        </div>
+      </>}
+    </div>
+  );
+}
+
+function FinCuentas() {
+  const { showToast } = useApp();
+  const [tipo, setTipo] = useState("cobrar");
+  const { datos: docs, error, cargando, recargar } = useFinDatos("fin_docs_listar", { p_tipo: tipo }, [tipo]);
+  const fp = useFinDatos("fin_facturas_prov", {}, []);
+  const [provs, setProvs] = useState([]);
+  const vacio = { contraparte: "", monto: "", fecha: fechaPanama(), vence: "", descripcion: "", proveedor_id: "" };
+  const [f, setF] = useState(vacio);
+  const [abonando, setAbonando] = useState(null); // id del documento
+  const [ab, setAb] = useState({ monto: "", metodo: "efectivo", fecha: fechaPanama(), nota: "" });
+  useEffect(() => { sb.get("proveedores", "?select=id,nombre&order=nombre").then(p => setProvs(p || [])).catch(() => {}); }, []);
+  const crear = async () => {
+    try { await finRpc("fin_doc_guardar", { p: { ...f, tipo } }); showToast("Registrado"); setF(vacio); recargar(); }
+    catch (e) { showToast("No se pudo guardar: " + String(e.message || e).slice(0, 140)); }
+  };
+  const abonar = async (d) => {
+    try { await finRpc("fin_abono_registrar", { p_documento: d.id, p_fecha: ab.fecha, p_monto: Number(ab.monto), p_metodo: ab.metodo, p_nota: ab.nota }); showToast(tipo === "cobrar" ? "Cobro registrado" : "Pago registrado"); setAbonando(null); setAb({ monto: "", metodo: "efectivo", fecha: fechaPanama(), nota: "" }); recargar(); }
+    catch (e) { showToast("No se pudo registrar: " + String(e.message || e).slice(0, 140)); }
+  };
+  const anular = async (d) => {
+    if (!confirm(`¿Anular el registro de ${d.contraparte} por ${usdM(d.monto)}?`)) return;
+    try { await finRpc("fin_doc_anular", { p_id: d.id }); showToast("Anulado"); recargar(); }
+    catch (e) { showToast("No se pudo anular: " + String(e.message || e).slice(0, 140)); }
+  };
+  const vivos = (docs || []).filter(d => !d.anulado);
+  const esCobrar = tipo === "cobrar";
+  // Lo que debes incluye las facturas de proveedor confirmadas en Odoo
+  const odooF = (!esCobrar && fp.datos && fp.datos.facturas) || [];
+  const odooTotal = odooF.reduce((s, f) => s + nF(f.saldo), 0);
+  const odooVenc = odooF.filter(f => f.dias !== null && f.dias < 0).reduce((s, f) => s + nF(f.saldo), 0);
+  const pendiente = vivos.reduce((s, d) => s + Math.max(0, Number(d.saldo)), 0) + odooTotal;
+  const venc = vivos.filter(d => d.estado === "vencido").reduce((s, d) => s + Number(d.saldo), 0) + odooVenc;
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "14px 0" }}>
+        <button className={"met-chip" + (esCobrar ? " on" : "")} onClick={() => setTipo("cobrar")}>Por cobrar (te deben)</button>
+        <button className={"met-chip" + (!esCobrar ? " on" : "")} onClick={() => setTipo("pagar")}>Por pagar (debes)</button>
+      </div>
+      <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))" }}>
+        <Kpi etiqueta={esCobrar ? "Total que te deben" : "Total que debes"} grande acento pie={!esCobrar && odooTotal > 0 ? <div style={{ fontSize: 12, color: MT.suave }}>{usdM(odooTotal, 2)} son facturas de Odoo</div> : undefined}><Cifra valor={pendiente} f={(v) => usdM(v, 0)} /></Kpi>
+        <Kpi etiqueta="De eso, ya vencido"><span style={{ color: venc > 0 ? MT.malo : MT.texto }}><Cifra valor={venc} f={(v) => usdM(v, 0)} /></span></Kpi>
+      </div>
+      {!esCobrar && <FacturasProveedorOdoo fp={fp} />}
+      <div className="met-card" style={{ marginTop: 14 }}>
+        <div className="met-lbl" style={{ marginBottom: 10 }}>{esCobrar ? "Anotar una venta a crédito" : "Anotar una deuda con un proveedor"}</div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+          {esCobrar
+            ? <div><label style={lblF}>Cliente</label><input style={{ ...inpF, minWidth: 170 }} value={f.contraparte} onChange={e => setF({ ...f, contraparte: e.target.value })} placeholder="Nombre del cliente" /></div>
+            : <div><label style={lblF}>Proveedor</label>
+              <select style={{ ...inpF, minWidth: 170 }} value={f.proveedor_id} onChange={e => { const p = provs.find(x => String(x.id) === e.target.value); setF({ ...f, proveedor_id: e.target.value, contraparte: p ? p.nombre : f.contraparte }); }}><option value="">Otro / escribir abajo…</option>{provs.map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}</select>
+              {!f.proveedor_id && <input style={{ ...inpF, marginTop: 6, width: "100%", boxSizing: "border-box" }} value={f.contraparte} onChange={e => setF({ ...f, contraparte: e.target.value })} placeholder="Nombre" />}</div>}
+          <div><label style={lblF}>Monto ($)</label><input style={{ ...inpF, width: 100 }} inputMode="decimal" value={f.monto} onChange={e => setF({ ...f, monto: e.target.value.replace(",", ".") })} placeholder="0.00" /></div>
+          <div><label style={lblF}>Fecha</label><input type="date" style={inpF} value={f.fecha} onChange={e => setF({ ...f, fecha: e.target.value })} /></div>
+          <div><label style={lblF}>Vence</label><input type="date" style={inpF} value={f.vence} min={f.fecha} onChange={e => setF({ ...f, vence: e.target.value })} /></div>
+          <div style={{ flex: 1, minWidth: 160 }}><label style={lblF}>Detalle</label><input style={{ ...inpF, width: "100%", boxSizing: "border-box" }} value={f.descripcion} onChange={e => setF({ ...f, descripcion: e.target.value })} placeholder="ej. Factura 1234" /></div>
+          <button className="met-chip on" disabled={!f.contraparte.trim() || !(Number(f.monto) > 0)} style={{ opacity: !f.contraparte.trim() || !(Number(f.monto) > 0) ? 0.5 : 1 }} onClick={crear}>Registrar</button>
+        </div>
+      </div>
+      {error && <AvisoFin malo>{error}</AvisoFin>}
+      <div className="met-sec">{esCobrar ? "Cuentas por cobrar" : "Cuentas por pagar"}</div>
+      <div style={{ display: "grid", gap: 10, opacity: cargando ? 0.7 : 1 }}>
+        {vivos.length === 0 && <div className="met-card" style={{ color: MT.texto2, fontSize: 13 }}>{esCobrar ? "Nadie te debe nada registrado." : "No tienes deudas registradas con proveedores."}</div>}
+        {vivos.map(d => {
+          const [lab, col] = ESTADO_DOC[d.estado] || ESTADO_DOC.pendiente;
+          return (
+            <div key={d.id} className="met-card" style={{ padding: 14 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                <div><b>{d.contraparte}</b> <span style={{ color: MT.suave, fontSize: 12.5 }}>· {d.fecha}{d.vence ? ` · vence ${d.vence}` : ""}{d.descripcion ? ` · ${d.descripcion}` : ""}</span></div>
+                <div style={{ textAlign: "right" }}><b style={{ fontSize: 16 }}>{usdM(d.saldo)}</b> <span style={{ fontSize: 12, color: MT.suave }}>de {usdM(d.monto)}</span> <span style={{ fontSize: 12, fontWeight: 700, color: col, marginLeft: 6 }}>{lab}</span></div>
+              </div>
+              {d.abonos.length > 0 && <div style={{ fontSize: 12, color: MT.texto2, marginTop: 6 }}>{d.abonos.map(a => <span key={a.id} style={{ marginRight: 12 }}>{a.fecha}: {usdM(a.monto)}{a.nota ? ` (${a.nota})` : ""}</span>)}</div>}
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8, alignItems: "flex-end" }}>
+                {Number(d.saldo) > 0 && abonando !== d.id && <button className="met-chip" style={{ padding: "4px 12px", fontSize: 12 }} onClick={() => { setAbonando(d.id); setAb({ ...ab, monto: String(d.saldo) }); }}>{esCobrar ? "Registrar cobro" : "Registrar pago"}</button>}
+                <button className="met-chip" style={{ padding: "4px 12px", fontSize: 12 }} onClick={() => anular(d)}>Anular</button>
+              </div>
+              {abonando === d.id && (
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end", marginTop: 10, paddingTop: 10, borderTop: `1px solid ${MT.rejilla}` }}>
+                  <div><label style={lblF}>Monto ($)</label><input style={{ ...inpF, width: 100 }} inputMode="decimal" value={ab.monto} onChange={e => setAb({ ...ab, monto: e.target.value.replace(",", ".") })} /></div>
+                  <div><label style={lblF}>Fecha</label><input type="date" style={inpF} value={ab.fecha} onChange={e => setAb({ ...ab, fecha: e.target.value })} /></div>
+                  <div><label style={lblF}>Método</label><select style={inpF} value={ab.metodo} onChange={e => setAb({ ...ab, metodo: e.target.value })}>{METODOS_ABONO.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+                  <div><label style={lblF}>Nota</label><input style={{ ...inpF, width: 150 }} value={ab.nota} onChange={e => setAb({ ...ab, nota: e.target.value })} /></div>
+                  <button className="met-chip on" disabled={!(Number(ab.monto) > 0)} onClick={() => abonar(d)}>Confirmar</button>
+                  <button className="met-chip" onClick={() => setAbonando(null)}>Cancelar</button>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ── Ajustes, cierre de meses y bitácora ──
+const TABLA_BIT = { fin_gastos: "Gasto", fin_costos_producto: "Costo de producto", fin_documentos: "Cuenta por cobrar/pagar", fin_abonos: "Cobro o pago", fin_config: "Ajustes", fin_periodos_cerrados: "Cierre de mes", fin_categorias_gasto: "Categoría de gasto", fin_comisiones_guia: "Comisión de guía" };
+const ACCION_BIT = { INSERT: "Creó", UPDATE: "Cambió", DELETE: "Borró" };
+function resumenBit(b) {
+  const d = b.despues || b.antes || {}; const p = [];
+  if (d.monto !== undefined) p.push(usdM(d.monto));
+  if (d.costo !== undefined) p.push("costo " + usdM(d.costo, 2));
+  if (d.producto_id !== undefined) p.push("producto " + d.producto_id);
+  if (d.contraparte) p.push(d.contraparte);
+  if (d.descripcion) p.push(String(d.descripcion).slice(0, 40));
+  if (d.mes) p.push(String(d.mes).slice(0, 7));
+  if (d.anulado === true && b.accion === "UPDATE") p.push("anulado");
+  return p.join(" · ");
+}
+function FinControl() {
+  const { showToast } = useApp();
+  const cfg = useFinDatos("fin_config_leer", {}, []);
+  const per = useFinDatos("fin_periodos_listar", {}, []);
+  const bit = useFinDatos("fin_bitacora_listar", { p_limite: 120 }, []);
+  const [c, setC] = useState(null);
+  useEffect(() => { if (cfg.datos && !c) setC({ saldo_inicial: String(cfg.datos.saldo_inicial ?? 0), fecha_saldo: cfg.datos.fecha_saldo || "", comision_tarjeta_pct: cfg.datos.comision_tarjeta_pct ?? "", comision_yappy_pct: cfg.datos.comision_yappy_pct ?? "", costos_odoo_modo: cfg.datos.costos_odoo_modo || "solo_vacios" }); }, [cfg.datos]);
+  const guardar = async () => {
+    try { await finRpc("fin_config_guardar", { p: c }); showToast("Ajustes guardados"); cfg.recargar(); bit.recargar(); }
+    catch (e) { showToast("No se pudo guardar: " + String(e.message || e).slice(0, 140)); }
+  };
+  const mesAnterior = (() => { const [a, m] = fechaPanama().split("-").map(Number); const d = new Date(Date.UTC(a, m - 2, 1)); return d.toISOString().slice(0, 10); })();
+  const cerrados = per.datos || [];
+  const accion = async (fn, mes, ok) => {
+    try { await finRpc(fn, { p_mes: mes }); showToast(ok); per.recargar(); bit.recargar(); }
+    catch (e) { showToast("No se pudo: " + String(e.message || e).slice(0, 140)); }
+  };
+  return (
+    <div>
+      <div className="met-sec">Ajustes</div>
+      <div className="met-card">
+        {!c ? <div style={{ color: MT.texto2, fontSize: 13 }}>{cfg.error || "Cargando…"}</div> : (
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
+            <div><label style={lblF}>Dinero en caja y bancos ($)</label><input style={{ ...inpF, width: 130 }} inputMode="decimal" value={c.saldo_inicial} onChange={e => setC({ ...c, saldo_inicial: e.target.value.replace(",", ".") })} /></div>
+            <div><label style={lblF}>… al día</label><input type="date" style={inpF} value={c.fecha_saldo} max={fechaPanama()} onChange={e => setC({ ...c, fecha_saldo: e.target.value })} /></div>
+            <div><label style={lblF}>Comisión de tarjeta (%)</label><input style={{ ...inpF, width: 90 }} inputMode="decimal" placeholder="ej. 3.5" value={c.comision_tarjeta_pct} onChange={e => setC({ ...c, comision_tarjeta_pct: e.target.value.replace(",", ".") })} /></div>
+            <div><label style={lblF}>Comisión de Yappy (%)</label><input style={{ ...inpF, width: 90 }} inputMode="decimal" placeholder="ej. 1" value={c.comision_yappy_pct} onChange={e => setC({ ...c, comision_yappy_pct: e.target.value.replace(",", ".") })} /></div>
+            <div style={{ flexBasis: "100%" }}><label style={lblF}>Costos de productos desde Odoo (cada hora)</label>
+              <select style={{ ...inpF, width: "100%", maxWidth: 520 }} value={c.costos_odoo_modo} onChange={e => setC({ ...c, costos_odoo_modo: e.target.value })}>{MODOS_ODOO.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+            <button className="met-chip on" onClick={guardar}>Guardar ajustes</button>
+          </div>
+        )}
+        <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.5 }}>El saldo y su fecha sirven para estimar cuánto dinero deberías tener hoy. Las comisiones se descuentan de la ganancia según lo cobrado por tarjeta y Yappy. Pregunta a tu banco el % exacto.</div>
+      </div>
+
+      <div className="met-sec">Cierre de meses</div>
+      <div className="met-card">
+        <div style={{ fontSize: 13, color: MT.texto2, lineHeight: 1.55, marginBottom: 10 }}>Cuando un mes ya está revisado, ciérralo: nadie podrá agregar, editar ni anular gastos o pagos de ese mes (tampoco tú) hasta que lo vuelvas a abrir. Así los números de meses pasados no cambian por accidente.</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          {!cerrados.some(x => x.mes === mesAnterior.slice(0, 7)) && <button className="met-chip on" onClick={() => accion("fin_periodo_cerrar", mesAnterior, "Mes cerrado")}>Cerrar {mesAnterior.slice(0, 7)}</button>}
+          {cerrados.map(x => <span key={x.mes} className="met-chip" style={{ display: "inline-flex", gap: 8, alignItems: "center", cursor: "default" }}>{x.mes} cerrado <button className="met-info" title="Abrir de nuevo" aria-label={`Abrir ${x.mes}`} onClick={() => accion("fin_periodo_abrir", x.mes + "-01", "Mes abierto")}>↺</button></span>)}
+          {cerrados.length === 0 && mesAnterior && <span style={{ fontSize: 12.5, color: MT.suave }}>Aún no has cerrado ningún mes.</span>}
+        </div>
+      </div>
+
+      <div className="met-sec">Bitácora: quién cambió qué y cuándo</div>
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="met-tabla">
+          <thead><tr>{["Cuándo", "Quién", "Qué", "Detalle"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+          <tbody>
+            {(bit.datos || []).length === 0 && <tr><td colSpan={4} style={{ padding: 18, color: MT.texto2 }}>{bit.error || "Aún no hay movimientos."}</td></tr>}
+            {(bit.datos || []).map(b => <tr key={b.id}><td style={{ whiteSpace: "nowrap" }}>{new Date(b.at).toLocaleString("es-PA", { timeZone: "America/Panama", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</td><td>{b.usuario || "sistema"}</td><td>{ACCION_BIT[b.accion] || b.accion} · {TABLA_BIT[b.tabla] || b.tabla}</td><td>{resumenBit(b)}</td></tr>)}
+          </tbody>
+        </table>
+      </div>
+      <div className="met-card" style={{ marginTop: 18 }}>
+        <div className="met-lbl" style={{ marginBottom: 6 }}>Conexión con Odoo</div>
+        <div style={{ fontSize: 13, color: MT.texto2, lineHeight: 1.6 }}>Los costos de tus productos ya se traen solos desde Odoo (solo lectura). Mientras tu contabilidad en Odoo no esté lista, los gastos y deudas se llevan aquí; cuando Odoo sea tu libro oficial se pueden conectar o importar para no duplicar el trabajo (cada gasto y cuenta ya trae un campo reservado para enlazarse con Odoo). Cuando tengas Odoo listo, cambia el modo a “Odoo manda”.</div>
+      </div>
+    </div>
+  );
+}
+
+// ═══════════ EVOLUCIÓN EN EL TIEMPO: flujo de caja y estado de resultados (día / mes / año) — SOLO DUEÑO ═══════════
+// Todo viene de la función fin_evolucion del servidor (vuelve a comprobar que quien pregunta es el dueño). Usa las mismas
+// reglas que "Resumen" (mismas ventas, costos, gastos y compras), solo que repartidas por día, mes o año.
+const EVO_GRANS = [["dia", "Por día"], ["mes", "Por mes"], ["anio", "Por año"]];
+const EVO_VENTANAS = { dia: [[30, "30 días"], [60, "60 días"], [90, "90 días"]], mes: [[6, "6 meses"], [12, "12 meses"], ["todo", "Todo"]], anio: [] };
+const EVO_INICIO = "2024-01-01";
+const evoDesde = (gran, vent, hoy) => {
+  if (gran === "dia") return sumarDiasISO(hoy, -(Number(vent) - 1));
+  if (gran === "mes" && vent !== "todo") { const [y, m] = hoy.split("-").map(Number); const t = y * 12 + (m - 1) - (Number(vent) - 1); return `${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, "0")}-01`; }
+  return EVO_INICIO;
+};
+const evoEjeX = (k, gran) => gran === "dia" ? fechaCortaM(k) : gran === "mes" ? `${mesCortoM(k)} ${String(k).slice(2, 4)}` : String(k);
+const evoTabla = (k, gran) => gran === "dia" ? `${fechaCortaM(k)} ${String(k).slice(0, 4)}` : gran === "mes" ? `${mesCortoM(k)} ${String(k).slice(0, 4)}` : String(k);
+const evoSuma = (filas, k) => filas.reduce((a, f) => a + nF(f[k]), 0);
+const fmtEje = (v) => (v < 0 ? "−" : "") + usdCorto(Math.abs(v));
+
+// Barras (verde si suben, naranja si bajan) o línea que SÍ admiten valores negativos
+function GraficaNegativos({ etiquetas, valores, tipo = "barras", color = MT.rojo, formato = (v) => signoUsd(v, 0), formatoEje = fmtEje, nombre, descripcion, etiquetaX, alto = 230, area = false }) {
+  const caja = useRef(null); const ancho = useAncho(caja);
+  const [hov, setHov] = useState(null);
+  const W = ancho || 600, H = alto, M = { l: 54, r: 14, t: 14, b: 26 };
+  const n = etiquetas.length;
+  const vs = valores.map(v => (v === null || v === undefined ? null : Number(v)));
+  const ok = vs.filter(v => v !== null);
+  const mx = Math.max(0, ...ok), mn = Math.min(0, ...ok);
+  const { ticks } = escalaBonita(Math.max(mx, -mn));
+  const paso = ticks.length > 1 ? ticks[1] - ticks[0] : 1;
+  const hi = mx > 0 ? Math.ceil(mx / paso) * paso : 0;
+  const lo = mn < 0 ? -Math.ceil(-mn / paso) * paso : 0;
+  const rango = (hi - lo) || 1;
+  const py = (v) => M.t + (1 - (v - lo) / rango) * (H - M.t - M.b);
+  const marcas = []; for (let v = lo; v <= hi + 1e-9; v += paso) marcas.push(Math.round(v * 1e6) / 1e6);
+  const banda = (W - M.l - M.r) / Math.max(1, n);
+  const px = (i) => tipo === "linea" ? M.l + (n <= 1 ? (W - M.l - M.r) / 2 : (i * (W - M.l - M.r)) / (n - 1)) : M.l + i * banda + banda / 2;
+  const grosor = Math.max(4, Math.min(28, banda * 0.7));
+  const salto = Math.max(1, Math.ceil(n / Math.max(2, Math.floor((W - M.l - M.r) / 64))));
+  const mover = (e) => {
+    const r = caja.current.getBoundingClientRect(); const x = e.clientX - r.left;
+    let mejor = 0, dm = 1e9; for (let i = 0; i < n; i++) { const dd = Math.abs(px(i) - x); if (dd < dm) { dm = dd; mejor = i; } }
+    setHov(mejor);
+  };
+  let trazo = "", abre = false;
+  if (tipo === "linea") vs.forEach((v, i) => { if (v === null) { abre = false; return; } trazo += (abre ? "L" : "M") + px(i).toFixed(1) + " " + py(v).toFixed(1) + " "; abre = true; });
+  const ult = (() => { let u = -1; vs.forEach((v, i) => { if (v !== null) u = i; }); return u; })();
+  return (
+    <div>
+      <div ref={caja} style={{ position: "relative", width: "100%", height: H }} onPointerMove={mover} onPointerLeave={() => setHov(null)}>
+        {ancho > 0 && (
+          <svg width={W} height={H} role="img" aria-label={descripcion} style={{ display: "block", overflow: "visible" }}>
+            {marcas.map(t => <g key={t}><line x1={M.l} x2={W - M.r} y1={py(t)} y2={py(t)} stroke={t === 0 ? MT.eje : MT.rejilla} strokeWidth="1" /><text x={M.l - 8} y={py(t) + 4} textAnchor="end" fontSize="11" fill={MT.suave}>{formatoEje(t)}</text></g>)}
+            {etiquetas.map((e, i) => ((i % salto === 0 && (n - 1 - i >= salto * 0.6 || i === n - 1)) || i === n - 1) && <text key={i} x={px(i)} y={H - 6} textAnchor={tipo === "linea" && i === 0 ? "start" : tipo === "linea" && i === n - 1 ? "end" : "middle"} fontSize="11" fill={hov === i ? MT.texto : MT.suave}>{etiquetaX ? etiquetaX(e) : e}</text>)}
+            {tipo === "barras" && vs.map((v, i) => {
+              if (v === null || v === 0) return null;
+              const y0 = py(0), y1 = py(v);
+              return <rect key={i} x={px(i) - grosor / 2} y={Math.min(y0, y1)} width={grosor} height={Math.max(1, Math.abs(y1 - y0))} rx={Math.min(3, grosor / 2)} fill={v >= 0 ? MT.bueno : MT.malo} opacity={hov === null || hov === i ? 1 : 0.45} />;
+            })}
+            {tipo === "linea" && <>
+              {area && trazo && <path d={`${trazo} L${px(ult).toFixed(1)} ${py(0).toFixed(1)} L${px(vs.findIndex(v => v !== null)).toFixed(1)} ${py(0).toFixed(1)} Z`} fill={color} opacity="0.10" stroke="none" />}
+              <path d={trazo.trim()} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ filter: `drop-shadow(0 0 4px ${color}55)` }} />
+              {ult >= 0 && hov === null && <circle cx={px(ult)} cy={py(vs[ult])} r="4.5" fill={color} stroke={MT.tarjeta} strokeWidth="2" />}
+              {hov !== null && vs[hov] !== null && <><line x1={px(hov)} x2={px(hov)} y1={M.t} y2={H - M.b} stroke={MT.eje} strokeWidth="1" /><circle cx={px(hov)} cy={py(vs[hov])} r="5" fill={color} stroke={MT.tarjeta} strokeWidth="2" /></>}
+            </>}
+          </svg>
+        )}
+        {hov !== null && <Tooltip x={px(hov)} y={M.t + 6} ancho={W} titulo={etiquetaX ? etiquetaX(etiquetas[hov]) : etiquetas[hov]}
+          filas={[{ color: tipo === "barras" ? (vs[hov] !== null && vs[hov] < 0 ? MT.malo : MT.bueno) : color, nombre: nombre || "", valor: vs[hov] === null ? "—" : formato(vs[hov]) }]} />}
+      </div>
+    </div>
+  );
+}
+
+function descargarCsvEvo(nombre, cab, filas) {
+  const csv = "\uFEFF" + [cab, ...filas].map(f => f.map(csvCelda).join(";")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `${nombre}-${fechaPanama()}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+// Estado de resultados de una fila (periodo) según el canal elegido
+// Estado de resultados de un periodo: si hay libros contables (solo "todo el negocio") se usan; si no, el sistema.
+function evoResultados(f, canal, lb) {
+  if (lb && canal === "total") return { ...lb, libros: true };
+  return { ...evoResultadosSis(f, canal), libros: false };
+}
+// Gastos operativos por categoría de un periodo, según el canal (web, tienda o todo el negocio con los compartidos)
+function evoDetSis(f, canal) {
+  const det = {};
+  (f.gastos_cat || []).forEach(x => { const v = canal === "web" ? nF(x.web) : canal === "tienda" ? nF(x.tienda) : nF(x.web) + nF(x.tienda) + nF(x.comp); if (v > 0.004) det[x.c] = Math.round(v * 100) / 100; });
+  return det;
+}
+function evoResultadosSis(f, canal) {
+  const v = (k) => (f[k] === null || f[k] === undefined ? null : Number(f[k]));
+  const det = evoDetSis(f, canal);
+  if (canal === "web") {
+    const prod = nF(f.ventas_web_prod), envio = nF(f.envio), reemb = nF(f.web_reembolsos), costo = v("costo_web");
+    const tot = prod + envio, netas = tot - reemb;
+    return { prod, envio, tot, reemb, netas, costo, bruta: costo === null ? null : netas - costo, ads: nF(f.ads), com: nF(f.comisiones_web), gastos: nF(f.op_web), neta: v("neta_web"), det };
+  }
+  if (canal === "tienda") {
+    const prod = nF(f.ventas_tienda_prod), reemb = nF(f.tienda_reembolsos), costo = v("costo_tienda");
+    const tot = prod, netas = tot - reemb;
+    return { prod, envio: 0, tot, reemb, netas, costo, bruta: costo === null ? null : netas - costo, ads: 0, com: nF(f.comisiones_tienda), gastos: nF(f.op_tienda), neta: v("neta_tienda"), det };
+  }
+  return { prod: nF(f.ventas_productos), envio: nF(f.envio), tot: nF(f.ventas_totales), reemb: nF(f.reembolsos), netas: nF(f.ventas_netas), costo: v("costo_ventas"), bruta: v("utilidad_bruta"),
+    ads: nF(f.ads), com: nF(f.comisiones), gastos: nF(f.gastos_operativos), neta: v("ganancia_neta"), det };
+}
+
+// Líneas de gasto de los libros con el nombre de la categoría equivalente en el sistema (para verlas juntas en el estado de resultados)
+const GASTO_LIBRO_A_CAT = { "gastos envios": "Envíos a clientes", "sueldos": "Planilla y salarios", "gasto alquiler": "Alquiler", "gasto alquiler bodega": "Alquiler",
+  "servicios digitales": "Herramientas y software", "material de empaque": "Empaques y materiales", "equipo de oficina": "Equipo de oficina", "gastos varios": "Otros" };
+// Libros contables corregidos (cont_datos): flujo de caja real y estado de resultados por mes. Si no se pueden leer, devuelve null y
+// las pestañas siguen mostrando solo los datos del sistema.
+function evoLibros(c) {
+  if (!c || !Array.isArray(c.flujo) || !Array.isArray(c.er)) return null;
+  const fl = {}, er = {};
+  c.flujo.forEach(([esc, m, , concepto, monto]) => { if (esc === "real") (fl[m] || (fl[m] = {}))[concepto] = Number(monto); });
+  c.er.forEach(([m, , concepto, monto]) => { (er[m] || (er[m] = {}))[erClave(concepto)] = Number(monto); });
+  const meses = Object.keys(fl).sort();
+  if (!meses.length) return null;
+  const ult = meses[meses.length - 1];
+  const [uy, um] = ult.split("-").map(Number);
+  const fecha = `${ult}-${String(new Date(Date.UTC(uy, um, 0)).getUTCDate()).padStart(2, "0")}`;
+  const saldoUlt = fl[ult]["SALDO FINAL"];
+  if (saldoUlt === undefined) return null;
+  const GASTOS = ["GASTOS VARIOS", "GASTOS DE ENVIOS", "GASTOS DE COMISIONES", "GASTOS DE EQUIPO DE OFICINA", "GASTOS DE PRODUCCIÓN DE PUBLICIDAD", "ALQUILER", "SERVICIOS DIGITALES", "SERVICIOS PROFESIONALES"];
+  return {
+    ult, ancla: { fecha, saldo: saldoUlt }, mesesEr: Object.keys(er).sort(),
+    flujoMes: (m) => {
+      const f = fl[m]; if (!f) return null;
+      const g = (k) => f[k] || 0;
+      const ventas = g("VENTAS"), otros = g("CAPITAL SOCIAL"), compras = g("COMPRA DE MERCANCIA AL CONTADO"), pagos = g("PROVEEDORES"), ads = g("GASTOS DE PUBLICIDAD"), sueldos = g("SUELDOS");
+      const gastos = GASTOS.reduce((a, k) => a + g(k), 0);
+      const entradas = ventas + otros, salidas = compras + pagos + ads + sueldos + gastos;
+      return { ventas: redC(ventas), otros: redC(otros), compras: redC(compras), pagos: redC(pagos), ads: redC(ads), sueldos: redC(sueldos), gastos: redC(gastos), entradas: redC(entradas), salidas: redC(salidas), neto: redC(entradas - salidas), saldo: f["SALDO FINAL"] === undefined ? null : Number(f["SALDO FINAL"]) };
+    },
+    erMes: (m) => {
+      const e = er[m]; if (!e || e["ingreso"] === undefined) return null;
+      const ventas = e["ingreso"], netas = e["ventas netas"] ?? ventas;
+      const costo = e["costos de ventas"] ?? null, bruta = e["utilidad bruta"] ?? null, neta = e["utilidad neta"] ?? null;
+      const ads = e["gastos de publicidad"] || 0, com = e["gasto comisiones"] || 0;
+      const gastosTot = bruta !== null && neta !== null ? bruta - neta : (e["total de gastos"] ?? 0);
+      const det = {};
+      Object.entries(GASTO_LIBRO_A_CAT).forEach(([k, n]) => { if (e[k]) det[n] = redC((det[n] || 0) + e[k]); });
+      const resto = redC(gastosTot - ads - com - Object.values(det).reduce((a, x) => a + x, 0));
+      if (Math.abs(resto) > 0.005) det["Otros"] = redC((det["Otros"] || 0) + resto);
+      return { prod: ventas, envio: 0, tot: ventas, reemb: redC(ventas - netas), netas, costo, bruta, ads, com, gastos: redC(gastosTot - ads - com), neta, det };
+    },
+  };
+}
+// Fila normalizada del flujo de caja: o viene de los libros (lb) o del sistema (f)
+function evoFlujoFila(f, lb) {
+  if (lb) return { web_ventas: 0, tienda_ventas: 0, ventas_libros: lb.ventas, otros_ing: lb.otros, entradas: lb.entradas, compras: lb.compras, pagos_prov: lb.pagos, ads: lb.ads, sueldos: lb.sueldos, gastos: lb.gastos, salidas: lb.salidas, neto: lb.neto, saldo: lb.saldo, libros: true };
+  return { web_ventas: nF(f.web_ventas), tienda_ventas: nF(f.tienda_ventas), ventas_libros: 0, otros_ing: nF(f.cobros), entradas: nF(f.entradas), compras: nF(f.compras_odoo), pagos_prov: nF(f.pagos_proveedores), ads: nF(f.ads), sueldos: 0,
+    gastos: nF(f.gastos_caja) + nF(f.web_reembolsos), salidas: nF(f.salidas), neto: nF(f.neto_caja), saldo: f.saldo_final === null || f.saldo_final === undefined ? null : Number(f.saldo_final), libros: false };
+}
+// Junta periodos mensuales en años: suma los campos indicados (los "nulos" quedan en null si algún mes no tiene dato) y toma el último valor de "ultimo"
+function evoAnual(filas, items, suma, nulos, ultimo, mapas = []) {
+  const g = new Map();
+  filas.forEach((f, i) => { const y = String(f.k).slice(0, 4); if (!g.has(y)) g.set(y, []); g.get(y).push(i); });
+  const fa = [], ia = [];
+  g.forEach((idx, y) => {
+    fa.push({ k: y, desde: filas[idx[0]].desde, hasta: filas[idx[idx.length - 1]].hasta });
+    const o = { libros: idx.some(i => items[i].libros) };
+    suma.forEach(k => { o[k] = redC(idx.reduce((a, i) => a + nF(items[i][k]), 0)); });
+    nulos.forEach(k => { o[k] = idx.some(i => items[i][k] === null || items[i][k] === undefined) ? null : redC(idx.reduce((a, i) => a + Number(items[i][k]), 0)); });
+    ultimo.forEach(k => { const v = items[idx[idx.length - 1]][k]; o[k] = v === undefined ? null : v; });
+    mapas.forEach(k => { const o2 = {}; idx.forEach(i => Object.entries(items[i][k] || {}).forEach(([n, v]) => { o2[n] = redC((o2[n] || 0) + nF(v)); })); o[k] = o2; });
+    ia.push(o);
+  });
+  return [fa, ia];
+}
+const FLUJO_SUMAS = ["web_ventas", "tienda_ventas", "ventas_libros", "otros_ing", "entradas", "compras", "pagos_prov", "ads", "sueldos", "gastos", "salidas", "neto"];
+
+function FinEvolucion({ modo, irA }) {
+  const [gran, setGran] = useState("mes");
+  const [vent, setVent] = useState({ dia: 30, mes: 12 });
+  const [canal, setCanal] = useState("total");
+  const hoy = fechaPanama();
+  // Por mes y por año se pide todo el historial mensual (así se puede mezclar con los libros y calcular el saldo); por día, solo la ventana elegida
+  const reqGran = gran === "dia" ? "dia" : "mes";
+  const reqDesde = gran === "dia" ? evoDesde("dia", vent.dia, hoy) : EVO_INICIO;
+  const { datos: d, error, cargando } = useFinDatos("fin_evolucion", { p_desde: reqDesde, p_hasta: hoy, p_gran: reqGran }, [reqDesde, hoy, reqGran]);
+  const { datos: contD, cargando: contCarga } = useFinDatos("cont_datos", {}, []);
+
+  const controles = (
+    <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", margin: "14px 0 6px" }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {EVO_GRANS.map(([k, l]) => <button key={k} className={"met-chip" + (gran === k ? " on" : "")} onClick={() => setGran(k)} aria-pressed={gran === k}>{l}</button>)}
+      </div>
+      {EVO_VENTANAS[gran].length > 0 && <><span style={{ width: 1, height: 22, background: MT.borde }} />
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {EVO_VENTANAS[gran].map(([k, l]) => <button key={String(k)} className={"met-chip" + (vent[gran] === k ? " on" : "")} onClick={() => setVent(x => ({ ...x, [gran]: k }))} aria-pressed={vent[gran] === k}>{l}</button>)}
+        </div></>}
+      <span style={{ fontSize: 12, color: MT.suave }}>Esta vista tiene su propio selector de tiempo: no usa el periodo de arriba.</span>
+    </div>
+  );
+
+  if (error) return <>{controles}<AvisoFin malo>No se pudo calcular: {error}</AvisoFin></>;
+  if (!d || (contCarga && !contD)) return <>{controles}<div style={{ padding: "50px 0", textAlign: "center", color: MT.texto2 }}>Calculando la evolución…</div></>;
+
+  // Libros contables corregidos (si no se pueden leer, todo sigue funcionando solo con el sistema)
+  const L = evoLibros(contD);
+  const usaLib = gran !== "dia" && !!L;
+  // Se quitan los periodos vacíos del principio (antes de que el negocio tuviera movimiento)
+  let filasAll = d.filas || [];
+  const ini = filasAll.findIndex(f => nF(f.entradas) !== 0 || nF(f.salidas) !== 0 || nF(f.ventas_totales) !== 0 || (usaLib && !!L.flujoMes(f.k)));
+  filasAll = ini < 0 ? [] : filasAll.slice(ini);
+  const FA = filasAll.map(f => evoFlujoFila(f, usaLib ? L.flujoMes(f.k) : null));
+  // Saldo de caja: los meses de los libros traen el suyo; después de ellos se sigue sumando lo que entra y sale según el sistema
+  if (L) {
+    let acumS = null; const sig = sumarDiasISO(L.ancla.fecha, 1);
+    filasAll.forEach((f, i) => {
+      const it = FA[i]; const dd = String(f.desde).slice(0, 10);
+      if (it.libros || dd <= L.ancla.fecha) return;
+      if (acumS === null && dd === sig) acumS = L.ancla.saldo;
+      if (acumS !== null) { acumS = redC(acumS + it.neto); if (it.saldo === null) it.saldo = acumS; else acumS = it.saldo; }
+    });
+  }
+  const RA = filasAll.map(f => evoResultados(f, canal, usaLib ? L.erMes(f.k) : null));
+  let filas = filasAll, F = FA, R = RA;
+  if (gran === "mes" && vent.mes !== "todo") { const n = Number(vent.mes); filas = filasAll.slice(-n); F = FA.slice(-n); R = RA.slice(-n); }
+  if (gran === "anio") {
+    const [fa, ia] = evoAnual(filasAll, FA, FLUJO_SUMAS, [], ["saldo"]);
+    const [, ra] = evoAnual(filasAll, RA, ["prod", "envio", "tot", "reemb", "netas", "ads", "com", "gastos"], ["costo", "bruta", "neta"], [], ["det"]);
+    filas = fa; F = ia; R = ra;
+  }
+  const hayLib = F.some(x => x.libros);
+  const enCurso = (f) => (gran === "dia" ? f.k === hoy : f.desde <= hoy && f.hasta >= hoy);
+  const ejeX = filas.map(f => f.k);
+  // En meses: el año solo en el primero y en enero, para que las etiquetas no se amontonen
+  const etqEje = (k) => (gran === "mes" ? (k === ejeX[0] || String(k).endsWith("-01") ? `${mesCortoM(k)} ${String(k).slice(2, 4)}` : mesCortoM(k)) : evoEjeX(k, gran));
+  const cob = d.cobertura || {};
+  const sinDatos = filas.length === 0;
+  const opacidad = { opacity: cargando ? 0.7 : 1, transition: "opacity .25s" };
+  const porPeriodo = gran === "dia" ? "día" : gran === "mes" ? "mes" : "año";
+
+  // ───────── FLUJO DE CAJA ─────────
+  if (modo === "flujo") {
+    const sumF = (k) => F.reduce((a, x) => a + nF(x[k]), 0);
+    const ent = sumF("entradas"), sal = sumF("salidas"), neto = ent - sal;
+    const saldoHoy = (() => { for (let i = F.length - 1; i >= 0; i--) if (F[i].saldo !== null && F[i].saldo !== undefined) return Number(F[i].saldo); return null; })();
+    const conSaldo = saldoHoy !== null;
+    let acum = 0; const acumulado = F.map(x => (acum += nF(x.neto)));
+    const lineaSaldo = conSaldo ? F.map(x => (x.saldo === null || x.saldo === undefined ? null : Number(x.saldo))) : acumulado;
+    const iMejor = F.reduce((m, x, i) => (m < 0 || nF(x.neto) > nF(F[m].neto) ? i : m), -1);
+    const iPeor = F.reduce((m, x, i) => (m < 0 || nF(x.neto) < nF(F[m].neto) ? i : m), -1);
+    const compEnt = [["Ventas web cobradas", sumF("web_ventas")], ["Ventas de la tienda física", sumF("tienda_ventas")], ...(hayLib ? [["Ventas según tus libros (web + tienda sin separar)", sumF("ventas_libros")]] : []), ["Cobros y otros ingresos (capital, cuentas por cobrar)", sumF("otros_ing")]];
+    const compSal = [["Compras de mercancía", sumF("compras")], ["Pagos a proveedores", sumF("pagos_prov")], ...(hayLib ? [["Sueldos (libros)", sumF("sueldos")]] : []), ["Publicidad en Meta", sumF("ads")], ["Gastos pagados y reembolsos", sumF("gastos")]];
+    const maxComp = Math.max(1, ...compEnt.map(x => x[1]), ...compSal.map(x => x[1]));
+    const COLS = [["Ventas web", "web_ventas"], ["Ventas tienda", "tienda_ventas"], ...(hayLib ? [["Ventas (libros)", "ventas_libros"]] : []), ["Otros ingresos", "otros_ing"], ["Entradas", "entradas"], ["Compras", "compras"], ["Pagos prov.", "pagos_prov"], ["Publicidad", "ads"], ...(hayLib ? [["Sueldos", "sueldos"]] : []), ["Gastos", "gastos"], ["Salidas", "salidas"], ["Flujo neto", "neto"], ["Saldo estimado", "saldo"]];
+    const serEntSal = [{ nombre: "Entra", color: MT.bueno, valores: F.map(x => nF(x.entradas)), formato: (v) => usdM(v, 0) }, { nombre: "Sale", color: MT.malo, valores: F.map(x => nF(x.salidas)), formato: (v) => usdM(v, 0) }];
+    const graficaEntSal = gran === "dia"
+      ? <GraficaLineas etiquetas={ejeX} etiquetaX={etqEje} descripcion="Entradas y salidas de caja" alto={230} series={serEntSal} />
+      : <GraficaBarras etiquetas={ejeX} etiquetaX={etqEje} descripcion="Entradas y salidas de caja" alto={230} series={serEntSal} />;
+    const bajar = () => descargarCsvEvo(`flujo-de-caja-${gran}`, ["Periodo", "Fuente", ...COLS.map(c => c[0])], filas.map((f, i) => [evoTabla(f.k, gran), F[i].libros ? "libros" : "sistema", ...COLS.map(c => (F[i][c[1]] === null || F[i][c[1]] === undefined ? "" : F[i][c[1]]))]));
+    return (
+      <div style={opacidad}>
+        {controles}
+        {!d.fecha_saldo && !L && <AvisoFin>Para ver cuánto dinero deberías tener en caja, escribe tu saldo inicial y su fecha en <button className="met-chip" style={{ padding: "2px 10px" }} onClick={() => irA("control")}>Ajustes</button>. Mientras tanto, la línea de abajo muestra lo acumulado desde el primer periodo de la gráfica.</AvisoFin>}
+        {hayLib && <AvisoFin>Los periodos marcados <b>libros</b> (hasta {mesLargoC(L.ult)}) salen de tus libros contables corregidos el 9-nov-2026: el diario, el balance y el flujo cuadran entre sí. Lo que va después es un estimado del sistema (ventas, compras de Odoo, publicidad y los gastos que registres); no incluye sueldos ni pagos a proveedores hasta que los registres.</AvisoFin>}
+        {sinDatos ? <div className="met-card" style={{ textAlign: "center", color: MT.texto2, padding: 28 }}>No hay movimientos de caja en este rango.</div> : <>
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", marginTop: 12 }}>
+            <Kpi retraso={0} etiqueta="Entró dinero" formula="Ventas web cobradas + ventas de la caja de la tienda (ya restados sus reembolsos) + cobros de cuentas por cobrar."><Cifra valor={ent} f={(v) => usdM(v, 0)} /></Kpi>
+            <Kpi retraso={60} etiqueta="Salió dinero" formula="Compras de Odoo + gastos pagados (sin los que quedaron a crédito) + publicidad de Meta + reembolsos de la web + pagos a proveedores."><Cifra valor={sal} f={(v) => usdM(v, 0)} /></Kpi>
+            <Kpi acento retraso={120} etiqueta="Flujo neto del rango" formula="Lo que entró menos lo que salió en todos los periodos de abajo."
+              pie={<div style={{ fontSize: 12, color: MT.suave }}>{iMejor >= 0 && iPeor >= 0 ? `Mejor ${porPeriodo}: ${etqEje(filas[iMejor].k)} (${signoUsd(F[iMejor].neto)}) · Peor: ${etqEje(filas[iPeor].k)} (${signoUsd(F[iPeor].neto)})` : ""}</div>}>
+              <span style={{ color: neto >= 0 ? MT.bueno : MT.malo }}><Cifra valor={neto} f={(v) => signoUsd(v)} /></span>
+            </Kpi>
+            <Kpi retraso={180} etiqueta="Saldo de caja estimado" formula={L ? `Saldo de tus libros al cierre de ${mesLargoC(L.ult)} (${usdM(L.ancla.saldo, 0)}) + lo que entra − lo que sale después, según el sistema. Es una estimación: no se concilia con el banco.` : `Saldo inicial ${usdM(d.saldo_inicial, 0)} al ${d.fecha_saldo || "—"} + todo lo que entró − todo lo que salió desde esa fecha. Es una estimación: no se concilia con el banco.`}
+              pie={<div style={{ fontSize: 12, color: MT.suave }}>{conSaldo ? (L ? `Desde tus libros (${mesLargoC(L.ult)})` : `Desde el saldo inicial del ${d.fecha_saldo}`) : "Falta el saldo inicial en Ajustes"}</div>}>
+              {conSaldo ? <span style={{ color: saldoHoy >= 0 ? MT.texto : MT.malo }}><Cifra valor={saldoHoy} f={(v) => signoUsd(v)} /></span> : <span style={{ fontSize: 15, color: MT.suave }}>Sin saldo inicial</span>}
+            </Kpi>
+          </div>
+
+          <div className="met-sec">Cómo evoluciona tu caja</div>
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,430px),1fr))" }}>
+            <div className="met-card met-in" style={{ "--d": "80ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>Entradas y salidas por {porPeriodo}</div>
+              {graficaEntSal}
+            </div>
+            <div className="met-card met-in" style={{ "--d": "140ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>Flujo neto por {porPeriodo} <span style={{ fontWeight: 500, color: MT.suave }}>(verde: sobró · naranja: faltó)</span></div>
+              <GraficaNegativos etiquetas={ejeX} etiquetaX={etqEje} valores={F.map(x => nF(x.neto))} nombre="flujo neto" descripcion="Flujo neto de caja" />
+            </div>
+          </div>
+          <div className="met-card met-in" style={{ "--d": "100ms", marginTop: 14 }}>
+            <div className="met-lbl" style={{ marginBottom: 8 }}>{conSaldo ? "Saldo de caja estimado al cierre de cada " + porPeriodo : "Flujo acumulado desde el primer " + porPeriodo + " de la gráfica"}</div>
+            <GraficaNegativos tipo="linea" area etiquetas={ejeX} etiquetaX={etqEje} valores={lineaSaldo} color={MT.rojo} nombre={conSaldo ? "saldo estimado" : "acumulado"} descripcion="Saldo o flujo acumulado" />
+          </div>
+
+          <div className="met-sec">De dónde viene y a dónde se va el dinero (todo el rango)</div>
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,420px),1fr))" }}>
+            <div className="met-card met-in" style={{ "--d": "80ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 14 }}>Entradas · {usdM(ent, 0)}</div>
+              {compEnt.map(([et, v], i) => <BarraH key={et} etiqueta={et} valor={Math.max(0, v)} maximo={maxComp} color={MT.bueno} texto={usdM(v, 0)} sub={ent > 0 ? pctM((v / ent) * 100, 0) : undefined} retraso={i * 60} />)}
+            </div>
+            <div className="met-card met-in" style={{ "--d": "140ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 14 }}>Salidas · {usdM(sal, 0)}</div>
+              {compSal.map(([et, v], i) => <BarraH key={et} etiqueta={et} valor={Math.max(0, v)} maximo={maxComp} color={MT.malo} texto={usdM(v, 0)} sub={sal > 0 ? pctM((v / sal) * 100, 0) : undefined} retraso={i * 60} />)}
+            </div>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <div className="met-sec" style={{ flex: 1, minWidth: 220 }}>Detalle por {porPeriodo}</div>
+            <button className="met-chip" onClick={bajar}>Descargar tabla (CSV)</button>
+          </div>
+          <div className="met-card met-in" style={{ "--d": "80ms", padding: 0, overflowX: "auto" }}>
+            <table className="met-tabla" style={{ minWidth: 1040 }}>
+              <thead><tr><th>{gran === "dia" ? "Día" : gran === "mes" ? "Mes" : "Año"}</th>{COLS.map(([l]) => <th key={l}>{l}</th>)}</tr></thead>
+              <tbody>
+                <tr style={{ fontWeight: 800, background: "rgba(17,17,17,0.04)" }}>
+                  <td>Total del rango</td>
+                  {COLS.map(([l, k]) => <td key={k}>{k === "saldo" ? (conSaldo ? usdM(saldoHoy, 0) : "—") : k === "neto" ? <span style={{ color: neto >= 0 ? MT.bueno : MT.malo }}>{signoUsd(neto)}</span> : usdM(sumF(k), 0)}</td>)}
+                </tr>
+                {filas.map((f, i) => ({ f, x: F[i] })).reverse().map(({ f, x }) => (
+                  <tr key={f.k}>
+                    <td style={{ whiteSpace: "nowrap" }}>{evoTabla(f.k, gran)}{enCurso(f) && <span style={{ fontSize: 10.5, color: MT.rojo, fontWeight: 800, marginLeft: 6 }}>{gran === "dia" ? "hoy" : "en curso"}</span>}{x.libros && <span style={{ fontSize: 10.5, color: MT.suave, fontWeight: 700, marginLeft: 6 }}>libros</span>}</td>
+                    {COLS.map(([l, k]) => <td key={k} style={k === "entradas" || k === "salidas" || k === "neto" ? { fontWeight: 800, whiteSpace: "nowrap" } : { whiteSpace: "nowrap" }}>
+                      {k === "saldo" ? (x.saldo === null || x.saldo === undefined ? "—" : signoUsd(x.saldo))
+                        : k === "neto" ? <span style={{ color: nF(x.neto) >= 0 ? MT.bueno : MT.malo }}>{signoUsd(x.neto)}</span>
+                        : usdM(x[k], 0)}
+                    </td>)}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div style={{ fontSize: 11.5, color: MT.suave, margin: "10px 2px 0", lineHeight: 1.6 }}>
+            En los periodos “libros”, “Gastos” suma gastos varios, envíos, comisiones, servicios, equipo y empaque; en los del sistema, los gastos pagados y los reembolsos de la web. Las compras de Odoo sin factura cuentan como salida el día de la orden confirmada (estimado); las que ya tienen factura de proveedor en Odoo salen de caja el día del pago (columna “Pagos prov.”) y mientras tanto son deuda. Los gastos a crédito no salen de caja hasta que los pagas. Las ventas de la tienda ya vienen sin los reembolsos de la caja. Datos desde: tienda {cob.tienda_desde ? fechaCortaM(cob.tienda_desde) + " " + String(cob.tienda_desde).slice(0, 4) : "—"} · web {cob.web_desde ? fechaCortaM(cob.web_desde) + " " + String(cob.web_desde).slice(0, 4) : "—"} · compras {cob.compras_desde ? fechaCortaM(cob.compras_desde) + " " + String(cob.compras_desde).slice(0, 4) : "—"} · gastos registrados {cob.gastos_desde ? fechaCortaM(cob.gastos_desde) + " " + String(cob.gastos_desde).slice(0, 4) : "—"}.
+          </div>
+        </>}
+      </div>
+    );
+  }
+
+  // ───────── ESTADO DE RESULTADOS ─────────
+  const hayLibER = R.some(r => r.libros);
+  const sumaR = (k) => R.reduce((a, r) => a + nF(r[k]), 0);
+  const sumaRN = (k) => (R.some(r => r[k] === null || r[k] === undefined) ? null : sumaR(k));
+  const T = { prod: sumaR("prod"), envio: sumaR("envio"), tot: sumaR("tot"), reemb: sumaR("reemb"), netas: sumaR("netas"), costo: sumaRN("costo"), bruta: sumaRN("bruta"), ads: sumaR("ads"), com: sumaR("com"), gastos: sumaR("gastos"), neta: sumaRN("neta") };
+  // Desglose de gastos por categoría (las más pesadas primero)
+  T.det = {}; R.forEach(r => Object.entries(r.det || {}).forEach(([n, v]) => { T.det[n] = redC((T.det[n] || 0) + nF(v)); }));
+  const catsGasto = Object.keys(T.det).filter(n => T.det[n] > 0.004).sort((a, b) => T.det[b] - T.det[a]);
+  const gastosTot = T.ads + T.com + T.gastos;
+  const mBruto = T.bruta !== null && T.tot > 0 ? (T.bruta / T.tot) * 100 : null;
+  const mNeto = T.neta !== null && T.tot > 0 ? (T.neta / T.tot) * 100 : null;
+  const gastosDesde = cob.gastos_desde ? String(cob.gastos_desde).slice(0, 10) : null;
+  const rangoAntesGastos = gastosDesde && filas.some((f, i) => !R[i].libros && String(f.desde).slice(0, 10) < gastosDesde);
+  const mesFmt = (iso) => `${fechaCortaM(iso)} ${String(iso).slice(0, 4)}`;
+  const FILAS = [
+    ["Ventas de productos", "prod", "ing"], ["Envíos cobrados a clientes", "envio", "ing"], ["Ventas totales", "tot", "sub"], ["(−) Reembolsos a clientes", "reemb", "egr"], ["Ventas netas", "netas", "sub"],
+    ["(−) Costo de la mercancía vendida (estimado)", "costo", "egr"], ["Utilidad bruta", "bruta", "sub"], ["Margen bruto %", "mbruto", "pct"],
+    ["(−) Publicidad en Meta", "ads", "egr"], ["(−) Comisiones de tarjeta y Yappy", "com", "egr"], [canal === "total" ? "(−) Gastos operativos (incluye compartidos)" : "(−) Gastos operativos del canal", "gastos", "egr"],
+    ...catsGasto.map(n => [`· ${n}`, "det:" + n, "det"]),
+    ["Ganancia neta estimada", "neta", "tot"], ["Margen neto %", "mneto", "pct"],
+  ];
+  const valorFila = (r, k) => k.startsWith("det:") ? nF((r.det || {})[k.slice(4)]) : k === "mbruto" ? (r.bruta !== null && r.tot > 0 ? (r.bruta / r.tot) * 100 : null) : k === "mneto" ? (r.neta !== null && r.tot > 0 ? (r.neta / r.tot) * 100 : null) : r[k];
+  const celda = (v, k, tipo) => v === null || v === undefined || (tipo === "det" && Math.abs(nF(v)) < 0.005) ? "—" : tipo === "pct" ? signoPct(v, 1) : tipo === "egr" || tipo === "det" ? (nF(v) > 0 ? "−" : "") + usdM(Math.abs(nF(v)), 0) : signoUsd(v);
+  const bajar = () => descargarCsvEvo(`estado-de-resultados-${gran}-${canal}`, ["Concepto", ...filas.map((f, i) => evoTabla(f.k, gran) + (R[i].libros ? " (libros)" : "")), "Total"],
+    FILAS.map(([et, k, tipo]) => [et, ...R.map(r => { const v = valorFila(r, k); return v === null || v === undefined ? "" : (tipo === "pct" ? Math.round(v * 10) / 10 : Math.round(v * 100) / 100); }), (() => { const v = valorFila(T, k); return v === null || v === undefined ? "" : (tipo === "pct" ? Math.round(v * 10) / 10 : Math.round(v * 100) / 100); })()]));
+  const serVentas = [{ nombre: "Ventas netas", color: MT.tinta, valores: R.map(r => nF(r.netas)), formato: (v) => usdM(v, 0) }, { nombre: "Utilidad bruta", color: MT.rojo, valores: R.map(r => (r.bruta === null ? 0 : Math.max(0, r.bruta))), formato: (v) => usdM(v, 0) }];
+  const colorTipo = (tipo, v) => tipo === "tot" ? (v !== null && v !== undefined && nF(v) < 0 ? MT.malo : MT.bueno) : tipo === "egr" || tipo === "pct" || tipo === "det" ? MT.texto2 : MT.texto;
+  return (
+    <div style={opacidad}>
+      {controles}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "8px 0 0" }}>
+        <span style={{ fontSize: 12.5, color: MT.texto2, fontWeight: 600 }}>Ver:</span>
+        {Object.entries(CANAL_TXT).map(([k, l]) => <button key={k} className={"met-chip" + (canal === k ? " on" : "")} onClick={() => setCanal(k)}>{l}</button>)}
+      </div>
+      {canal !== "total" && <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 6 }}>No incluye los gastos compartidos (los que marcaste para web y tienda a la vez); esos se descuentan solo en “Todo el negocio”.</div>}
+      {hayLibER && <AvisoFin>Los periodos marcados <b>libros</b> (hasta {mesLargoC(L.mesesEr[L.mesesEr.length - 1])}) salen de tu estado de resultados de los libros contables, ya con las ventas corregidas (el POS no restaba los reembolsos). Incluyen todos tus gastos: sueldos, servicios, equipo, etc. Los demás periodos son un estimado del sistema.</AvisoFin>}
+      {canal !== "total" && hayLibER === false && L && gran !== "dia" && <AvisoFin>Tus libros no separan web y tienda, por eso en “Solo web” y “Solo tienda física” se usan los datos del sistema.</AvisoFin>}
+      {rangoAntesGastos && <AvisoFin>Tus gastos operativos (alquiler, planilla, servicios…) están registrados en el sistema solo desde el <b>{mesFmt(gastosDesde)}</b>. Los periodos que no vienen de los libros y son anteriores muestran la ganancia neta <b>sin esos gastos</b>, por eso se ven mejor de lo real. <button className="met-chip" style={{ padding: "2px 10px" }} onClick={() => irA("gastos")}>Registrar gastos</button></AvisoFin>}
+      {!d.comisiones_configuradas && <AvisoFin>Las comisiones de tarjeta y Yappy no están configuradas, así que no se descuentan. Ponlas en <button className="met-chip" style={{ padding: "2px 10px" }} onClick={() => irA("control")}>Ajustes</button>.</AvisoFin>}
+      {sinDatos ? <div className="met-card" style={{ textAlign: "center", color: MT.texto2, padding: 28 }}>No hay ventas en este rango.</div> : <>
+        <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", marginTop: 12 }}>
+          <Kpi retraso={0} etiqueta="Ventas netas" formula="Productos vendidos + envíos cobrados − reembolsos a clientes."><Cifra valor={T.netas} f={(v) => usdM(v, 0)} /></Kpi>
+          <Kpi retraso={60} etiqueta="Utilidad bruta (estimada)" formula="Ventas netas − costo de la mercancía vendida. El costo usa el margen de los productos que tienen costo cargado, igual que en Resumen."
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>{mBruto === null ? "" : `Margen bruto ${pctM(mBruto)}`}</div>}>
+            {T.bruta === null ? <span style={{ fontSize: 15, color: MT.suave }}>Faltan costos</span> : <Cifra valor={T.bruta} f={(v) => signoUsd(v)} />}
+          </Kpi>
+          <Kpi retraso={120} etiqueta="Gastos, anuncios y comisiones" formula={`Publicidad ${usdM(T.ads)} + comisiones ${usdM(T.com)} + gastos operativos ${usdM(T.gastos)}. No incluye compras de mercancía (ya están en el costo de lo vendido).`}><Cifra valor={gastosTot} f={(v) => usdM(v, 0)} /></Kpi>
+          <Kpi acento grande retraso={180} etiqueta="Ganancia neta (estimada)" formula="Utilidad bruta − publicidad − comisiones − gastos operativos."
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>{mNeto === null ? "" : `${pctM(mNeto)} de las ventas`}</div>}>
+            {T.neta === null ? <span style={{ fontSize: 15, color: MT.suave }}>Faltan costos</span> : <span style={{ color: T.neta >= 0 ? MT.bueno : MT.malo }}><Cifra valor={T.neta} f={(v) => signoUsd(v)} /></span>}
+          </Kpi>
+        </div>
+
+        <div className="met-sec">Cómo evolucionan tus resultados</div>
+        <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,430px),1fr))" }}>
+          <div className="met-card met-in" style={{ "--d": "80ms" }}>
+            <div className="met-lbl" style={{ marginBottom: 8 }}>Ventas netas y utilidad bruta por {porPeriodo}</div>
+            {gran === "dia"
+              ? <GraficaLineas etiquetas={ejeX} etiquetaX={etqEje} descripcion="Ventas netas y utilidad bruta" alto={230} series={serVentas} />
+              : <GraficaBarras etiquetas={ejeX} etiquetaX={etqEje} descripcion="Ventas netas y utilidad bruta" alto={230} series={serVentas} />}
+          </div>
+          <div className="met-card met-in" style={{ "--d": "140ms" }}>
+            <div className="met-lbl" style={{ marginBottom: 8 }}>Ganancia neta por {porPeriodo} <span style={{ fontWeight: 500, color: MT.suave }}>(verde: ganancia · naranja: pérdida)</span></div>
+            <GraficaNegativos etiquetas={ejeX} etiquetaX={etqEje} valores={R.map(r => r.neta)} nombre="ganancia neta" descripcion="Ganancia neta por periodo" />
+          </div>
+        </div>
+        <div className="met-card met-in" style={{ "--d": "100ms", marginTop: 14 }}>
+          <div className="met-lbl" style={{ marginBottom: 8 }}>Margen neto % por {porPeriodo} <span style={{ fontWeight: 500, color: MT.suave }}>(de cada $100 que vendes, cuánto te queda)</span></div>
+          <GraficaNegativos tipo="linea" etiquetas={ejeX} etiquetaX={etqEje} valores={R.map(r => valorFila(r, "mneto"))} color={MT.rojo} formato={(v) => signoPct(v, 1)} formatoEje={(v) => (v < 0 ? "−" : "") + Math.abs(v) + "%"} nombre="margen neto" descripcion="Margen neto por periodo" />
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div className="met-sec" style={{ flex: 1, minWidth: 220 }}>Estado de resultados por {porPeriodo}</div>
+          <button className="met-chip" onClick={bajar}>Descargar tabla (CSV)</button>
+        </div>
+        <div className="met-card met-in" style={{ "--d": "80ms", padding: 0, overflowX: "auto" }}>
+          <table className="met-tabla" style={{ minWidth: Math.max(720, 250 + (filas.length + 1) * 92) }}>
+            <thead><tr>
+              <th style={{ position: "sticky", left: 0, background: MT.tarjeta, zIndex: 1, minWidth: 250 }}>Concepto</th>
+              {filas.map((f, i) => <th key={f.k} style={{ whiteSpace: "nowrap" }}>{evoTabla(f.k, gran)}{enCurso(f) && <div style={{ fontSize: 10, color: MT.rojo, fontWeight: 800 }}>{gran === "dia" ? "hoy" : "en curso"}</div>}{R[i].libros && <div style={{ fontSize: 10, color: MT.suave, fontWeight: 700 }}>libros</div>}</th>)}
+              <th style={{ background: "rgba(17,17,17,0.04)" }}>Total</th>
+            </tr></thead>
+            <tbody>
+              {FILAS.map(([et, k, tipo]) => {
+                const fuerte = tipo === "sub" || tipo === "tot";
+                const fondo = tipo === "tot" ? "#FDEEEE" : fuerte ? "#F6F6F7" : MT.tarjeta;
+                return (
+                  <tr key={k} style={{ fontWeight: fuerte ? 800 : tipo === "det" ? 400 : 500, fontSize: tipo === "det" ? 12.5 : undefined, background: fondo, fontStyle: tipo === "pct" ? "italic" : "normal" }}>
+                    <td style={{ position: "sticky", left: 0, background: fondo, paddingLeft: tipo === "det" ? 40 : tipo === "egr" || tipo === "ing" ? 22 : 12, color: tipo === "egr" || tipo === "pct" || tipo === "det" ? MT.texto2 : MT.texto, zIndex: 1 }}>{et}</td>
+                    {R.map((r, i) => { const v = valorFila(r, k); return <td key={i} style={{ color: colorTipo(tipo, v), whiteSpace: "nowrap" }}>{celda(v, k, tipo)}</td>; })}
+                    <td style={{ color: colorTipo(tipo, valorFila(T, k)), background: "rgba(17,17,17,0.04)", whiteSpace: "nowrap" }}>{celda(valorFila(T, k), k, tipo)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <div style={{ fontSize: 11.5, color: MT.suave, margin: "10px 2px 0", lineHeight: 1.6 }}>
+          {catsGasto.length > 0 && <>Debajo de los gastos operativos ves en qué se gastó, por categoría. En los periodos “libros” las categorías salen de las líneas de tu estado de resultados (envíos, sueldos, alquiler, etc.) y cualquier diferencia queda en “Otros”. </>}En los periodos “libros” las cifras son las de tu estado de resultados contable (el costo de ventas es el que calculaste); en los demás, el costo de la mercancía vendida es una estimación: se aplica el margen de los productos con costo cargado al resto de lo vendido (en la web se descuenta lo devuelto al inventario). Las ventas de la tienda van sin ITBMS. Las compras de mercancía no se restan aquí: ya están dentro del costo de lo vendido. Datos desde: tienda {cob.tienda_desde ? mesFmt(String(cob.tienda_desde).slice(0, 10)) : "—"} · web {cob.web_desde ? mesFmt(String(cob.web_desde).slice(0, 10)) : "—"} · publicidad Meta {cob.ads_desde ? mesFmt(String(cob.ads_desde).slice(0, 10)) : "—"} · gastos registrados {gastosDesde ? mesFmt(gastosDesde) : "—"}.
+        </div>
+      </>}
+    </div>
+  );
+}
+
+// ═══════════ CONTABILIDAD (libros llevados a mano fuera de Odoo) — SOLO DUEÑO ═══════════
+// Aquí vive la copia de tus libros manuales (libro diario, balances de comprobación, estados de resultados y
+// flujos de caja). Se guardan en tablas privadas que solo lee la función cont_datos (solo dueño). Es un respaldo
+// fiel, listo para exportar a Odoo cuando el módulo de contabilidad esté listo. Nada de aquí cambia Odoo.
+const mesLargoC = (ym) => `${mesCortoM(ym)} ${String(ym).slice(0, 4)}`;
+const redC = (x) => Math.round((Number(x) || 0) * 100) / 100;
+const FLUJO_A_CUENTAS = {
+  "VENTAS": ["Ventas"], "CAPITAL SOCIAL": ["Capital social"], "COMPRA DE MERCANCIA AL CONTADO": ["Mercancía"], "GASTOS DE PUBLICIDAD": ["Gastos de publicidad"],
+  "GASTOS VARIOS": ["Gastos varios"], "GASTOS DE ENVIOS": ["Gastos de envío"], "GASTOS DE COMISIONES": ["Comisiones"],
+  "GASTOS DE EQUIPO DE OFICINA": ["Equipo de oficina", "Equipo eléctrico", "Muebles y estantería"], "SUELDOS": ["Sueldos"],
+  "GASTOS DE PRODUCCIÓN DE PUBLICIDAD": ["Material de empaque"], "SERVICIOS DIGITALES": ["Servicios digitales"], "SERVICIOS PROFESIONALES": ["Servicios profesionales"],
+  "PROVEEDORES": ["Proveedores"],
+};
+const FLUJO_INGRESOS = ["VENTAS", "CAPITAL SOCIAL"];
+const ER_ORDEN = [
+  ["ingreso", "Ingreso por ventas", "ing"], ["total de ingresos", "Total de ingresos", "sub"], ["ventas netas", "Ventas netas", "sub"], ["costos de ventas", "(−) Costo de ventas", "egr"],
+  ["utilidad bruta", "Utilidad bruta en ventas", "sub"], ["margen bruto", "Margen bruto %", "pct"],
+  ["gastos de publicidad", "(−) Publicidad", "egr"], ["gastos envios", "(−) Envíos", "egr"], ["gasto comisiones", "(−) Comisiones", "egr"], ["servicios digitales", "(−) Servicios digitales", "egr"],
+  ["gastos varios", "(−) Gastos varios", "egr"], ["equipo de oficina", "(−) Equipo de oficina", "egr"], ["gasto alquiler bodega", "(−) Alquiler de bodega", "egr"], ["gasto alquiler", "(−) Alquiler", "egr"],
+  ["sueldos", "(−) Sueldos", "egr"], ["material de empaque", "(−) Material de empaque", "egr"], ["total de gastos", "Total de gastos operacionales", "sub"],
+  ["utilidad operativa", "Utilidad operativa", "sub"], ["utilidad neta", "Utilidad neta", "tot"], ["margen neto", "Margen neto %", "pct"],
+];
+const erClave = (concepto) => {
+  const c = String(concepto).toLowerCase().replace(/\(.*?\)/g, "").replace(/\s+/g, " ").trim();
+  const orden = ["gasto alquiler bodega", "gasto alquiler", "gastos de publicidad", "gastos envios", "gasto comisiones", "servicios digitales", "gastos varios", "equipo de oficina", "sueldos", "material de empaque",
+    "total de gastos", "utilidad operativa", "utilidad neta", "utilidad bruta", "total de ingresos", "ventas netas", "costos de ventas", "ingreso"];
+  return orden.find(k => c.includes(k)) || c;
+};
+
+const obsSinFecha = (o) => String(o || "").replace(/Fecha corregida:[^.]*\.\s*/g, "").trim();
+function contPrepara(d, fin) {
+  const cuentas = d.cuentas || [];
+  const idANombre = new Map(cuentas.map(c => [c.id, c.nombre]));
+  const asientos = (d.asientos || []).filter(a => !a.anulado).map(a => ({ ...a, obsR: obsSinFecha(a.obs), obsF: /Fecha corregida/.test(a.obs || ""), lineas: (a.l || []).map(([cid, db, hb]) => ({ cuenta: idANombre.get(cid) || "?", debe: Number(db), haber: Number(hb) })) }));
+  const meses = [...new Set(asientos.map(a => a.mes))].sort();
+  const diario = {};
+  asientos.forEach(a => a.lineas.forEach(l => {
+    const m = diario[a.mes] || (diario[a.mes] = {}); const x = m[l.cuenta] || (m[l.cuenta] = { debe: 0, haber: 0 });
+    x.debe += l.debe; x.haber += l.haber;
+  }));
+  const oficial = {};
+  (d.balance || []).forEach(([m, cid, s]) => { (oficial[m] || (oficial[m] = {}))[idANombre.get(cid) || "?"] = Number(s); });
+  const neto = (m, c) => { const x = (diario[m] || {})[c]; return x ? x.debe - x.haber : 0; };
+  // Diferencias del diario contra el balance de comprobación
+  const difBalance = [];
+  Object.keys(oficial).sort().forEach(m => {
+    const ctas = new Set([...Object.keys(oficial[m]), ...Object.keys(diario[m] || {})]);
+    [...ctas].forEach(c => { const o = oficial[m][c] || 0, j = neto(m, c); if (Math.abs(j - o) > 0.005) difBalance.push({ mes: m, cuenta: c, diario: j, oficial: o, dif: redC(j - o) }); });
+  });
+  // Flujo
+  const flujo = { real: {}, proyectado: {} };
+  (d.flujo || []).forEach(([esc, m, o, concepto, monto]) => { ((flujo[esc] || (flujo[esc] = {}))[m] || (flujo[esc][m] = { _orden: [] }))[concepto] = Number(monto); const f = flujo[esc][m]; if (!f._orden.some(x => x[0] === concepto)) f._orden.push([concepto, o]); });
+  // Estado de resultados
+  const er = {};
+  (d.er || []).forEach(([m, o, concepto, monto]) => { (er[m] || (er[m] = {}))[erClave(concepto)] = Number(monto); });
+  // Contabilidad contra flujo (mes a mes y por concepto)
+  const mesesFlujo = Object.keys(flujo.real).sort();
+  const contraFlujo = mesesFlujo.map(m => {
+    const f = flujo.real[m] || {}; const ini = f["SALDO INICIAL"], fin2 = f["SALDO FINAL"];
+    const movFlujo = redC((fin2 ?? 0) - (ini ?? 0));
+    const cajaConta = redC((oficial[m] || {})["Caja y banco"] || 0);
+    const detalle = [];
+    Object.entries(FLUJO_A_CUENTAS).forEach(([conc, ctas]) => {
+      const vf = f[conc] || 0;
+      const vc = ctas.reduce((a, c) => a + ((oficial[m] || {})[c] || 0), 0) * (FLUJO_INGRESOS.includes(conc) ? -1 : 1);
+      if (Math.abs(vf - vc) > 0.005) detalle.push({ concepto: conc, flujo: redC(vf), conta: redC(vc), ing: FLUJO_INGRESOS.includes(conc) });
+    });
+    return { mes: m, ini, fin: fin2, movFlujo, cajaConta, dif: redC(movFlujo - cajaConta), detalle };
+  });
+  // Flujo real contra proyectado
+  const contraProy = Object.keys(flujo.proyectado).sort().map(m => {
+    const p = flujo.proyectado[m], r = flujo.real[m] || {};
+    const egr = (x) => Object.entries(x).filter(([k]) => k !== "_orden" && !["SALDO INICIAL", "SALDO FINAL", "VENTAS", "CAPITAL SOCIAL"].includes(k)).reduce((a, [, v]) => a + v, 0);
+    return { mes: m, ventasP: p["VENTAS"] || 0, ventasR: r["VENTAS"] || 0, egrP: redC(egr(p)), egrR: redC(egr(r)), saldoP: p["SALDO FINAL"], saldoR: r["SALDO FINAL"] };
+  });
+  // Libros contra sistema (web + tienda + Odoo)
+  const sis = {}; ((fin && fin.filas) || []).forEach(f => { sis[f.k] = f; });
+  const mesesSis = Object.keys(sis).sort();
+  const contraSistema = mesesSis.filter(m => m >= (meses[0] || "9999")).map(m => {
+    const hayLibros = !!flujo.real[m]; const f = sis[m]; const fr = flujo.real[m] || {}; const of = oficial[m] || {};
+    return {
+      mes: m, hayLibros, enCurso: false,
+      ventasL: hayLibros ? (fr["VENTAS"] ?? -(of["Ventas"] || 0)) : null, ventasS: nF(f.entradas),
+      mercL: hayLibros ? (of["Mercancía"] || 0) : null, mercS: nF(f.compras_odoo),
+      adsL: hayLibros ? (fr["GASTOS DE PUBLICIDAD"] ?? (of["Gastos de publicidad"] || 0)) : null, adsS: nF(f.ads),
+      netoS: nF(f.neto_caja), movL: hayLibros && flujo.real[m] ? redC((fr["SALDO FINAL"] ?? 0) - (fr["SALDO INICIAL"] ?? 0)) : null,
+    };
+  });
+  const ultimoSaldo = (() => { const ms = mesesFlujo.filter(m => flujo.real[m]["SALDO FINAL"] !== undefined); const m = ms[ms.length - 1]; return m ? { mes: m, saldo: flujo.real[m]["SALDO FINAL"] } : null; })();
+  return { cuentas, idANombre, asientos, meses, diario, oficial, neto, difBalance, flujo, er, contraFlujo, contraProy, contraSistema, ultimoSaldo, mesesFlujo };
+}
+
+function descargarCsvSep(nombre, filas, sep = ",") {
+  const celda = (v) => { const s = String(v ?? ""); return (s.includes(sep) || /["\n\r]/.test(s)) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const csv = "\uFEFF" + filas.map(f => f.map(celda).join(sep)).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `${nombre}-${fechaPanama()}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+const CONT_SUBS = [["conciliacion", "Conciliación"], ["diario", "Libro diario"], ["mayor", "Mayor y balance"], ["er", "Estado de resultados"], ["flujo", "Flujo de caja"], ["exportar", "Exportar a Odoo"]];
+
+function FinContabilidad({ irA }) {
+  const [sub, setSub] = useState("conciliacion");
+  const hoy = fechaPanama();
+  const { datos: d, error, cargando } = useFinDatos("cont_datos", {}, []);
+  const { datos: fin } = useFinDatos("fin_evolucion", { p_desde: "2025-11-01", p_hasta: hoy, p_gran: "mes" }, [hoy]);
+  const c = d ? contPrepara(d, fin) : null;
+  const nav = (
+    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "14px 0 6px" }}>
+      {CONT_SUBS.map(([k, l]) => <button key={k} className={"met-chip" + (sub === k ? " on" : "")} onClick={() => setSub(k)} aria-pressed={sub === k}>{l}</button>)}
+    </div>
+  );
+  if (error) return <>{nav}<AvisoFin malo>No se pudo cargar la contabilidad: {error}</AvisoFin></>;
+  if (!c) return <>{nav}<div style={{ padding: "50px 0", textAlign: "center", color: MT.texto2 }}>Cargando tus libros…</div></>;
+  const obs = c.asientos.filter(a => a.obsR).length;
+  const cuerpo = sub === "conciliacion" ? <ContConciliacion c={c} fin={fin} obs={obs} />
+    : sub === "diario" ? <ContDiario c={c} />
+    : sub === "mayor" ? <ContMayor c={c} />
+    : sub === "er" ? <ContER c={c} />
+    : sub === "flujo" ? <ContFlujo c={c} />
+    : <ContExportar c={c} d={d} />;
+  return (
+    <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
+      <div className="met-card" style={{ marginTop: 12, fontSize: 13, color: MT.texto2, lineHeight: 1.6 }}>
+        <b style={{ color: MT.texto }}>Tus libros llevados a mano, guardados aquí.</b> {c.asientos.length} asientos del libro diario de {mesLargoC(c.meses[0])} a {mesLargoC(c.meses[c.meses.length - 1])}, con sus balances de comprobación, estados de resultados y flujos de caja.
+        Es una copia fiel de tus archivos de Excel (no corrige tus números): lo que parece un error se marca para que decidas. No cambia nada en Odoo.
+      </div>
+      {nav}
+      {cuerpo}
+    </div>
+  );
+}
+
+function SecT({ children, sub }) {
+  return <><div className="met-sec">{children}</div>{sub && <div style={{ fontSize: 12.5, color: MT.texto2, margin: "-4px 2px 10px", lineHeight: 1.55 }}>{sub}</div>}</>;
+}
+const colDif = (v) => (Math.abs(v) < 0.005 ? MT.suave : v > 0 ? MT.bueno : MT.malo);
+
+function ContConciliacion({ c, fin, obs }) {
+  const saldo = c.ultimoSaldo;
+  const meses2 = c.contraFlujo;
+  const difAcum = redC(meses2.reduce((a, x) => a + x.dif, 0));
+  const nDif = c.difBalance.length;
+  const utilTotal = Object.values(c.er).reduce((a, e) => a + (e["utilidad neta"] || 0), 0);
+  const mesesSinLibros = c.contraSistema.filter(x => !x.hayLibros);
+  // Estimación de saldo para los meses sin libros: saldo del último cierre + flujo neto del sistema
+  const calib = c.contraSistema.filter(x => x.hayLibros && x.movL !== null && x.mes >= "2026-06");
+  const desvio = calib.length ? calib.reduce((a, x) => a + (x.netoS - x.movL), 0) / calib.length : 0;
+  let acum = saldo ? saldo.saldo : 0, acumP = acum;
+  const est = mesesSinLibros.map((x, i) => { acum += x.netoS; acumP += x.netoS - desvio; return { ...x, acum: redC(acum), acumP: redC(acumP) }; });
+  const hoy = fechaPanama(); const mesHoy = hoy.slice(0, 7);
+  return (
+    <div>
+      <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", marginTop: 12 }}>
+        <Kpi etiqueta="Caja al cierre de tus libros" formula="Saldo final del último mes de tu flujo de caja manual."
+          pie={<div style={{ fontSize: 12, color: MT.suave }}>{saldo ? mesLargoC(saldo.mes) : ""}</div>}><Cifra valor={saldo ? saldo.saldo : 0} f={(v) => usdM(v, 2)} /></Kpi>
+        <Kpi retraso={60} etiqueta="Utilidad neta de tus estados de resultados" formula="Suma de la utilidad neta de los meses que tienen estado de resultados (Nov a Jul)."><span style={{ color: utilTotal >= 0 ? MT.bueno : MT.malo }}><Cifra valor={utilTotal} f={(v) => signoUsd(v, 2)} /></span></Kpi>
+        <Kpi retraso={120} etiqueta="Diferencia contabilidad vs flujo" formula="Suma, mes a mes, de (movimiento de caja del flujo manual − caja según el balance de comprobación)."
+          pie={<div style={{ fontSize: 12, color: MT.suave }}>{Math.abs(difAcum) < 0.005 ? "Cuadran" : difAcum > 0 ? "El flujo tiene más caja que la contabilidad" : "La contabilidad tiene más caja que el flujo"}</div>}>
+          <span style={{ color: Math.abs(difAcum) < 0.005 ? MT.bueno : MT.malo }}><Cifra valor={difAcum} f={(v) => signoUsd(v, 2)} /></span></Kpi>
+        <Kpi retraso={180} etiqueta="Diferencias diario vs balance" formula="Cuentas y meses donde el libro diario no coincide con tu balance de comprobación. Aparte se cuentan los asientos con posible error (descuadrados, compras anotadas como ventas, renglones repetidos…)."
+          pie={<div style={{ fontSize: 12, color: MT.suave }}>{obs} asientos con posible error · {c.asientos.filter(a => a.obsF).length} con fecha corregida</div>}><Cifra valor={nDif} f={(v) => String(Math.round(v))} /></Kpi>
+      </div>
+
+      <SecT sub="Cuánto dinero tiene (o le falta) la contabilidad frente a tu flujo de caja. Cada mes compara lo que te quedó en caja según el flujo contra la cuenta Caja y banco de tu balance de comprobación, y dice qué concepto explica la diferencia.">Contabilidad contra flujo de caja, mes a mes</SecT>
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="met-tabla" style={{ minWidth: 820 }}>
+          <thead><tr><th>Mes</th><th>Caja según balance</th><th>Movimiento del flujo</th><th>Diferencia</th><th style={{ textAlign: "left" }}>Qué la explica (flujo vs contabilidad)</th></tr></thead>
+          <tbody>
+            {meses2.map(x => (
+              <tr key={x.mes}>
+                <td style={{ whiteSpace: "nowrap" }}>{mesLargoC(x.mes)}</td>
+                <td>{signoUsd(x.cajaConta, 2)}</td><td>{signoUsd(x.movFlujo, 2)}</td>
+                <td style={{ fontWeight: 800, whiteSpace: "nowrap", color: Math.abs(x.dif) < 0.005 ? MT.suave : MT.malo }}>{Math.abs(x.dif) < 0.005 ? "Cuadra" : signoUsd(x.dif, 2)}</td>
+                <td style={{ textAlign: "left", fontSize: 12, color: MT.texto2, whiteSpace: "normal", minWidth: 280 }}>
+                  {x.detalle.length === 0 ? "—" : x.detalle.map((e, i) => <div key={i}>{e.concepto.charAt(0) + e.concepto.slice(1).toLowerCase()}: flujo {usdM(e.flujo, 2)} · contabilidad {usdM(e.conta, 2)}</div>)}
+                </td>
+              </tr>
+            ))}
+            <tr style={{ fontWeight: 800, background: "rgba(17,17,17,0.04)" }}>
+              <td>Total</td><td>{signoUsd(redC(meses2.reduce((a, x) => a + x.cajaConta, 0)), 2)}</td><td>{signoUsd(redC(meses2.reduce((a, x) => a + x.movFlujo, 0)), 2)}</td>
+              <td style={{ color: Math.abs(difAcum) < 0.005 ? MT.suave : MT.malo }}>{signoUsd(difAcum, 2)}</td><td />
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div style={{ fontSize: 11.5, color: MT.suave, margin: "8px 2px 0", lineHeight: 1.6 }}>Diferencia positiva: el flujo muestra más caja que la contabilidad. Negativa: la contabilidad muestra más caja de la que tu flujo dice que hay. Los meses que dicen “Cuadra” coinciden al centavo.</div>
+
+      <SecT sub="Compara el diario (asiento por asiento) contra el balance de comprobación que armaste a mano. Solo aparecen las cuentas donde no coinciden: casi siempre son compras anotadas como ventas, sueldos anotados como gastos varios o un renglón repetido.">Libro diario contra balance de comprobación</SecT>
+      {c.difBalance.length === 0 ? <div className="met-card" style={{ textAlign: "center", color: MT.texto2 }}>El libro diario coincide con todos los balances.</div> :
+        <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+          <table className="met-tabla" style={{ minWidth: 640 }}>
+            <thead><tr><th>Mes</th><th>Cuenta</th><th>Según el diario</th><th>Según el balance</th><th>Diferencia</th></tr></thead>
+            <tbody>{c.difBalance.map((x, i) => <tr key={i}><td style={{ whiteSpace: "nowrap" }}>{mesLargoC(x.mes)}</td><td>{x.cuenta}</td><td>{signoUsd(x.diario, 2)}</td><td>{signoUsd(x.oficial, 2)}</td><td style={{ fontWeight: 800, color: MT.malo }}>{signoUsd(x.dif, 2)}</td></tr>)}</tbody>
+          </table>
+        </div>}
+      <div style={{ fontSize: 11.5, color: MT.suave, margin: "8px 2px 0", lineHeight: 1.6 }}>Como en un balance: caja, mercancía y gastos son positivos (debe); las ventas son negativas (haber). “Diferencia” = diario − balance.</div>
+
+      <SecT sub="Para los meses que sí tienen proyección en tu archivo. “Egresos” suma compras, proveedores y todos los gastos.">Flujo de caja real contra proyectado</SecT>
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="met-tabla" style={{ minWidth: 860 }}>
+          <thead><tr><th>Mes</th><th>Ventas proyectadas</th><th>Ventas reales</th><th>Dif.</th><th>Egresos proyectados</th><th>Egresos reales</th><th>Dif.</th><th>Saldo proyectado</th><th>Saldo real</th><th>Dif.</th></tr></thead>
+          <tbody>{c.contraProy.map(x => {
+            const dv = redC(x.ventasR - x.ventasP), de = redC(x.egrR - x.egrP), ds = redC((x.saldoR ?? 0) - (x.saldoP ?? 0));
+            return <tr key={x.mes}><td style={{ whiteSpace: "nowrap" }}>{mesLargoC(x.mes)}</td>
+              <td>{usdM(x.ventasP, 2)}</td><td>{usdM(x.ventasR, 2)}</td><td style={{ color: colDif(dv), fontWeight: 700 }}>{signoUsd(dv, 2)}</td>
+              <td>{usdM(x.egrP, 2)}</td><td>{usdM(x.egrR, 2)}</td><td style={{ color: colDif(-de), fontWeight: 700 }}>{signoUsd(de, 2)}</td>
+              <td>{usdM(x.saldoP, 2)}</td><td>{usdM(x.saldoR, 2)}</td><td style={{ color: colDif(ds), fontWeight: 800 }}>{signoUsd(ds, 2)}</td></tr>;
+          })}</tbody>
+        </table>
+      </div>
+      <div style={{ fontSize: 11.5, color: MT.suave, margin: "8px 2px 0", lineHeight: 1.6 }}>Verde: salió mejor que lo proyectado (más ventas, menos egresos, más caja). Naranja: peor que lo proyectado.</div>
+
+      <SecT sub="Tus libros a mano contra lo que registran la tienda (punto de venta de Odoo), la web y las compras de Odoo. “Entradas del sistema” = ventas web cobradas + ventas de la tienda (ya sin reembolsos).">Tus libros contra el sistema</SecT>
+      {!fin ? <div className="met-card" style={{ textAlign: "center", color: MT.texto2 }}>Calculando datos del sistema…</div> :
+        <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+          <table className="met-tabla" style={{ minWidth: 980 }}>
+            <thead><tr><th>Mes</th><th>Ventas (libros)</th><th>Entradas (sistema)</th><th>Dif.</th><th>Mercancía (libros)</th><th>Compras Odoo</th><th>Dif.</th><th>Publicidad (libros)</th><th>Meta (sistema)</th></tr></thead>
+            <tbody>{c.contraSistema.map(x => {
+              const dv = x.ventasL === null ? null : redC(x.ventasS - x.ventasL), dm = x.mercL === null ? null : redC(x.mercS - x.mercL);
+              return <tr key={x.mes} style={x.hayLibros ? undefined : { background: "#FFF7ED" }}>
+                <td style={{ whiteSpace: "nowrap" }}>{mesLargoC(x.mes)}{x.mes === mesHoy && <span style={{ fontSize: 10.5, color: MT.rojo, fontWeight: 800, marginLeft: 6 }}>en curso</span>}{!x.hayLibros && <span style={{ fontSize: 10.5, color: MT.malo, fontWeight: 800, marginLeft: 6 }}>sin libros</span>}</td>
+                <td>{x.ventasL === null ? "—" : usdM(x.ventasL, 2)}</td><td>{usdM(x.ventasS, 2)}</td><td style={{ color: dv === null ? MT.suave : Math.abs(dv) < 0.005 ? MT.suave : MT.malo, fontWeight: 700, whiteSpace: "nowrap" }}>{dv === null ? "—" : signoUsd(dv, 2)}</td>
+                <td>{x.mercL === null ? "—" : usdM(x.mercL, 2)}</td><td>{usdM(x.mercS, 2)}</td><td style={{ color: dm === null ? MT.suave : Math.abs(dm) < 0.005 ? MT.suave : MT.malo, fontWeight: 700, whiteSpace: "nowrap" }}>{dm === null ? "—" : signoUsd(dm, 2)}</td>
+                <td>{x.adsL === null ? "—" : usdM(x.adsL, 2)}</td><td>{usdM(x.adsS, 2)}</td></tr>;
+            })}</tbody>
+          </table>
+        </div>}
+      <div style={{ fontSize: 11.5, color: MT.suave, margin: "8px 2px 0", lineHeight: 1.6 }}>La web está en el sistema desde el 16 de junio de 2026 y Meta desde el 30 de mayo; antes de esas fechas esas columnas del sistema son cero. Las diferencias pequeñas suelen coincidir con reembolsos de la tienda; las grandes, con ventas o compras que están en un lado y no en el otro.</div>
+
+      {est.length > 0 && <>
+        <SecT sub={`Tus libros llegan a ${saldo ? mesLargoC(saldo.mes) : "—"}. Para los meses siguientes, esta estimación suma al último saldo el flujo neto que muestra el sistema (entradas menos compras de Odoo, publicidad, gastos registrados y reembolsos). El sistema todavía no tiene pagos a proveedores, sueldos ni varios gastos, así que tiende a mostrar más caja de la real.`}>Caja estimada en los meses que faltan por registrar</SecT>
+        <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+          <table className="met-tabla" style={{ minWidth: 640 }}>
+            <thead><tr><th>Mes</th><th>Flujo neto (sistema)</th><th>Caja estimada</th><th>Caja estimada prudente</th></tr></thead>
+            <tbody>{est.map(x => <tr key={x.mes}><td style={{ whiteSpace: "nowrap" }}>{mesLargoC(x.mes)}{x.mes === mesHoy && <span style={{ fontSize: 10.5, color: MT.rojo, fontWeight: 800, marginLeft: 6 }}>en curso</span>}</td><td style={{ color: x.netoS >= 0 ? MT.bueno : MT.malo }}>{signoUsd(x.netoS, 2)}</td><td style={{ fontWeight: 800 }}>{signoUsd(x.acum, 2)}</td><td>{signoUsd(x.acumP, 2)}</td></tr>)}</tbody>
+          </table>
+        </div>
+        <div style={{ fontSize: 11.5, color: MT.suave, margin: "8px 2px 0", lineHeight: 1.6 }}>“Prudente” resta cada mes el desvío promedio que el sistema tuvo contra tus libros en jun–ago ({signoUsd(desvio, 2)} al mes: el sistema mostró esa cantidad de más). Es solo una referencia: lo exacto sale cuando registremos tus libros de esos meses.</div>
+      </>}
+    </div>
+  );
+}
+
+function ChipsMes({ meses, valor, onChange, todos = true }) {
+  return (
+    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "12px 0 6px" }}>
+      {todos && <button className={"met-chip" + (valor === "todos" ? " on" : "")} onClick={() => onChange("todos")}>Todos</button>}
+      {meses.map(m => <button key={m} className={"met-chip" + (valor === m ? " on" : "")} onClick={() => onChange(m)}>{mesLargoC(m)}</button>)}
+    </div>
+  );
+}
+
+function ContDiario({ c }) {
+  const [mes, setMes] = useState(c.meses[c.meses.length - 1]);
+  const [soloObs, setSoloObs] = useState(false);
+  const lista = c.asientos.filter(a => (mes === "todos" || a.mes === mes) && (!soloObs || a.obsR));
+  const debe = lista.reduce((a, x) => a + x.lineas.reduce((s, l) => s + l.debe, 0), 0), haber = lista.reduce((a, x) => a + x.lineas.reduce((s, l) => s + l.haber, 0), 0);
+  const fmtF = (iso) => `${String(iso).slice(8, 10)}/${String(iso).slice(5, 7)}/${String(iso).slice(0, 4)}`;
+  return (
+    <div>
+      <ChipsMes meses={c.meses} valor={mes} onChange={setMes} />
+      <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 13, color: MT.texto2, cursor: "pointer", margin: "4px 0 10px" }}>
+        <input type="checkbox" checked={soloObs} onChange={e => setSoloObs(e.target.checked)} /> Mostrar solo los asientos con posible error ({c.asientos.filter(a => a.obsR && (mes === "todos" || a.mes === mes)).length})
+      </label>
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="met-tabla" style={{ minWidth: 640 }}>
+          <thead><tr><th>Fecha</th><th>N°</th><th style={{ textAlign: "left" }}>Cuenta y descripción</th><th>Debe</th><th>Haber</th></tr></thead>
+          <tbody>
+            {lista.length === 0 && <tr><td colSpan={5} style={{ textAlign: "center", color: MT.texto2, padding: 24 }}>No hay asientos con ese filtro.</td></tr>}
+            {lista.map(a => (
+              <Fragment key={a.id}>
+                {a.lineas.map((l, i) => (
+                  <tr key={i} style={{ borderTop: i === 0 ? `2px solid ${MT.rejilla}` : undefined, background: a.obsR ? "#FFF7ED" : undefined }}>
+                    <td style={{ whiteSpace: "nowrap", color: MT.texto2 }}>{i === 0 ? fmtF(a.fecha) : ""}</td>
+                    <td style={{ color: MT.suave }}>{i === 0 ? (a.numero ?? "") : ""}</td>
+                    <td style={{ paddingLeft: l.haber > 0 && l.debe === 0 ? 30 : 12, textAlign: "left" }}>{l.cuenta}</td>
+                    <td>{l.debe ? usdM(l.debe, 2) : ""}</td><td>{l.haber ? usdM(l.haber, 2) : ""}</td>
+                  </tr>
+                ))}
+                <tr style={{ background: a.obsR ? "#FFF7ED" : undefined }}>
+                  <td /><td />
+                  <td colSpan={3} style={{ textAlign: "left", fontSize: 12, color: MT.texto2, paddingTop: 0 }}>{a.glosa}{a.obsR && <div style={{ color: MT.malo, fontWeight: 600, marginTop: 2 }}>⚠ {a.obsR}</div>}{a.obsF && <div style={{ color: MT.suave, marginTop: 2 }}>Fecha corregida: Excel la tenía con día y mes invertidos o con un día que no existe.</div>}<span style={{ color: MT.suave }}> · {String(a.hoja || "").replace("LIBRO DIARIO", "Diario")}, fila {a.fila}</span></td>
+                </tr>
+              </Fragment>
+            ))}
+            {lista.length > 0 && <tr style={{ fontWeight: 800, background: "rgba(17,17,17,0.04)" }}><td colSpan={3}>Total ({lista.length} asientos)</td><td>{usdM(debe, 2)}</td><td>{usdM(haber, 2)}</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ fontSize: 11.5, color: MT.suave, margin: "8px 2px 0", lineHeight: 1.6 }}>Los asientos con fondo naranja tienen un posible error. Cada asiento indica la hoja y la fila de tu Excel donde está, para que lo encuentres rápido.</div>
+    </div>
+  );
+}
+
+function ContMayor({ c }) {
+  const [mes, setMes] = useState(c.meses[c.meses.length - 1]);
+  const [cuenta, setCuenta] = useState(null);
+  const ordenC = new Map(c.cuentas.map(x => [x.nombre, x.orden]));
+  const filas = {};
+  c.asientos.forEach(a => { if (mes !== "todos" && a.mes !== mes) return; a.lineas.forEach(l => { const x = filas[l.cuenta] || (filas[l.cuenta] = { debe: 0, haber: 0 }); x.debe += l.debe; x.haber += l.haber; }); });
+  const ofi = {}; Object.entries(c.oficial).forEach(([m, o]) => { if (mes !== "todos" && m !== mes) return; Object.entries(o).forEach(([k, v]) => { ofi[k] = (ofi[k] || 0) + v; }); });
+  const hayOficial = mes === "todos" ? Object.keys(c.oficial).length > 0 : !!c.oficial[mes];
+  const ctas = [...new Set([...Object.keys(filas), ...Object.keys(ofi)])].sort((a, b) => (ordenC.get(a) ?? 99) - (ordenC.get(b) ?? 99));
+  const tD = ctas.reduce((a, k) => a + (filas[k]?.debe || 0), 0), tH = ctas.reduce((a, k) => a + (filas[k]?.haber || 0), 0);
+  let run = 0;
+  const movs = cuenta ? c.asientos.filter(a => (mes === "todos" || a.mes === mes)).flatMap(a => a.lineas.filter(l => l.cuenta === cuenta).map(l => ({ a, l }))) : [];
+  const fmtF = (iso) => `${String(iso).slice(8, 10)}/${String(iso).slice(5, 7)}/${String(iso).slice(0, 4)}`;
+  return (
+    <div>
+      <ChipsMes meses={c.meses} valor={mes} onChange={(m) => { setMes(m); }} />
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="met-tabla" style={{ minWidth: 780 }}>
+          <thead><tr><th>Cuenta</th><th>Debe</th><th>Haber</th><th>Saldo (diario)</th><th>Saldo (tu balance)</th><th>Diferencia</th></tr></thead>
+          <tbody>
+            {ctas.map(k => {
+              const x = filas[k] || { debe: 0, haber: 0 }; const s = x.debe - x.haber; const o = ofi[k] || 0; const df = redC(s - o);
+              return <tr key={k} onClick={() => setCuenta(cuenta === k ? null : k)} style={{ cursor: "pointer", background: cuenta === k ? "#FDEEEE" : undefined }} title="Ver los movimientos de esta cuenta">
+                <td style={{ fontWeight: cuenta === k ? 800 : 500 }}>{k}</td><td>{usdM(x.debe, 2)}</td><td>{usdM(x.haber, 2)}</td><td style={{ fontWeight: 700 }}>{signoUsd(s, 2)}</td>
+                <td>{hayOficial ? signoUsd(o, 2) : "—"}</td><td style={{ fontWeight: 700, color: !hayOficial ? MT.suave : Math.abs(df) < 0.005 ? MT.suave : MT.malo }}>{hayOficial ? (Math.abs(df) < 0.005 ? "Cuadra" : signoUsd(df, 2)) : "—"}</td></tr>;
+            })}
+            <tr style={{ fontWeight: 800, background: "rgba(17,17,17,0.04)" }}><td>Totales</td><td>{usdM(tD, 2)}</td><td>{usdM(tH, 2)}</td><td>{signoUsd(redC(tD - tH), 2)}</td><td colSpan={2} style={{ color: Math.abs(tD - tH) < 0.005 ? MT.bueno : MT.malo, textAlign: "right" }}>{Math.abs(tD - tH) < 0.005 ? "Debe = Haber" : "Descuadrado por " + usdM(Math.abs(tD - tH), 2)}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div style={{ fontSize: 11.5, color: MT.suave, margin: "8px 2px 0", lineHeight: 1.6 }}>Toca una cuenta para ver su libro mayor (todos sus movimientos). Saldo positivo = debe, negativo = haber. “Tu balance” es el balance de comprobación que armaste en Excel.</div>
+      {cuenta && <>
+        <SecT>Libro mayor: {cuenta}</SecT>
+        <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+          <table className="met-tabla" style={{ minWidth: 640 }}>
+            <thead><tr><th>Fecha</th><th style={{ textAlign: "left" }}>Descripción</th><th>Debe</th><th>Haber</th><th>Saldo</th></tr></thead>
+            <tbody>{movs.map(({ a, l }, i) => { run += l.debe - l.haber; return <tr key={i}><td style={{ whiteSpace: "nowrap" }}>{fmtF(a.fecha)}</td><td style={{ textAlign: "left", fontSize: 12.5 }}>{a.glosa}</td><td>{l.debe ? usdM(l.debe, 2) : ""}</td><td>{l.haber ? usdM(l.haber, 2) : ""}</td><td style={{ fontWeight: 700 }}>{signoUsd(redC(run), 2)}</td></tr>; })}</tbody>
+          </table>
+        </div>
+      </>}
+    </div>
+  );
+}
+
+function ContER({ c }) {
+  const meses = Object.keys(c.er).sort();
+  const val = (m, k) => {
+    const e = c.er[m] || {};
+    if (k === "margen bruto") return e["ventas netas"] ? (e["utilidad bruta"] / e["ventas netas"]) * 100 : null;
+    if (k === "margen neto") return e["ventas netas"] ? (e["utilidad neta"] / e["ventas netas"]) * 100 : null;
+    return e[k] === undefined ? null : e[k];
+  };
+  const filas = ER_ORDEN.filter(([k]) => meses.some(m => val(m, k) !== null));
+  const totalK = (k) => { if (k === "margen bruto" || k === "margen neto") { const v = meses.reduce((a, m) => a + (c.er[m]["ventas netas"] || 0), 0); const u = meses.reduce((a, m) => a + (c.er[m][k === "margen bruto" ? "utilidad bruta" : "utilidad neta"] || 0), 0); return v ? (u / v) * 100 : null; } return meses.reduce((a, m) => a + (val(m, k) || 0), 0); };
+  const mesesSin = c.meses.filter(m => !c.er[m] && Math.abs((c.oficial[m] || {})["Ventas"] || 0) > 0);
+  const netas = meses.map(m => val(m, "utilidad neta") ?? 0);
+  const baja = () => descargarCsvEvo("estado-de-resultados-libros", ["Concepto", ...meses.map(mesLargoC), "Total"], filas.map(([k, et, tipo]) => [et, ...meses.map(m => { const v = val(m, k); return v === null ? "" : redC(v); }), redC(totalK(k) ?? 0)]));
+  return (
+    <div>
+      {mesesSin.length > 0 && <AvisoFin>No hay estado de resultados en tus archivos para: <b>{mesesSin.map(mesLargoC).join(", ")}</b>. No se puede armar solo con el libro diario porque el costo de la mercancía vendida no está ahí. Si me pasas el costo de ventas de esos meses, lo calculo.</AvisoFin>}
+      <SecT>Utilidad neta por mes (tus estados de resultados)</SecT>
+      <div className="met-card"><GraficaNegativos etiquetas={meses} etiquetaX={mesLargoC} valores={netas} nombre="utilidad neta" descripcion="Utilidad neta por mes según tus libros" /></div>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div className="met-sec" style={{ flex: 1, minWidth: 220 }}>Estados de resultados, mes por mes</div>
+        <button className="met-chip" onClick={baja}>Descargar tabla (CSV)</button>
+      </div>
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="met-tabla" style={{ minWidth: Math.max(720, 230 + (meses.length + 1) * 96) }}>
+          <thead><tr><th style={{ position: "sticky", left: 0, background: MT.tarjeta, zIndex: 1, minWidth: 220 }}>Concepto</th>{meses.map(m => <th key={m} style={{ whiteSpace: "nowrap" }}>{mesLargoC(m)}</th>)}<th style={{ background: "rgba(17,17,17,0.04)" }}>Total</th></tr></thead>
+          <tbody>{filas.map(([k, et, tipo]) => {
+            const fuerte = tipo === "sub" || tipo === "tot"; const fondo = tipo === "tot" ? "#FDEEEE" : fuerte ? "#F6F6F7" : MT.tarjeta;
+            const fmt = (v) => v === null ? "—" : tipo === "pct" ? signoPct(v, 1) : tipo === "egr" ? (v > 0 ? "−" : "") + usdM(Math.abs(v), 2) : signoUsd(v, 2);
+            const col = (v) => tipo === "tot" ? (v !== null && v < 0 ? MT.malo : MT.bueno) : tipo === "egr" || tipo === "pct" ? MT.texto2 : MT.texto;
+            return <tr key={k} style={{ fontWeight: fuerte ? 800 : 500, background: fondo, fontStyle: tipo === "pct" ? "italic" : "normal" }}>
+              <td style={{ position: "sticky", left: 0, background: fondo, zIndex: 1, paddingLeft: tipo === "egr" || tipo === "ing" ? 22 : 12 }}>{et}</td>
+              {meses.map(m => { const v = val(m, k); return <td key={m} style={{ color: col(v), whiteSpace: "nowrap" }}>{fmt(v)}</td>; })}
+              <td style={{ background: "rgba(17,17,17,0.04)", color: col(totalK(k)), whiteSpace: "nowrap" }}>{fmt(totalK(k))}</td></tr>;
+          })}</tbody>
+        </table>
+      </div>
+      <div style={{ fontSize: 11.5, color: MT.suave, margin: "8px 2px 0", lineHeight: 1.6 }}>Son tus cifras de los archivos con las correcciones del 9-nov-2026 (reembolsos del POS que se sumaban como venta). Tus archivos originales están respaldados en la base de datos.</div>
+    </div>
+  );
+}
+
+function ContFlujo({ c }) {
+  const [esc, setEsc] = useState("real");
+  const meses = Object.keys(c.flujo[esc] || {}).sort();
+  const orden = {}; meses.forEach(m => c.flujo[esc][m]._orden.forEach(([k, o]) => { if (orden[k] === undefined || o < orden[k]) orden[k] = o; }));
+  const conceptos = Object.keys(orden).sort((a, b) => orden[a] - orden[b]);
+  const val = (m, k) => (c.flujo[esc][m] || {})[k];
+  const fuerte = (k) => k === "SALDO INICIAL" || k === "SALDO FINAL";
+  const etq = (k) => k.charAt(0) + k.slice(1).toLowerCase();
+  const saldos = meses.map(m => val(m, "SALDO FINAL") ?? 0);
+  const baja = () => descargarCsvEvo("flujo-de-caja-libros-" + esc, ["Concepto", ...meses.map(mesLargoC)], conceptos.map(k => [etq(k), ...meses.map(m => val(m, k) ?? "")]));
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 8, margin: "12px 0 6px", flexWrap: "wrap" }}>
+        <button className={"met-chip" + (esc === "real" ? " on" : "")} onClick={() => setEsc("real")}>Real</button>
+        <button className={"met-chip" + (esc === "proyectado" ? " on" : "")} onClick={() => setEsc("proyectado")}>Proyectado</button>
+        <span style={{ fontSize: 12, color: MT.suave, alignSelf: "center" }}>{esc === "real" ? "Tu flujo de caja mensual de Nov a Ago. La segunda columna “Junio” de tu archivo se cargó como Julio." : "Tu flujo proyectado de Nov a Feb."}</span>
+      </div>
+      <SecT>Saldo al cierre de cada mes</SecT>
+      <div className="met-card"><GraficaNegativos tipo="linea" area etiquetas={meses} etiquetaX={mesLargoC} valores={saldos} color={MT.rojo} nombre="saldo final" descripcion="Saldo final de caja por mes" /></div>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div className="met-sec" style={{ flex: 1, minWidth: 220 }}>Flujo de caja {esc === "real" ? "real" : "proyectado"}</div>
+        <button className="met-chip" onClick={baja}>Descargar tabla (CSV)</button>
+      </div>
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="met-tabla" style={{ minWidth: Math.max(720, 250 + meses.length * 96) }}>
+          <thead><tr><th style={{ position: "sticky", left: 0, background: MT.tarjeta, zIndex: 1, minWidth: 240 }}>Concepto</th>{meses.map(m => <th key={m} style={{ whiteSpace: "nowrap" }}>{mesLargoC(m)}</th>)}</tr></thead>
+          <tbody>{conceptos.map(k => {
+            const f = fuerte(k), fondo = k === "SALDO FINAL" ? "#FDEEEE" : f ? "#F6F6F7" : MT.tarjeta;
+            return <tr key={k} style={{ fontWeight: f ? 800 : 500, background: fondo }}>
+              <td style={{ position: "sticky", left: 0, background: fondo, zIndex: 1, paddingLeft: f ? 12 : 22 }}>{etq(k)}</td>
+              {meses.map(m => { const v = val(m, k); return <td key={m} style={{ whiteSpace: "nowrap", color: v === undefined ? MT.suave : MT.texto }}>{v === undefined ? "—" : (f || FLUJO_INGRESOS.includes(k) ? usdM(v, 2) : v === 0 ? usdM(0, 2) : "−" + usdM(v, 2))}</td>; })}</tr>;
+          })}</tbody>
+        </table>
+      </div>
+      <div style={{ fontSize: 11.5, color: MT.suave, margin: "8px 2px 0", lineHeight: 1.6 }}>Saldo final = saldo inicial + ventas + capital − compras, gastos y pagos a proveedores. Los egresos se muestran con signo menos.</div>
+    </div>
+  );
+}
+
+function ContExportar({ c, d }) {
+  const sinCuadrar = c.asientos.filter(a => Math.abs(a.lineas.reduce((s, l) => s + l.debe - l.haber, 0)) > 0.005);
+  const odoo = () => {
+    const cab = ["date", "ref", "journal_id", "line_ids/account_id", "line_ids/name", "line_ids/debit", "line_ids/credit"];
+    const filas = [cab];
+    c.asientos.forEach(a => a.lineas.forEach((l, i) => filas.push([i === 0 ? a.fecha : "", i === 0 ? `Libro manual ${String(a.hoja || "").replace("LIBRO DIARIO", "").trim()} #${a.numero ?? ""}`.trim() : "", i === 0 ? "Operaciones varias" : "", l.cuenta, a.glosa || "", l.debe || 0, l.haber || 0])));
+    descargarCsvSep("asientos-para-odoo", filas, ",");
+  };
+  const plano = () => descargarCsvEvo("libro-diario-completo", ["Fecha", "N° en la hoja", "Descripción", "Cuenta", "Debe", "Haber", "Observación", "Hoja de origen", "Fila de origen"],
+    c.asientos.flatMap(a => a.lineas.map(l => [a.fecha, a.numero ?? "", a.glosa || "", l.cuenta, l.debe || "", l.haber || "", a.obs || "", a.hoja || "", a.fila || ""])));
+  const bal = () => descargarCsvEvo("balances-de-comprobacion", ["Mes", "Cuenta", "Saldo (debe − haber)"], Object.keys(c.oficial).sort().flatMap(m => Object.entries(c.oficial[m]).map(([k, v]) => [m, k, v])));
+  const plan = () => descargarCsvEvo("plan-de-cuentas", ["Cuenta", "Tipo", "Código en Odoo"], c.cuentas.map(x => [x.nombre, x.tipo, x.codigo_odoo || ""]));
+  const respaldo = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(d, null, 1)], { type: "application/json" }));
+    a.download = `contabilidad-respaldo-${fechaPanama()}.json`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+  const Fila = ({ titulo, texto, accion, boton }) => (
+    <div className="met-card" style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", marginBottom: 10 }}>
+      <div style={{ flex: 1, minWidth: 240 }}><div style={{ fontWeight: 800, fontSize: 14 }}>{titulo}</div><div style={{ fontSize: 12.5, color: MT.texto2, lineHeight: 1.55, marginTop: 3 }}>{texto}</div></div>
+      <button className="met-chip on" onClick={accion}>{boton}</button>
+    </div>
+  );
+  return (
+    <div>
+      {sinCuadrar.length > 0 && <AvisoFin>Hay <b>{sinCuadrar.length}</b> asiento(s) descuadrado(s) en tu libro (debe ≠ haber). Odoo no los aceptará hasta corregirlos: {sinCuadrar.map(a => `${mesLargoC(a.mes)} (${a.glosa})`).join("; ")}. Están marcados en el libro diario.</AvisoFin>}
+      <SecT sub="Todo sale de la copia guardada aquí, tal como está en tus libros. Cuando el módulo de contabilidad de Odoo esté listo, estos archivos sirven para cargarlo.">Descargas</SecT>
+      <Fila titulo="Asientos en formato de importación de Odoo" texto="Una fila por línea de asiento con los nombres técnicos de columna de Odoo (fecha, referencia, diario, cuenta, etiqueta, débito, crédito). Las cuentas van por nombre; cuando exista el plan de cuentas de Odoo, se cambian por sus códigos." accion={odoo} boton="Descargar CSV para Odoo" />
+      <Fila titulo="Libro diario completo" texto="Todos los asientos con su descripción, observaciones y la hoja y fila de tu Excel de origen." accion={plano} boton="Descargar libro diario" />
+      <Fila titulo="Balances de comprobación" texto="Los saldos por cuenta y por mes de tus balances." accion={bal} boton="Descargar balances" />
+      <Fila titulo="Plan de cuentas" texto="Las cuentas que usaste, con su tipo y una columna vacía para el código que les asigne Odoo." accion={plan} boton="Descargar plan de cuentas" />
+      <Fila titulo="Respaldo completo (JSON)" texto="Libro diario, balances, estados de resultados y flujos de caja en un solo archivo, para guardarlo o entregárselo a tus desarrolladores." accion={respaldo} boton="Descargar respaldo" />
+    </div>
+  );
+}
+
+// ═══════════ BALANCE GENERAL (armado con tus libros) — SOLO DUEÑO ═══════════
+// Sale de los mismos libros guardados en "Contabilidad (libros)" (función cont_datos, solo dueño). Nada de aquí cambia Odoo.
+// Reglas del balance (se explican en la pestaña "Cómo se arma"):
+//  · Caja = saldo inicial + movimientos de la cuenta Caja y banco (coincide con tu flujo de caja).
+//  · Inventario = compras de mercancía (al contado + pagos a proveedores) − costo de ventas de tu estado de resultados.
+//  · Equipos y muebles se muestran como activo fijo (sin depreciación). Utilidad = ventas − costo de ventas − gastos.
+const BAL_GASTOS = ["Gastos de publicidad", "Gastos de envío", "Comisiones", "Servicios digitales", "Servicios profesionales", "Sueldos", "Material de empaque", "Gastos varios"];
+const BAL_CTA_AJUSTE = "Ajuste de inventario (entradas no registradas como compra)";
+const diasDelMesB = (ym) => { const [y, m] = String(ym).split("-").map(Number); return new Date(Date.UTC(y, m, 0)).getUTCDate(); };
+const balSm = (v, d = 0) => v === null || v === undefined ? "—" : (v > 0.004 ? "+" : v < -0.004 ? "−" : "") + usdM(Math.abs(v), d);
+const balSp = (v) => v === null || v === undefined ? "n/d" : (v > 0.04 ? "+" : v < -0.04 ? "−" : "") + pctM(Math.abs(v), 1);
+const balDelta = (cur, prev) => { const dd = nF(cur) - nF(prev); const base = Math.abs(nF(prev)); return { dd, pc: base > 0.005 ? (dd / base) * 100 : null }; };
+const balFmt = (v, u) => v === null || v === undefined ? "—" : u === "x" ? `${v.toFixed(2)}x` : u === "usd" ? signoUsd(v, 0) : u === "pct" ? signoPct(v * 100, 1) : u === "dias" ? `${Math.round(v)} días` : String(v);
+const COL_EST = { bueno: MT.bueno, atencion: "#B7791F", malo: MT.malo };
+
+// Rangos de referencia para un negocio de comercio de ropa y calzado en crecimiento (pequeña empresa, ventas al contado y por mayor).
+// Son guías generales de análisis financiero, no una norma: sirven para comparar mes contra mes y detectar qué revisar.
+const BAL_RANGOS = [
+  { n: "Liquidez", ver: "1.5x a 3.5x", amb: "1.0x a 1.5x, o más de 3.5x", rev: "Menos de 1.0x", por: "Menos de 1x no alcanza para pagar a corto plazo. Mucho más de 3.5x es dinero o mercancía parada que no está trabajando para crecer." },
+  { n: "Ratio de tesorería", ver: "0.8x o más", amb: "0.4x a 0.8x", rev: "Menos de 0.4x", por: "Sin contar la mercancía. En comercio es normal que sea menor que 1x porque gran parte del activo es inventario." },
+  { n: "Fondo de maniobra", ver: "Positivo", amb: "—", rev: "Cero o negativo", por: "Después de pagar lo de corto plazo tiene que quedar con qué operar." },
+  { n: "Flujo de caja del período", ver: "Positivo", amb: "Negativo por invertir en inventario", rev: "—", por: "Quien crece suele gastar caja en mercancía; lo importante es que sea una decisión y no una fuga." },
+  { n: "Plazo de cobro", ver: "30 días o menos", amb: "30 a 60 días", rev: "Más de 60 días", por: "Al contado es 0. Si vendes a crédito por mayor, 30 días es lo normal." },
+  { n: "Plazo de pago", ver: "20 a 60 días", amb: "60 a 90 días", rev: "Más de 90 días", por: "El crédito de proveedores financia el crecimiento; pasarse de 90 días daña la relación." },
+  { n: "Endeudamiento (pasivo ÷ patrimonio)", ver: "Hasta 100%", amb: "100% a 150%", rev: "Más de 150%", por: "Sin deuda es seguro, pero también significa que no usas crédito de proveedores para crecer más rápido." },
+  { n: "Solidez patrimonial", ver: "40% o más", amb: "25% a 40%", rev: "Menos de 25%", por: "Qué parte del negocio es tuya. Más de 70% indica poco apalancamiento." },
+  { n: "Cobertura del inmovilizado", ver: "1x o más", amb: "—", rev: "Menos de 1x", por: "Los equipos y la obra se deben pagar con dinero propio o deuda de largo plazo, no con deuda de corto plazo." },
+  { n: "Crecimiento de ventas (mes contra mes)", ver: "+2% o más", amb: "−5% a +2%", rev: "Menos de −5%", por: "Una empresa en crecimiento necesita que sus ventas suban; la ropa tiene temporadas, así que mira también el promedio de 3 meses." },
+  { n: "Margen bruto", ver: "35% o más", amb: "25% a 35%", rev: "Menos de 25%", por: "Ropa y calzado al detal suele estar en 45% a 55%, y al por mayor en 25% a 35%. Tu mezcla de ambos cae entre las dos." },
+  { n: "Rentabilidad neta", ver: "8% o más", amb: "3% a 8%", rev: "Menos de 3%", por: "En comercio de ropa lo común es 3% a 8%; arriba de 10% es excelente. Ojo: tus libros aún no incluyen impuestos, depreciación ni un sueldo para el dueño." },
+  { n: "Días de inventario", ver: "120 días o menos", amb: "120 a 180 días", rev: "Más de 180 días", por: "Entre 90 y 120 días (3 a 4 vueltas al año) es lo sano en ropa. Más de 180 días es mercancía que se queda vieja." },
+  { n: "Rotación del activo total (al año)", ver: "2x o más", amb: "1x a 2x", rev: "Menos de 1x", por: "Cuántas veces al año las ventas igualan lo que tienes invertido." },
+  { n: "ROA (al año)", ver: "10% o más", amb: "5% a 10%", rev: "Menos de 5%", por: "Lo que rinde cada dólar invertido en el negocio. Debe superar lo que daría el dinero en un banco o en un plazo fijo, que ronda 4% a 5%." },
+  { n: "ROE (al año)", ver: "15% o más", amb: "8% a 15%", rev: "Menos de 8%", por: "Lo que rinde tu dinero. Un negocio en crecimiento tiene que rendir bastante más que un plazo fijo, por el riesgo y el trabajo que implica." },
+];
+const estMargen = (v) => v === null ? null : v >= 0.35 ? "bueno" : v >= 0.25 ? "atencion" : "malo";
+const estDiasInv = (v) => v === null ? null : v <= 120 ? "bueno" : v <= 180 ? "atencion" : "malo";
+const estCrec = (v) => v === null ? null : v >= 2 ? "bueno" : v >= -5 ? "atencion" : "malo";
+const estRentab = (v) => v === null ? null : v >= 0.08 ? "bueno" : v >= 0.03 ? "atencion" : "malo";
+const anualizar = (v, dias) => (v === null || !(dias > 0) ? null : v * (365 / dias));
+
+function balanceLibros(c) {
+  const todos = Object.keys(c.oficial).sort();
+  const fr = c.flujo.real || {};
+  const meses = todos.filter(m => fr[m]);
+  if (!meses.length) return null;
+  const pre = todos.filter(m => m < meses[0]);
+  const post = todos.filter(m => m > meses[meses.length - 1]);
+  const ini = nF((fr[meses[0]] || {})["SALDO INICIAL"]);
+  const conER = meses.filter(m => c.er[m] && c.er[m]["costos de ventas"] !== undefined && nF(c.er[m]["ventas netas"]) > 0).slice(-3);
+  const vR = conER.reduce((a, m) => a + nF(c.er[m]["ventas netas"]), 0), kR = conER.reduce((a, m) => a + nF(c.er[m]["costos de ventas"]), 0);
+  const ratioCosto = vR > 0 ? kR / vR : null;
+  const ac = {};
+  pre.forEach(m => Object.keys(c.oficial[m] || {}).forEach(k => { ac[k] = (ac[k] || 0) + nF(c.oficial[m][k]); }));
+  const invApertura = nF(ac["Mercancía"]) + Math.max(0, nF(ac["Proveedores"]));
+  const ajusteApertura = -nF(ac[BAL_CTA_AJUSTE]);
+  // Apertura = saldos de los meses anteriores al primer mes con flujo (inversión inicial, mercancía inicial, deuda a proveedores...)
+  const a0 = (k) => ac[k] || 0;
+  const prov0 = a0("Proveedores");
+  const sumin0 = a0("Bolsas de compra");
+  const anc0 = a0("Muebles y estantería") + a0("Equipo de oficina") + a0("Equipo eléctrico") + a0("Obra del local");
+  const cxp0 = Math.max(0, -prov0);
+  const capital0 = ini - a0("Capital social");
+  const ac0 = ini + invApertura + sumin0;
+  const apertura = { caja: ini, cxc: 0, inventario: invApertura, sumin: sumin0, ac: ac0, muebles: a0("Muebles y estantería"), eqOf: a0("Equipo de oficina"), eqEl: a0("Equipo eléctrico"), obra: a0("Obra del local"), anc: anc0,
+    activo: ac0 + anc0, cxp: cxp0, pasivo: cxp0, capital: capital0, ajusteInv: ajusteApertura, utilAcum: 0, patrimonio: capital0 + ajusteApertura, pp: cxp0 + capital0 + ajusteApertura };
+  let cogs = 0, util = 0, invPrev = invApertura;
+  const filas = meses.map(m => {
+    const o = c.oficial[m] || {};
+    Object.keys(o).forEach(k => { ac[k] = (ac[k] || 0) + nF(o[k]); });
+    const a = (k) => ac[k] || 0;
+    const ventas = -nF(o["Ventas"]);
+    const gastos = BAL_GASTOS.reduce((s, k) => s + nF(o[k]), 0);
+    const er = c.er[m];
+    const costoEr = er && er["costos de ventas"] !== undefined ? nF(er["costos de ventas"]) : null;
+    const estimado = costoEr === null;
+    const costo = costoEr !== null ? costoEr : (ratioCosto !== null ? ventas * ratioCosto : 0);
+    cogs += costo;
+    const utilMes = ventas - costo - gastos;
+    util += utilMes;
+    const prov = a("Proveedores");
+    const caja = ini + a("Caja y banco");
+    const inventario = a("Mercancía") + Math.max(0, prov) - cogs;
+    const muebles = a("Muebles y estantería"), eqOf = a("Equipo de oficina"), eqEl = a("Equipo eléctrico"), obra = a("Obra del local");
+    const anc = muebles + eqOf + eqEl + obra;
+    const sumin = a("Bolsas de compra");
+    const cxc = 0;
+    const acT = caja + cxc + inventario + sumin;
+    const activo = acT + anc;
+    const cxp = Math.max(0, -prov);
+    const pasivo = cxp;
+    const capital = ini - a("Capital social");
+    const ajusteInv = -a(BAL_CTA_AJUSTE);
+    const patrimonio = capital + ajusteInv + util;
+    const f = {
+      m, caja, cxc, inventario, sumin, ac: acT, muebles, eqOf, eqEl, obra, anc, activo, cxp, pasivo, pasivoLP: 0, capital, ajusteInv, utilAcum: util, patrimonio, pp: pasivo + patrimonio,
+      cuadre: activo - pasivo - patrimonio,
+      ventas, costo, gastos, utilMes, compras: inventario - invPrev + costo, estimado, dias: diasDelMesB(m),
+      flujoNeto: fr[m] && fr[m]["SALDO FINAL"] !== undefined ? nF(fr[m]["SALDO FINAL"]) - nF(fr[m]["SALDO INICIAL"]) : null,
+      cajaFlujo: fr[m] && fr[m]["SALDO FINAL"] !== undefined ? nF(fr[m]["SALDO FINAL"]) : null,
+    };
+    invPrev = inventario;
+    return f;
+  });
+  const postCompras = post.reduce((sm, m) => sm + nF((c.oficial[m] || {})["Mercancía"]), 0);
+  return { filas, apertura, ini, ratioCosto, meses, ajuste: filas.length ? filas[filas.length - 1].ajusteInv : ajusteApertura, post, postCompras };
+}
+
+function balPeriodos(B, gran) {
+  if (gran === "mes") return B.filas.map(f => ({ ...f, k: f.m, nMeses: 1 }));
+  const por = {};
+  B.filas.forEach(f => { const y = f.m.slice(0, 4); (por[y] || (por[y] = [])).push(f); });
+  return Object.keys(por).sort().map(y => {
+    const fs = por[y], u = fs[fs.length - 1];
+    const sum = (k) => fs.reduce((s, f) => s + nF(f[k]), 0);
+    return { ...u, k: y, nMeses: fs.length, ventas: sum("ventas"), costo: sum("costo"), gastos: sum("gastos"), utilMes: sum("utilMes"), compras: sum("compras"), dias: sum("dias"),
+      flujoNeto: fs.some(f => f.flujoNeto !== null) ? fs.reduce((s, f) => s + nF(f.flujoNeto), 0) : null, estimado: fs.some(f => f.estimado) };
+  });
+}
+const balEtq = (p) => p.nMeses === 1 && /^\d{4}-\d{2}$/.test(p.k) ? `${mesCortoM(p.k)} ${p.k.slice(2, 4)}` : String(p.k);
+const balEtqL = (p) => p.nMeses === 1 && /^\d{4}-\d{2}$/.test(p.k) ? mesLargoC(p.k) : String(p.k);
+const balSubEtq = (p) => /^\d{4}-\d{2}$/.test(p.k) ? "" : `${p.nMeses} meses · cierre ${mesCortoM(p.m)}`;
+
+function balRatios(p) {
+  const div = (a, b) => (Math.abs(b) > 0.005 ? a / b : null);
+  return {
+    liquidez: div(p.ac, p.cxp), maniobra: p.ac - p.cxp, tesoreria: div(p.caja + p.cxc, p.cxp), flujo: p.flujoNeto,
+    cobro: p.ventas > 0 ? (p.cxc / p.ventas) * p.dias : null, pago: p.compras > 0 ? (p.cxp / p.compras) * p.dias : null,
+    endeud: div(p.pasivo, p.patrimonio), rentab: div(p.utilMes, p.ventas), solidez: div(p.patrimonio, p.activo),
+    cobertura: div(p.patrimonio + p.pasivoLP, p.anc), rotacion: anualizar(div(p.ventas, p.activo), p.dias), roa: anualizar(div(p.utilMes, p.activo), p.dias), roe: anualizar(div(p.utilMes, p.patrimonio), p.dias),
+    roaP: div(p.utilMes, p.activo), roeP: div(p.utilMes, p.patrimonio),
+    margenBruto: div(p.ventas - p.costo, p.ventas), diasInv: p.costo > 0 && p.inventario > 0 ? (p.inventario / p.costo) * p.dias : null, rotInv: p.inventario > 0 ? anualizar(div(p.costo, p.inventario), p.dias) : null,
+  };
+}
+
+// Los 13 ratios de tu lista, con su fórmula, cómo leerlos y un semáforo sencillo
+const BAL_RATIOS = [
+  { k: "liquidez", n: "Liquidez", u: "x", f: "Activo corriente ÷ Pasivo corriente", que: "Si lo que tienes a corto plazo alcanza para pagar lo que debes a corto plazo. Entre 1.5x y 3.5x es sano.", sinDeuda: true,
+    est: (v) => v === null ? "bueno" : v > 3.5 ? "atencion" : v >= 1.5 ? "bueno" : v >= 1 ? "atencion" : "malo",
+    lee: (v) => v === null ? "No tienes deudas a corto plazo registradas." : `Por cada $1 que debes a corto plazo tienes $${v.toFixed(2)} para pagarlo.${v > 3.5 ? " Es mucho: hay dinero o mercancía parada." : ""}` },
+  { k: "maniobra", n: "Fondo de maniobra", u: "usd", f: "Activo corriente − Pasivo corriente", que: "El dinero y mercancía que te quedan para operar después de pagar tus deudas de corto plazo.",
+    est: (v) => v > 0 ? "bueno" : "malo", lee: (v) => `Después de pagar lo que debes a corto plazo te quedan ${signoUsd(v, 0)} para operar.` },
+  { k: "tesoreria", n: "Ratio de tesorería", u: "x", f: "(Caja y bancos + Cuentas por cobrar) ÷ Pasivo corriente", que: "Igual que la liquidez pero sin contar la mercancía: solo lo que ya es dinero o se cobra pronto. En comercio, 0.8x o más es sano.", sinDeuda: true,
+    est: (v) => v === null ? "bueno" : v >= 0.8 ? "bueno" : v >= 0.4 ? "atencion" : "malo",
+    lee: (v) => v === null ? "No tienes deudas a corto plazo registradas." : `Solo con tu dinero disponible cubres ${v.toFixed(2)} veces tus deudas de corto plazo.` },
+  { k: "flujo", n: "Flujo de caja", u: "usd", f: "Saldo final de caja − saldo inicial de caja del período", que: "Cuánto dinero entró de más (o faltó) en el período, según tu flujo de caja.",
+    est: (v) => v === null ? null : v > 0 ? "bueno" : "atencion", lee: (v) => v === null ? "Sin flujo de caja en tus libros para este período." : v >= 0 ? `Tu caja aumentó ${usdM(v, 0)} en el período.` : `Tu caja bajó ${usdM(Math.abs(v), 0)} en el período.` },
+  { k: "cobro", n: "Plazo de cobro", u: "dias", f: "Cuentas por cobrar ÷ Ventas × Días del período", que: "Cuántos días tardas en cobrar lo que vendes. Mientras menos, mejor.",
+    est: (v) => v === null ? null : v <= 30 ? "bueno" : v <= 60 ? "atencion" : "malo", lee: (v) => v === null ? "Sin ventas en el período." : v < 0.5 ? "Cobras al contado: tus ventas se pagan al momento." : `Tardas unos ${Math.round(v)} días en cobrar.` },
+  { k: "pago", n: "Plazo de pago", u: "dias", f: "Cuentas por pagar a proveedores ÷ Compras × Días del período", que: "Cuántos días tardas en pagar a tus proveedores. Entre 20 y 60 días es sano; más de 90 daña la relación.",
+    est: (v) => v === null || v < 0.5 ? null : v <= 60 ? "bueno" : v <= 90 ? "atencion" : "malo", lee: (v) => v === null ? "Sin compras en el período." : v < 0.5 ? "En tus libros no queda ninguna factura de proveedor por pagar." : `Tardas unos ${Math.round(v)} días en pagar a proveedores.` },
+  { k: "endeud", n: "Ratio de endeudamiento", u: "pct", f: "Pasivo total ÷ Patrimonio", que: "Cuántos centavos debes por cada dólar propio. Hasta 100% es sano en un negocio que crece: se financia más con tu dinero que con deudas.",
+    est: (v) => v === null ? null : v <= 1 ? "bueno" : v <= 1.5 ? "atencion" : "malo", lee: (v) => v === null ? "Sin patrimonio para comparar." : v < 0.005 ? "No tienes deudas registradas: todo lo financias con tu dinero. Es seguro, pero no usas el crédito de proveedores para crecer más rápido." : `Debes ${Math.round(v * 100)} centavos por cada $1 propio.` },
+  { k: "rentab", n: "Rentabilidad neta", u: "pct", f: "Utilidad neta ÷ Ventas netas", que: "Cuánto te queda de cada $100 que vendes, después de costo y gastos de tus libros. En comercio de ropa, 8% o más es sano.",
+    est: estRentab, lee: (v) => v === null ? "Sin ventas en el período." : `De cada $100 vendidos te quedan ${signoUsd(v * 100, 0)} antes de impuestos, depreciación y sueldo del dueño.` },
+  { k: "solidez", n: "Solidez patrimonial", u: "pct", f: "Patrimonio ÷ Activo total", que: "Qué parte de lo que tiene el negocio es realmente tuya. El resto se financia con deudas.",
+    est: (v) => v === null ? null : v >= 0.4 ? "bueno" : v >= 0.25 ? "atencion" : "malo", lee: (v) => v === null ? "Sin activos." : `El ${Math.round(v * 100)}% de lo que tiene el negocio es tuyo.` },
+  { k: "cobertura", n: "Cobertura del inmovilizado", u: "x", f: "(Patrimonio + Pasivo a largo plazo) ÷ Activo no corriente", que: "Si tu dinero propio financia los equipos y muebles. Más de 1x es lo sano.",
+    est: (v) => v === null ? null : v >= 1 ? "bueno" : "malo", lee: (v) => v === null ? "Sin activos fijos." : `Tu dinero propio cubre ${v.toFixed(1)} veces tus equipos y muebles.` },
+  { k: "rotacion", n: "Rotación de activo total", u: "x", f: "Ventas netas ÷ Activo total, llevado a un año", que: "Cuántas veces al año las ventas igualan lo invertido en el negocio. Más alto = más rendimiento de cada dólar invertido. 2x o más es sano.",
+    est: (v) => v === null ? null : v >= 2 ? "bueno" : v >= 1 ? "atencion" : "malo", lee: (v) => v === null ? "Sin activos." : `A este ritmo, cada $1 invertido en el negocio genera $${v.toFixed(2)} de ventas al año.` },
+  { k: "roa", n: "ROA (rentabilidad del activo, al año)", u: "pct", f: "Utilidad neta ÷ Activo total, llevado a un año", que: "Cuánto gana el negocio al año por cada dólar que tiene invertido en activos. 10% o más es sano; menos de 5% rinde lo mismo que un banco.",
+    est: (v) => v === null ? null : v >= 0.1 ? "bueno" : v >= 0.05 ? "atencion" : "malo", lee: (v, p) => v === null ? "Sin activos." : `En el período cada $100 en activos produjeron ${signoUsd(v * (p.dias / 365) * 100, 2)}; a ese ritmo serían ${signoUsd(v * 100, 0)} al año.` },
+  { k: "roe", n: "ROE (rentabilidad del patrimonio, al año)", u: "pct", f: "Utilidad neta ÷ Patrimonio, llevado a un año", que: "Cuánto gana tu dinero puesto en el negocio al año. Es el ratio que más importa al dueño. 15% o más es sano para un negocio en crecimiento.",
+    est: (v) => v === null ? null : v >= 0.15 ? "bueno" : v >= 0.08 ? "atencion" : "malo", lee: (v, p) => v === null ? "Sin patrimonio." : `En el período cada $100 tuyos produjeron ${signoUsd(v * (p.dias / 365) * 100, 2)}; a ese ritmo serían ${signoUsd(v * 100, 0)} al año.` },
+];
+
+function PieDelta({ cur, prev, malSube, sufijo = "vs. período anterior" }) {
+  const { dd, pc } = balDelta(cur, prev);
+  const bueno = malSube ? dd <= 0 : dd >= 0;
+  return <div style={{ fontSize: 12, fontWeight: 700, color: Math.abs(dd) < 0.005 ? MT.suave : bueno ? MT.bueno : MT.malo }}>
+    {dd > 0.004 ? "▲" : dd < -0.004 ? "▼" : "•"} {balSm(dd, 0)}{pc !== null ? ` (${balSp(pc)})` : ""} <span style={{ color: MT.suave, fontWeight: 500 }}>{sufijo}</span>
+  </div>;
+}
+
+const BAL_FILAS = [
+  { t: "h", et: "ACTIVO (lo que tienes)" },
+  { t: "h2", et: "Activo corriente" },
+  { k: "caja", et: "Caja y bancos" }, { k: "cxc", et: "Cuentas por cobrar" }, { k: "inventario", et: "Inventario de mercancía" }, { k: "sumin", et: "Bolsas de compra" },
+  { k: "ac", et: "Total activo corriente", tot: true },
+  { t: "h2", et: "Activo no corriente (fijo)" },
+  { k: "obra", et: "Obra del local" }, { k: "muebles", et: "Muebles y estantería" }, { k: "eqOf", et: "Equipo de oficina (incluye equipos POS)" }, { k: "eqEl", et: "Equipo eléctrico (aire acondicionado)" },
+  { k: "anc", et: "Total activo no corriente", tot: true },
+  { k: "activo", et: "TOTAL ACTIVO", fuerte: true },
+  { t: "h", et: "PASIVO (lo que debes)" },
+  { k: "cxp", et: "Cuentas por pagar a proveedores", malSube: true },
+  { k: "pasivo", et: "TOTAL PASIVO", fuerte: true, malSube: true },
+  { t: "h", et: "PATRIMONIO (lo que es tuyo)" },
+  { k: "capital", et: "Capital social" }, { k: "ajusteInv", et: "Ajuste por mercancía no registrada como compra" }, { k: "utilAcum", et: "Utilidades acumuladas" },
+  { k: "patrimonio", et: "TOTAL PATRIMONIO", fuerte: true },
+  { k: "pp", et: "TOTAL PASIVO + PATRIMONIO", fuerte: true },
+];
+
+// Puente del inventario: lo que dicen tus libros al cierre + compras de Odoo − costo de lo vendido, contra el inventario real de Odoo hoy
+function PuenteInventario({ desde, ultMes, invLibros }) {
+  const { datos: pu, error } = useFinDatos("fin_puente_inventario", { p_desde: desde }, [desde]);
+  const { datos: iv } = useFinDatos("fin_inventario_odoo", {}, []);
+  if (error || !pu) return null;
+  const esperado = invLibros + nF(pu.compras_recibidas) - nF(pu.costo_total);
+  const dif = nF(pu.odoo_valor) - esperado;
+  const grande = Math.abs(dif) > Math.max(500, nF(pu.odoo_valor) * 0.02);
+  const Fila = ({ t, v, fuerte, color }) => (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "7px 0", borderTop: `1px solid ${MT.rejilla}`, fontWeight: fuerte ? 800 : 500, color: color || MT.texto, fontSize: 13 }}>
+      <span style={{ color: fuerte ? MT.texto : MT.texto2 }}>{t}</span><span style={{ fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{v}</span>
+    </div>
+  );
+  return (
+    <div className="met-card" style={{ marginTop: 12 }}>
+      <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 2 }}>Inventario hoy, según Odoo</div>
+      <div style={{ fontSize: 30, fontWeight: 800, letterSpacing: "-0.02em", fontVariantNumeric: "tabular-nums" }}>{usdM(pu.odoo_valor, 0)}</div>
+      <div style={{ fontSize: 12, color: MT.texto2, marginBottom: 12, lineHeight: 1.5 }}>
+        Es el valor al costo de la mercancía que hay en stock hoy ({fechaCortaM(pu.hasta)}), tal como lo ve Odoo en “Existencia”.
+        {iv && nF(iv.sin_referencia_n) > 0 && ` Incluye ${iv.sin_referencia_n} productos sin referencia interna (${usdM(iv.sin_referencia_valor, 0)}).`}
+      </div>
+      <div style={{ fontWeight: 700, fontSize: 12.5, marginBottom: 2 }}>Cómo se conecta con el balance de tus libros</div>
+      <div style={{ fontSize: 11.5, color: MT.suave, marginBottom: 4, lineHeight: 1.5 }}>El balance muestra el inventario al cierre de cada mes, y Odoo solo conoce el de hoy. Por eso se pasa del stock de hoy al cierre de {mesLargoC(ultMes)}: se suma lo que salió por ventas y se resta lo que entró por compras desde entonces. Aquí se comprueba hacia adelante.</div>
+      <Fila t={`Inventario de tus libros al cierre de ${mesLargoC(ultMes)} (ya ajustado a Odoo)`} v={usdM(invLibros, 0)} />
+      <Fila t={`+ Compras recibidas en Odoo desde el ${fechaCortaM(pu.desde)} (${pu.n_compras}; ya están en tu libro diario, pagadas o por pagar)`} v={balSm(nF(pu.compras_recibidas), 0)} />
+      <Fila t="− Costo de lo vendido en web y tienda (estimado con los costos cargados)" v={balSm(-nF(pu.costo_total), 0)} />
+      <Fila t="= Inventario esperado hoy" v={usdM(esperado, 0)} fuerte />
+      <Fila t="Inventario real en Odoo hoy" v={usdM(pu.odoo_valor, 0)} fuerte />
+      <Fila t="Diferencia" v={balSm(dif, 0)} color={grande ? MT.malo : MT.bueno} />
+      <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.6 }}>
+        {grande ? "La diferencia es grande: entró o salió mercancía en Odoo sin compra o venta registrada desde el ajuste. Revisa los movimientos de inventario. " : "La diferencia es pequeña: lo que entró y salió desde el ajuste cuadra con Odoo. "}
+        {nF(pu.compras_pendientes) > 0 && `Hay ${usdM(pu.compras_pendientes, 0)} en compras de Odoo todavía sin recibir; no se cuentan hasta que lleguen. `}
+        {iv && nF(iv.n_negativos) > 0 && `Odoo tiene ${iv.n_negativos} productos con existencia negativa (${usdM(Math.abs(iv.negativo), 0)} restan del total): conviene corregirlos. `}
+        {iv && nF(iv.sin_costo) > 0 && `${iv.sin_costo} productos con existencia no tienen costo y no suman al valor.`}
+      </div>
+    </div>
+  );
+}
+
+function FinBalance() {
+  const [gran, setGran] = useState("mes");
+  const [sub, setSub] = useState("resumen");
+  const [modo, setModo] = useState("cifras");
+  const [sel, setSel] = useState(null);
+  const [incItem, setIncItem] = useState("inventario");
+  const { datos: d, error, cargando } = useFinDatos("cont_datos", {}, []);
+  const { datos: invHoy } = useFinDatos("fin_inventario_odoo", {}, []);
+  const SUBS = [["resumen", "Resumen"], ["balance", "Balance general"], ["incrementos", "Incrementos"], ["ratios", "Ratios"], ["como", "Cómo se arma"]];
+  const cabeza = (
+    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "14px 0 6px", alignItems: "center" }}>
+      {SUBS.map(([k, l]) => <button key={k} className={"met-chip" + (sub === k ? " on" : "")} onClick={() => setSub(k)} aria-pressed={sub === k}>{l}</button>)}
+      {sub !== "como" && <span style={{ marginLeft: "auto", display: "inline-flex", gap: 6 }}>
+        {[["mes", "Por mes"], ["anio", "Por año"]].map(([k, l]) => <button key={k} className={"met-chip" + (gran === k ? " on" : "")} onClick={() => { setGran(k); setSel(null); }} aria-pressed={gran === k}>{l}</button>)}
+      </span>}
+    </div>
+  );
+  if (error) return <>{cabeza}<AvisoFin malo>No se pudo cargar el balance: {error}</AvisoFin></>;
+  if (!d) return <>{cabeza}<div style={{ padding: "50px 0", textAlign: "center", color: MT.texto2 }}>Armando tu balance…</div></>;
+  const c = contPrepara(d, null);
+  const B = balanceLibros(c);
+  if (!B) return <>{cabeza}<AvisoFin>Todavía no hay libros cargados para armar el balance.</AvisoFin></>;
+  const P = balPeriodos(B, gran);
+  const idx = Math.min(sel === null ? P.length - 1 : sel, P.length - 1);
+  const p = P[idx];
+  const prev = idx > 0 ? P[idx - 1] : B.apertura;
+  const prevR = idx > 0 ? balRatios(P[idx - 1]) : null;
+  const R = balRatios(p);
+  const ultMes = B.meses[B.meses.length - 1];
+  const estMeses = B.filas.filter(f => f.estimado).map(f => mesLargoC(f.m));
+  const invNeg = B.filas.filter(f => f.inventario < 0).map(f => mesLargoC(f.m));
+  const maxCuadre = Math.max(...B.filas.map(f => Math.abs(f.cuadre)));
+  const cajaDif = Math.max(...B.filas.filter(f => f.cajaFlujo !== null).map(f => Math.abs(f.caja - f.cajaFlujo)), 0);
+  const avisos = (
+    <>
+      {estMeses.length > 0 && <AvisoFin><b>{estMeses.join(", ")}</b>: tu archivo no trae el costo de ventas, así que lo estimé con el {pctM((B.ratioCosto || 0) * 100, 1)} de las ventas (el promedio de tus últimos tres meses con estado de resultados). Con el costo real, el inventario y la utilidad de esos meses cambian.</AvisoFin>}
+      {invNeg.length > 0 && <AvisoFin>El inventario sale negativo en <b>{invNeg.join(", ")}</b>: vendiste mercancía que ya tenías antes de noviembre 2025 y esa existencia inicial no está en los libros. Si me das el valor del inventario al 1-nov-2025, lo agrego como apertura y se corrige todo el balance.</AvisoFin>}
+      {B.ajuste > 0.5 && <AvisoFin>El inventario está <b>anclado a Odoo</b>: incluye un ajuste de <b>{usdM(B.ajuste, 0)}</b> por mercancía que Odoo tiene y que los libros no registraron como compra. Se explica en “Cómo se arma”.</AvisoFin>}
+      {(maxCuadre > 0.01 || cajaDif > 0.01) && <AvisoFin malo>El balance no cuadra del todo (diferencia {usdM(maxCuadre, 2)} en el balance, {usdM(cajaDif, 2)} contra el flujo de caja). Revisa la pestaña “Contabilidad (libros) › Conciliación”.</AvisoFin>}
+    </>
+  );
+  const selector = (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", margin: "10px 0 4px", fontSize: 13, color: MT.texto2 }}>
+      <label htmlFor="bal-per" style={{ fontWeight: 700 }}>Ver el cierre de:</label>
+      <select id="bal-per" value={idx} onChange={(e) => setSel(Number(e.target.value))} style={{ border: `1px solid ${MT.borde}`, borderRadius: 10, padding: "7px 10px", fontSize: 13, background: "#fff", color: MT.texto }}>
+        {P.map((x, i) => <option key={x.k} value={i}>{balEtqL(x)}{balSubEtq(x) ? ` (${balSubEtq(x)})` : ""}</option>)}
+      </select>
+      <span style={{ color: MT.suave }}>Cambios contra {idx > 0 ? balEtqL(P[idx - 1]) : "la apertura (1-nov-2025)"}.</span>
+    </div>
+  );
+  const etiq = P.map(x => x.k);
+  const etqX = (k) => balEtq(P.find(x => x.k === k) || { k, nMeses: 1 });
+
+  // ───────── RESUMEN ─────────
+  const resumen = (() => {
+    const crec = (() => { if (idx === 0) return null; const a = P[idx - 1]; const va = a.ventas / a.nMeses, vb = p.ventas / p.nMeses; return va > 0 ? (vb / va - 1) * 100 : null; })();
+    return (
+      <div>
+        {avisos}
+        {selector}
+        <SecT sub={`Foto del negocio al cierre de ${balEtqL(p)}. Toca el “?” de cada tarjeta para ver cómo se calcula.`}>Qué tienes, qué debes y qué es tuyo</SecT>
+        <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))" }}>
+          <Kpi etiqueta="Activo total" acento retraso={0} formula="Todo lo que tiene el negocio: caja, inventario, cuentas por cobrar, obra del local, equipos y muebles."
+            pie={<PieDelta cur={p.activo} prev={prev.activo} />}>{usdM(p.activo, 0)}</Kpi>
+          <Kpi etiqueta={`Inventario al cierre de ${balEtqL(p)}`} retraso={60} formula="Valor al costo de la mercancía que quedaba al cierre del período, anclado al inventario real de Odoo: compras menos costo de lo vendido, más el ajuste de apertura. El inventario de hoy está más abajo y es otra fecha."
+            pie={<div><PieDelta cur={p.inventario} prev={prev.inventario} />{invHoy && nF(invHoy.valor) > 0 && <div style={{ fontSize: 12, color: MT.texto2, marginTop: 4 }}>Hoy en Odoo: <b>{usdM(invHoy.valor, 0)}</b></div>}</div>}>{usdM(p.inventario, 0)}</Kpi>
+          <Kpi etiqueta="Pasivo total" retraso={120} formula="Lo que debes: facturas de proveedores por pagar. Sale de tus libros."
+            pie={<PieDelta cur={p.pasivo} prev={prev.pasivo} malSube />}>{usdM(p.pasivo, 0)}</Kpi>
+          <Kpi etiqueta="Patrimonio" retraso={180} formula="Activo − Pasivo. Es lo que es tuyo: capital aportado más utilidades acumuladas."
+            pie={<PieDelta cur={p.patrimonio} prev={prev.patrimonio} />}>{usdM(p.patrimonio, 0)}</Kpi>
+          <Kpi etiqueta="Caja y bancos" retraso={240} formula="Saldo de tu flujo de caja al cierre del período."
+            pie={<PieDelta cur={p.caja} prev={prev.caja} />}>{usdM(p.caja, 0)}</Kpi>
+          <Kpi etiqueta={gran === "mes" ? "Utilidad del mes" : "Utilidad del año"} retraso={300} formula="Ventas netas − costo de ventas − gastos del período. Los equipos y muebles no se restan: son activo."
+            pie={idx > 0 ? <PieDelta cur={p.utilMes / p.nMeses} prev={P[idx - 1].utilMes / P[idx - 1].nMeses} sufijo={gran === "mes" ? "vs. mes anterior" : "por mes vs. año anterior"} /> : <div style={{ fontSize: 12, color: MT.suave }}>Primer período</div>}>
+            <span style={{ color: p.utilMes < 0 ? MT.malo : MT.bueno }}>{signoUsd(p.utilMes, 0)}</span></Kpi>
+        </div>
+
+        <SecT sub="Cómo crecen lo que tienes, lo que debes y lo que es tuyo.">Activo, pasivo y patrimonio en el tiempo</SecT>
+        <div className="met-card"><GraficaLineas etiquetas={etiq} etiquetaX={etqX} descripcion="Activo, pasivo y patrimonio por período" alto={240}
+          series={[{ nombre: "Activo", color: MT.rojo, valores: P.map(x => x.activo), formato: (v) => usdM(v, 0), area: true }, { nombre: "Patrimonio", color: MT.bueno, valores: P.map(x => x.patrimonio), formato: (v) => usdM(v, 0) }, { nombre: "Pasivo", color: "#B7791F", valores: P.map(x => x.pasivo), formato: (v) => usdM(v, 0) }]} /></div>
+
+        <SecT sub="Valor al costo de la mercancía al cierre de cada período, anclado a Odoo. El inventario de hoy está en la tarjeta de abajo.">Inventario de mercancía</SecT>
+        <div className="met-card"><GraficaNegativos tipo="linea" area etiquetas={etiq} etiquetaX={etqX} valores={P.map(x => x.inventario)} color={MT.rojo} nombre="inventario" descripcion="Inventario de mercancía por período" /></div>
+        <PuenteInventario desde={sumarDiasISO(ultMes + "-01", diasDelMesB(ultMes))} ultMes={ultMes} invLibros={B.filas[B.filas.length - 1].inventario} />
+
+        <SecT sub="Indicadores clave del período seleccionado; la flecha compara con el período anterior.">KPI importantes de finanzas</SecT>
+        <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))" }}>
+          <Kpi etiqueta="Ventas netas" formula="Ventas del período con los reembolsos ya restados." pie={idx > 0 ? <PieDelta cur={p.ventas / p.nMeses} prev={P[idx - 1].ventas / P[idx - 1].nMeses} sufijo={gran === "mes" ? "vs. mes anterior" : "por mes vs. año anterior"} /> : <div style={{ fontSize: 12, color: MT.suave }}>Primer período</div>}>{usdM(p.ventas, 0)}</Kpi>
+          <Kpi etiqueta="Crecimiento de ventas" formula={gran === "mes" ? "Ventas del mes ÷ ventas del mes anterior − 1." : "Ventas promedio por mes de este año ÷ las del año anterior − 1 (los años no tienen los mismos meses)."}
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>{gran === "mes" ? "contra el mes anterior" : "ventas por mes, contra el año anterior"} · sano: +2% o más</div>}>
+            <span style={{ color: COL_EST[estCrec(crec)] || MT.suave }}>{crec === null ? "—" : balSp(crec)}</span></Kpi>
+          <Kpi etiqueta="Margen bruto" formula="(Ventas − costo de ventas) ÷ Ventas. Lo que queda de cada venta antes de gastos." pie={prevR && prevR.margenBruto !== null ? <div style={{ fontSize: 12, color: MT.suave }}>antes {balFmt(prevR.margenBruto, "pct")} · sano: 35% o más</div> : <div style={{ fontSize: 12, color: MT.suave }}>sano: 35% o más</div>}>
+            <span style={{ color: COL_EST[estMargen(R.margenBruto)] || MT.texto }}>{balFmt(R.margenBruto, "pct")}</span></Kpi>
+          <Kpi etiqueta="Rentabilidad neta" formula="Utilidad neta ÷ Ventas netas." pie={<div style={{ fontSize: 12, color: MT.suave }}>{prevR && prevR.rentab !== null ? `antes ${balFmt(prevR.rentab, "pct")} · ` : ""}sano: 8% o más</div>}>
+            <span style={{ color: COL_EST[estRentab(R.rentab)] || MT.texto }}>{balFmt(R.rentab, "pct")}</span></Kpi>
+          <Kpi etiqueta="Días de inventario" formula="Inventario ÷ Costo de ventas × días del período. Cuántos días de venta tienes en bodega." pie={<div style={{ fontSize: 12, color: MT.suave }}>rotación {R.rotInv === null ? "—" : R.rotInv.toFixed(1) + "x"} al año · sano: 120 días o menos</div>}>
+            <span style={{ color: COL_EST[estDiasInv(R.diasInv)] || MT.texto }}>{balFmt(R.diasInv, "dias")}</span></Kpi>
+          <Kpi etiqueta="Capital de trabajo" formula="Activo corriente − Pasivo corriente (el fondo de maniobra)." pie={<PieDelta cur={p.ac - p.cxp} prev={prev.ac - prev.cxp} />}>{usdM(p.ac - p.cxp, 0)}</Kpi>
+          <Kpi etiqueta="Flujo de caja del período" formula="Saldo final − saldo inicial de caja en tu flujo de caja." pie={prevR && prevR.flujo !== null ? <div style={{ fontSize: 12, color: MT.suave }}>antes {signoUsd(prevR.flujo, 0)}</div> : null}>
+            <span style={{ color: R.flujo !== null && R.flujo < 0 ? MT.malo : MT.bueno }}>{R.flujo === null ? "—" : signoUsd(R.flujo, 0)}</span></Kpi>
+          <Kpi etiqueta="ROE al año (rentabilidad de tu dinero)" formula="Utilidad neta ÷ Patrimonio, llevado a un año (un mes se multiplica por 365 ÷ días del mes). Un ROE de 4% en un mes equivale a cerca de 48% al año. Sano para un negocio en crecimiento: 15% o más."
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>en el período: {balFmt(R.roeP, "pct")} · ROA al año {balFmt(R.roa, "pct")}</div>}>
+            <span style={{ color: COL_EST[BAL_RATIOS.find(r => r.k === "roe").est(R.roe)] || MT.texto }}>{balFmt(R.roe, "pct")}</span></Kpi>
+        </div>
+      </div>
+    );
+  })();
+
+  // ───────── BALANCE (cifras, vertical, horizontal) ─────────
+  const celda = (f, x, i) => {
+    const v = nF(x[f.k]);
+    if (modo === "cifras") return <span>{signoUsd(v, 2)}</span>;
+    if (modo === "vertical") return <span>{nF(x.activo) > 0 ? signoPct((v / nF(x.activo)) * 100, 1) : "—"}</span>;
+    const q = i > 0 ? P[i - 1] : B.apertura;
+    const { dd, pc } = balDelta(v, q[f.k]);
+    const bueno = f.malSube ? dd <= 0 : dd >= 0;
+    const col = Math.abs(dd) < 0.005 ? MT.suave : bueno ? MT.bueno : MT.malo;
+    return <><div style={{ color: col, fontWeight: 700 }}>{balSm(dd, 0)}</div><div style={{ color: col, fontSize: 11 }}>{balSp(pc)}</div></>;
+  };
+  const baja = () => descargarCsvEvo(`balance-general-${gran === "mes" ? "mensual" : "anual"}`, ["Concepto", ...P.map(balEtqL)],
+    BAL_FILAS.filter(f => f.k).map(f => [f.et, ...P.map(x => redC(nF(x[f.k])))]));
+  const balance = (
+    <div>
+      {avisos}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "12px 0 6px", alignItems: "center" }}>
+        {[["cifras", "Cifras"], ["vertical", "Análisis vertical (% del activo)"], ["horizontal", "Análisis horizontal (cambio vs. anterior)"]].map(([k, l]) => <button key={k} className={"met-chip" + (modo === k ? " on" : "")} onClick={() => setModo(k)} aria-pressed={modo === k}>{l}</button>)}
+        <button className="met-chip" style={{ marginLeft: "auto" }} onClick={baja}>Descargar tabla (CSV)</button>
+      </div>
+      <div style={{ fontSize: 12.5, color: MT.texto2, margin: "2px 2px 10px", lineHeight: 1.55 }}>
+        {modo === "cifras" && "Saldos al cierre de cada período. Activo = Pasivo + Patrimonio."}
+        {modo === "vertical" && "Cada renglón como % del activo total: muestra de qué está hecho el negocio (cuánto es caja, cuánto inventario, cuánto es tuyo)."}
+        {modo === "horizontal" && "Cuánto cambió cada renglón contra el período anterior, en dólares y en %. Verde = mejora; naranja = empeora (para el pasivo, subir es naranja)."}
+      </div>
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="met-tabla" style={{ minWidth: Math.max(720, 250 + P.length * (modo === "horizontal" ? 104 : 96)) }}>
+          <thead><tr><th style={{ position: "sticky", left: 0, background: MT.tarjeta, zIndex: 1, minWidth: 240 }}>Concepto</th>
+            {P.map(x => <th key={x.k} style={{ whiteSpace: "nowrap" }}>{balEtqL(x)}{balSubEtq(x) && <div style={{ fontSize: 10.5, fontWeight: 500, color: MT.suave }}>{balSubEtq(x)}</div>}{x.estimado && <div style={{ fontSize: 10.5, fontWeight: 600, color: "#B7791F" }}>costo estimado</div>}</th>)}</tr></thead>
+          <tbody>
+            {BAL_FILAS.map((f, i) => {
+              if (f.t) return <tr key={i} style={{ background: f.t === "h" ? "#F1F1F3" : "#FAFAFB" }}><td colSpan={P.length + 1} style={{ position: "sticky", left: 0, fontWeight: 800, fontSize: f.t === "h" ? 12.5 : 12, color: f.t === "h" ? MT.texto : MT.texto2, paddingLeft: f.t === "h" ? 12 : 18 }}>{f.et}</td></tr>;
+              const fuerte = f.fuerte || f.tot; const fondo = f.fuerte ? "#FDEEEE" : f.tot ? "#F6F6F7" : MT.tarjeta;
+              return <tr key={i} style={{ fontWeight: fuerte ? 800 : 500, background: fondo }}>
+                <td style={{ position: "sticky", left: 0, background: fondo, zIndex: 1, paddingLeft: fuerte ? 12 : 26 }}>{f.et}</td>
+                {P.map((x, j) => <td key={x.k} style={{ whiteSpace: "nowrap", color: modo === "cifras" && nF(x[f.k]) < 0 ? MT.malo : MT.texto }}>{celda(f, x, j)}</td>)}
+              </tr>;
+            })}
+            {modo === "cifras" && <tr style={{ fontSize: 12, color: MT.suave }}><td style={{ position: "sticky", left: 0, background: MT.tarjeta, paddingLeft: 12 }}>Diferencia (debe ser $0.00)</td>{P.map(x => <td key={x.k} style={{ color: Math.abs(x.cuadre) > 0.01 ? MT.malo : MT.bueno }}>{usdM(Math.abs(x.cuadre) < 0.005 ? 0 : x.cuadre, 2)}</td>)}</tr>}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ fontSize: 11.5, color: MT.suave, margin: "8px 2px 0", lineHeight: 1.6 }}>Los libros llegan hasta {mesLargoC(ultMes)}. La obra, los equipos y los muebles están a su costo, sin depreciación. {gran === "anio" && "En la vista por año, cada columna es el saldo al cierre del último mes cargado de ese año."}</div>
+    </div>
+  );
+
+  // ───────── INCREMENTOS ─────────
+  const ITEMS = [["inventario", "Mercancía (inventario)", false], ["activo", "Activo total", false], ["pasivo", "Pasivo total", true], ["patrimonio", "Patrimonio", false]];
+  const itemSel = ITEMS.find(x => x[0] === incItem) || ITEMS[0];
+  const dp = (x, i) => balDelta(x[itemSel[0]], (i > 0 ? P[i - 1] : B.apertura)[itemSel[0]]).dd;
+  const incrementos = (
+    <div>
+      {avisos}
+      <SecT sub="Cuánto subió o bajó cada uno en cada período contra el anterior. Elige cuál ver en la gráfica.">Incremento de mercancía, activo, pasivo y patrimonio</SecT>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "4px 0 10px" }}>
+        {ITEMS.map(([k, l]) => <button key={k} className={"met-chip" + (incItem === k ? " on" : "")} onClick={() => setIncItem(k)} aria-pressed={incItem === k}>{l}</button>)}
+      </div>
+      <div className="met-card"><GraficaNegativos etiquetas={etiq} etiquetaX={etqX} valores={P.map((x, i) => dp(x, i))} nombre={`cambio en ${itemSel[1].toLowerCase()}`} descripcion={`Cambio de ${itemSel[1]} por período`} /></div>
+      <div style={{ fontSize: 11.5, color: MT.suave, margin: "6px 2px 0" }}>Verde = subió; naranja = bajó. {itemSel[2] ? "Para el pasivo, subir significa que debes más." : ""}</div>
+      <SecT sub="Dólares y % de cambio contra el período anterior.">Tabla de incrementos</SecT>
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="met-tabla" style={{ minWidth: Math.max(720, 230 + P.length * 104) }}>
+          <thead><tr><th style={{ position: "sticky", left: 0, background: MT.tarjeta, zIndex: 1, minWidth: 220 }}>Concepto</th>{P.map(x => <th key={x.k} style={{ whiteSpace: "nowrap" }}>{balEtqL(x)}</th>)}</tr></thead>
+          <tbody>
+            {ITEMS.map(([k, l, malSube]) => (
+              <tr key={k} style={{ fontWeight: 600 }}>
+                <td style={{ position: "sticky", left: 0, background: MT.tarjeta, zIndex: 1 }}>{l}</td>
+                {P.map((x, i) => {
+                  const { dd, pc } = balDelta(x[k], (i > 0 ? P[i - 1] : B.apertura)[k]);
+                  const col = Math.abs(dd) < 0.005 ? MT.suave : (malSube ? dd <= 0 : dd >= 0) ? MT.bueno : MT.malo;
+                  return <td key={x.k} style={{ whiteSpace: "nowrap" }}><div style={{ color: col, fontWeight: 800 }}>{balSm(dd, 0)}</div><div style={{ color: col, fontSize: 11 }}>{balSp(pc)}</div></td>;
+                })}
+              </tr>
+            ))}
+            <tr style={{ background: "#F1F1F3" }}><td colSpan={P.length + 1} style={{ fontWeight: 800, fontSize: 12.5 }}>De dónde sale el cambio</td></tr>
+            <tr><td style={{ position: "sticky", left: 0, background: MT.tarjeta, paddingLeft: 22 }}>Inventario = Compras del período</td>{P.map(x => <td key={x.k} style={{ whiteSpace: "nowrap" }}>{signoUsd(x.compras, 0)}</td>)}</tr>
+            <tr><td style={{ position: "sticky", left: 0, background: MT.tarjeta, paddingLeft: 22 }}>Inventario = (−) Costo de lo vendido</td>{P.map(x => <td key={x.k} style={{ whiteSpace: "nowrap" }}>{signoUsd(-x.costo, 0)}{x.estimado ? " *" : ""}</td>)}</tr>
+            <tr><td style={{ position: "sticky", left: 0, background: MT.tarjeta, paddingLeft: 22 }}>Patrimonio = Utilidad del período</td>{P.map(x => <td key={x.k} style={{ whiteSpace: "nowrap", color: x.utilMes < 0 ? MT.malo : MT.texto }}>{signoUsd(x.utilMes, 0)}</td>)}</tr>
+            <tr><td style={{ position: "sticky", left: 0, background: MT.tarjeta, paddingLeft: 22 }}>Patrimonio = Aportes de capital</td>{P.map((x, i) => <td key={x.k} style={{ whiteSpace: "nowrap" }}>{signoUsd(x.capital - nF((i > 0 ? P[i - 1] : B.apertura).capital), 0)}</td>)}</tr>
+          </tbody>
+        </table>
+      </div>
+      <div style={{ fontSize: 11.5, color: MT.suave, margin: "8px 2px 0", lineHeight: 1.6 }}>El inventario sube cuando compras más de lo que vendes (al costo) y baja cuando vendes más de lo que compras. El patrimonio sube con la utilidad y con el dinero que aportas. {P.some(x => x.estimado) && "* Costo de ventas estimado."}</div>
+    </div>
+  );
+
+  // ───────── RATIOS ─────────
+  const bajaR = () => descargarCsvEvo(`ratios-${gran === "mes" ? "mensual" : "anual"}`, ["Ratio", "Fórmula", ...P.map(balEtqL)],
+    BAL_RATIOS.map(r => [r.n, r.f, ...P.map(x => { const v = balRatios(x)[r.k]; return v === null ? (r.sinDeuda ? "Sin deudas" : "") : r.u === "pct" ? redC(v * 100) + "%" : redC(v); })]));
+  const textoR = (r, v) => v === null && r.sinDeuda ? "Sin deudas" : balFmt(v, r.u);
+  const ratios = (
+    <div>
+      {avisos}
+      {selector}
+      <SecT sub={`Cierre de ${balEtqL(p)}${gran === "anio" && p.nMeses < 12 ? ` (año parcial de ${p.nMeses} meses)` : ""}. Los ratios de rentabilidad y rotación están llevados a un año para poder compararlos con los rangos sanos. El punto de color es un semáforo sencillo: verde sano, ámbar atención, naranja revisar.`}>Tus 13 ratios</SecT>
+      <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))" }}>
+        {BAL_RATIOS.map((r, i) => {
+          const v = R[r.k]; const e = r.est(v, p); const col = e ? COL_EST[e] : MT.texto;
+          return <Kpi key={r.k} etiqueta={r.n} retraso={Math.min(i * 30, 300)} formula={<><b>{r.f}.</b> {r.que}</>}
+            pie={<div style={{ fontSize: 12, color: MT.texto2, lineHeight: 1.5 }}>{r.lee(v, p)}{prevR && <div style={{ color: MT.suave, marginTop: 4 }}>Antes: {textoR(r, prevR[r.k])}</div>}</div>}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>{e && <i aria-hidden="true" style={{ width: 10, height: 10, borderRadius: "50%", background: col, display: "inline-block" }} />}<span style={{ color: col }}>{textoR(r, v)}</span></span></Kpi>;
+        })}
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div className="met-sec" style={{ flex: 1, minWidth: 220 }}>Ratios período por período</div>
+        <button className="met-chip" onClick={bajaR}>Descargar tabla (CSV)</button>
+      </div>
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="met-tabla" style={{ minWidth: Math.max(720, 250 + P.length * 96) }}>
+          <thead><tr><th style={{ position: "sticky", left: 0, background: MT.tarjeta, zIndex: 1, minWidth: 240 }}>Ratio</th>{P.map(x => <th key={x.k} style={{ whiteSpace: "nowrap" }}>{balEtqL(x)}</th>)}</tr></thead>
+          <tbody>{BAL_RATIOS.map(r => (
+            <tr key={r.k}><td style={{ position: "sticky", left: 0, background: MT.tarjeta, zIndex: 1, fontWeight: 600 }}>{r.n}</td>
+              {P.map(x => { const v = balRatios(x)[r.k]; const e = r.est(v, x); return <td key={x.k} style={{ whiteSpace: "nowrap", color: e ? COL_EST[e] : MT.texto, fontWeight: e ? 700 : 500 }}>{textoR(r, v)}</td>; })}</tr>
+          ))}</tbody>
+        </table>
+      </div>
+      <SecT sub="Referencia para un negocio de ropa y calzado en crecimiento. Son guías generales de análisis financiero, no una norma: úsalas para comparar mes contra mes y ver qué revisar.">Rangos sanos de cada indicador</SecT>
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <table className="met-tabla" style={{ minWidth: 760 }}>
+          <thead><tr><th style={{ minWidth: 200 }}>Indicador</th><th style={{ color: COL_EST.bueno }}>Sano</th><th style={{ color: COL_EST.atencion }}>Atención</th><th style={{ color: COL_EST.malo }}>Revisar</th><th style={{ minWidth: 280 }}>Por qué</th></tr></thead>
+          <tbody>{BAL_RANGOS.map(r => (
+            <tr key={r.n}><td style={{ fontWeight: 600 }}>{r.n}</td><td style={{ color: COL_EST.bueno, fontWeight: 700 }}>{r.ver}</td><td style={{ color: COL_EST.atencion, fontWeight: 700 }}>{r.amb}</td><td style={{ color: COL_EST.malo, fontWeight: 700 }}>{r.rev}</td><td style={{ fontSize: 12, color: MT.texto2, whiteSpace: "normal", lineHeight: 1.5 }}>{r.por}</td></tr>
+          ))}</tbody>
+        </table>
+      </div>
+    </div>
+  );
+
+  // ───────── CÓMO SE ARMA ─────────
+  const Par = ({ t, children }) => <div className="met-card" style={{ marginBottom: 10 }}><div style={{ fontWeight: 800, fontSize: 14 }}>{t}</div><div style={{ fontSize: 12.5, color: MT.texto2, lineHeight: 1.65, marginTop: 4 }}>{children}</div></div>;
+  const como = (
+    <div>
+      <SecT sub="Para que sepas de dónde sale cada número y qué supuestos hice.">Cómo se arma este balance</SecT>
+      <Par t="Fuente">Tus libros guardados en “Contabilidad (libros)” ({B.meses.length} meses, de {mesLargoC(B.meses[0])} a {mesLargoC(ultMes)}): libro diario, balances, estados de resultados y flujos de caja, con las correcciones del 9-nov-2026. Es solo lectura: no cambia Odoo ni tus libros.</Par>
+      <Par t="Caja y bancos">Saldo inicial de caja ({usdM(B.ini, 2)}) más los movimientos de la cuenta Caja y banco. Coincide con el saldo final de tu flujo de caja real en todos los meses.</Par>
+      <Par t="Inventario de mercancía (anclado a Odoo)">Tu cuenta Mercancía solo suma compras y nunca resta lo vendido. Por eso el balance calcula: mercancía inicial + compras al contado + pagos a proveedores que superan la deuda inicial (esas facturas no estaban registradas como compra) − costo de ventas de tu estado de resultados. La mercancía inicial de tu archivo ({usdM(B.apertura.inventario, 0)}) es el punto de partida. Como Odoo es la referencia del inventario real, el cálculo se ancló a Odoo con un ajuste de {usdM(B.ajuste, 0)} en total (cuenta “Ajuste de inventario” dentro del patrimonio, repartido en partes iguales de nov-2025 a ago-2026 porque no se sabe cuándo entró): es mercancía que Odoo tiene y que nunca se registró como compra. No pasa por el estado de resultados, así que no cambia tu utilidad.</Par>
+      <Par t="Compras de Odoo desde septiembre">Agregué a tu libro diario las compras recibidas en Odoo desde septiembre ({usdM(B.postCompras, 0)} en total). Las compras ya pagadas se registraron como pagadas con caja y banco; solo P00137 y P00138 (GP Corporation, $9,662) siguen como por pagar a proveedores. No aparecen como columnas del balance porque aún faltan las ventas, gastos y caja de esos meses; cuando me pases los libros de septiembre en adelante, esas compras se reemplazan por las reales.</Par>
+      <Par t="Cuentas por cobrar y por pagar">Vendes al contado, así que no hay cuentas por cobrar. Lo que debes a proveedores sale de la inversión inicial: se compró a crédito {usdM(B.apertura.cxp, 0)} en mercancía (GP Corporation y La Paz International) y esa deuda baja con cada pago a proveedores de tus libros. Cuando ya está pagada, el pasivo queda en $0 y los ratios dicen “sin deudas”. Si debes impuestos u otras facturas, ahí falta cargarlas.</Par>
+      <Par t="Inversión inicial y activo fijo">La inversión inicial de tu archivo ({usdM(B.apertura.activo - B.apertura.caja, 0)} entre mercancía, obra del local, mobiliario, equipos y bolsas) está en la apertura: lo pagado en efectivo y la mercancía de TIM ARD, que fue un aporte en especie, se registraron como capital social; lo comprado a crédito (GP Corporation y La Paz International) como deuda con proveedores. Muebles, equipos y obra del local van a su costo de compra, sin depreciación. En el estado de resultados de tus archivos algunos de esos equipos aparecen como gasto; aquí se tratan como activo, por eso la utilidad de enero, junio y julio aquí es mayor que en tu estado de resultados por el valor del equipo comprado.</Par>
+      <Par t="Patrimonio">Capital social (incluye los {usdM(B.ini, 0)} de saldo inicial de caja, lo pagado en efectivo de la inversión inicial y los aportes posteriores) más las utilidades acumuladas (ventas − costo de ventas − gastos). Activo = Pasivo + Patrimonio se verifica mes a mes.</Par>
+      <div className="met-card" style={{ borderColor: "rgba(227,30,36,.35)" }}>
+        <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 6 }}>Datos que me ayudarían a afinar el balance</div>
+        <ol style={{ margin: "0 0 0 18px", padding: 0, fontSize: 12.5, color: MT.texto2, lineHeight: 1.75 }}>
+          <li>Libros de <b>septiembre y octubre</b> (y noviembre cuando cierre): hoy el balance se detiene en {mesLargoC(ultMes)}.</li>
+          <li><b>Estado de resultados de agosto</b> con su costo de ventas (hoy está estimado).</li>
+          <li>La <b>fecha en que pagaste</b> las compras de Odoo desde septiembre (hoy se registran en el mes de la compra).</li>
+          <li>Si <b>debes</b> facturas a proveedores, impuestos (ITBMS) o préstamos, y si te deben a ti: monto y fecha de cada uno.</li>
+          <li>Si quieres <b>depreciar</b> equipos y muebles: vida útil estimada de cada uno.</li>
+        </ol>
+      </div>
+    </div>
+  );
+  const cuerpo = sub === "resumen" ? resumen : sub === "balance" ? balance : sub === "incrementos" ? incrementos : sub === "ratios" ? ratios : como;
+  return (
+    <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
+      <div className="met-card" style={{ marginTop: 12, fontSize: 13, color: MT.texto2, lineHeight: 1.6 }}>
+        <b style={{ color: MT.texto }}>Balance general de tus libros.</b> Qué tienes (activo), qué debes (pasivo) y qué es tuyo (patrimonio), con análisis vertical y horizontal, incrementos y ratios. Cifras hasta {mesLargoC(ultMes)}.
+      </div>
+      {cabeza}
+      {cuerpo}
+    </div>
+  );
+}
+
+function FinanzasPanel({ desde, hasta, filtro, productos, onCostosCambio }) {
+  const [vista, setVista] = useState("resumen");
+  const VISTAS = [["resumen", "Resumen"], ["flujo", "Flujo de caja"], ["resultados", "Estado de resultados"], ["balance", "Balance general"], ["gastos", "Gastos"], ["comisiones", "Comisiones de guías"], ["margen", "Márgenes"], ["compras", "Compras (Odoo)"], ["costos", "Costos de productos"], ["cuentas", "Por cobrar y pagar"], ["contabilidad", "Contabilidad (libros)"], ["control", "Ajustes y control"]];
+  return (
+    <div className="met">
+      <style>{ESTILO_MET}</style>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <h2 className="met-h1">Finanzas</h2>
+          <div className="met-sub" style={{ marginTop: 6 }}>Cuánto ganas de verdad después de costos, anuncios y gastos; qué productos dejan más; y cuánto dinero te deben y debes. Visible solo para ti.</div>
+        </div>
+        <div className="met-live"><Lock size={12} /> Privado · solo dueño</div>
+      </div>
+      <div style={{ margin: "18px 0 8px" }}>{filtro}</div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "14px 0 4px" }}>
+        {VISTAS.map(([k, l]) => <button key={k} className={"met-chip" + (vista === k ? " on" : "")} onClick={() => setVista(k)}>{l}</button>)}
+      </div>
+      {vista === "resumen" && <FinResumen desde={desde} hasta={hasta} irA={setVista} />}
+      {vista === "flujo" && <FinEvolucion modo="flujo" irA={setVista} />}
+      {vista === "resultados" && <FinEvolucion modo="resultados" irA={setVista} />}
+      {vista === "balance" && <FinBalance />}
+      {vista === "gastos" && <FinGastos desde={desde} hasta={hasta} />}
+      {vista === "comisiones" && <FinComisiones desde={desde} hasta={hasta} />}
+      {vista === "margen" && <FinMargen desde={desde} hasta={hasta} irA={setVista} />}
+      {vista === "compras" && <FinCompras desde={desde} hasta={hasta} />}
+      {vista === "costos" && <FinCostos productos={productos} onGuardado={onCostosCambio} />}
+      {vista === "cuentas" && <FinCuentas />}
+      {vista === "contabilidad" && <FinContabilidad irA={setVista} />}
+      {vista === "control" && <FinControl />}
+    </div>
+  );
+}
+
+// ═══════════ VENTAS DE TIENDA FÍSICA (punto de venta de Odoo) — SOLO DUEÑO ═══════════
+// Las ventas del POS de Odoo se copian (solo lectura) a tablas privadas cada 10 minutos. Esta vista solo habla con
+// la función pos_resumen, que vuelve a comprobar que quien pregunta es el dueño.
+function haceCuanto(iso) {
+  if (!iso) return "";
+  const min = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+  if (min < 1) return "hace un momento";
+  if (min < 60) return `hace ${min} min`;
+  if (min < 1440) return `hace ${Math.round(min / 60)} h`;
+  return `hace ${Math.round(min / 1440)} días`;
+}
+// ── Rendimiento de la tienda física: ventas y ganancia por metro cuadrado + análisis por producto ──
+const TIPO_ESPACIO = { showroom: "Showroom (sala de ventas)", deposito: "Depósito", bodega: "Bodega", otro: "Otro" };
+const DIAS_SEM = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+const num2 = (v) => (v === null || v === undefined || v === "" || Number.isNaN(Number(v))) ? null : Number(v);
+
+function EspacioFila({ e, onGuardar, onBorrar, ocupado }) {
+  const [f, setF] = useState({ nombre: e.nombre || "", tipo: e.tipo || "showroom", m2: e.m2 === null || e.m2 === undefined ? "" : String(e.m2), cuenta_para_venta: !!e.cuenta_para_venta, nota: e.nota || "" });
+  const cambio = f.nombre !== (e.nombre || "") || f.tipo !== e.tipo || f.m2 !== (e.m2 === null || e.m2 === undefined ? "" : String(e.m2)) || f.cuenta_para_venta !== !!e.cuenta_para_venta;
+  const inp = { padding: "7px 9px", border: `1px solid ${MT.borde}`, borderRadius: 8, fontSize: 13, background: "#fff", color: MT.texto };
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(140px,1.4fr) minmax(130px,1fr) 90px auto auto", gap: 8, alignItems: "center", padding: "8px 0", borderBottom: `1px solid ${MT.rejilla}` }}>
+      <input style={inp} value={f.nombre} onChange={ev => setF({ ...f, nombre: ev.target.value })} aria-label="Nombre del espacio" />
+      <select style={inp} value={f.tipo} onChange={ev => setF({ ...f, tipo: ev.target.value, cuenta_para_venta: ev.target.value === "showroom" ? true : f.cuenta_para_venta })} aria-label="Tipo de espacio">
+        {Object.entries(TIPO_ESPACIO).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+      </select>
+      <input style={inp} inputMode="decimal" placeholder="m²" value={f.m2} onChange={ev => setF({ ...f, m2: ev.target.value })} aria-label="Metros cuadrados" />
+      <label style={{ fontSize: 12, color: MT.texto2, display: "inline-flex", gap: 6, alignItems: "center", whiteSpace: "nowrap" }}>
+        <input type="checkbox" checked={f.cuenta_para_venta} onChange={ev => setF({ ...f, cuenta_para_venta: ev.target.checked })} /> Es área de venta
+      </label>
+      <div style={{ display: "flex", gap: 6 }}>
+        <button className="met-chip on" disabled={ocupado || !cambio} style={{ opacity: cambio ? 1 : .45 }} onClick={() => onGuardar({ id: e.id, ...f })}>Guardar</button>
+        <button className="met-chip" disabled={ocupado} onClick={() => onBorrar(e)} aria-label={`Quitar ${e.nombre}`}>Quitar</button>
+      </div>
+    </div>
+  );
+}
+
+// ── Estado de resultados de la tienda por mes: ventas → ganancia bruta → gastos → utilidad neta ──
+const COLORES_GASTO = ["#E31E24", "#F59E0B", "#B45309", "#7C3AED", "#0E7490", "#6B7280", "#DB2777", "#65A30D"];
+function EstadoResultadosTienda({ r }) {
+  const m2t = num2(r.m2_total) || 0;
+  const desdeG = r.gastos_desde ? String(r.gastos_desde).slice(0, 7) : null;
+  const meses = (r.serie_mensual || []).filter(s => desdeG && String(s.mes) >= desdeG);
+  if (!meses.length) return <AvisoFin>Todavía no hay gastos de la tienda registrados en este periodo, por eso no se puede armar el estado de resultados. Registra los gastos en Finanzas con canal “tienda”.</AvisoFin>;
+  const det = (r.gastos_detalle || []).filter(x => desdeG && String(x.mes) >= desdeG);
+  const cats = new Map();
+  det.forEach(x => {
+    const c = cats.get(x.categoria) || { nombre: x.categoria, grupo: x.grupo, por: {}, total: 0 };
+    c.por[x.mes] = (c.por[x.mes] || 0) + Number(x.monto || 0); c.total += Number(x.monto || 0); cats.set(x.categoria, c);
+  });
+  const lista = [...cats.values()].sort((a, b) => b.total - a.total);
+  const colM = meses.map(s => {
+    const v = Number(s.ventas) || 0;
+    const gb = s.ganancia_bruta === null || s.ganancia_bruta === undefined ? null : Number(s.ganancia_bruta);
+    const g = lista.reduce((a, c) => a + (c.por[s.mes] || 0), 0);
+    return { mes: s.mes, dias: Number(s.dias) || 0, v, gb, costo: gb === null ? null : v - gb, g, neto: gb === null ? null : gb - g };
+  });
+  const T = colM.reduce((a, c) => ({ v: a.v + c.v, gb: a.gb + (c.gb || 0), g: a.g + c.g, neto: a.neto + (c.neto || 0), dias: a.dias + c.dias }), { v: 0, gb: 0, g: 0, neto: 0, dias: 0 });
+  const costoT = T.v - T.gb;
+  const nMeses = Math.max(0.1, T.dias / 30.4375);
+  const pc = (x) => T.v > 0 ? (x / T.v) * 100 : null;
+  const parcial = colM.some(c => c.dias < 27);
+  const th = { padding: "9px 10px", textAlign: "right", fontWeight: 700, color: MT.texto2, borderBottom: `1px solid ${MT.rejilla}`, whiteSpace: "nowrap" };
+  const td = { padding: "8px 10px", textAlign: "right", borderBottom: `1px solid ${MT.rejilla}`, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" };
+  const tdL = { ...td, textAlign: "left", whiteSpace: "normal" };
+  const fila = (txt, f, total, pct, st = {}, indent = false) => (
+    <tr style={st}>
+      <td style={{ ...tdL, paddingLeft: indent ? 24 : 10 }}>{txt}</td>
+      {colM.map(c => <td key={c.mes} style={td}>{f(c)}</td>)}
+      <td style={{ ...td, fontWeight: 700 }}>{total}</td>
+      <td style={{ ...td, color: MT.texto2 }}>{pct === null || pct === undefined ? "—" : pctM(pct, 1)}</td>
+    </tr>
+  );
+  const sg = (v) => v === null || v === undefined ? "—" : signoUsd(v, 0);
+  const comisiones = (lista.find(c => /comisiones a gu/i.test(c.nombre)) || { total: 0 }).total;
+
+  // Reparto de cada $100 vendidos
+  const partes = [{ k: "costo", nombre: "Costo de la mercancía vendida", monto: costoT, color: MT.tinta }]
+    .concat(lista.map((c, i) => ({ k: c.nombre, nombre: c.nombre, monto: c.total, color: COLORES_GASTO[i % COLORES_GASTO.length], gasto: true, nm: c.nombre === "Alquiler" ? Math.max(1, Object.values(c.por).filter(v => v > 0).length) : nMeses })))
+    .concat([{ k: "neto", nombre: "Te queda (utilidad neta)", monto: T.neto, color: MT.bueno, neto: true }]);
+  const ya = new Set(lista.map(c => c.nombre));
+  const sinRegistro = (r.categorias_gasto || []).map(c => c.categoria).filter(n => !ya.has(n) && !/env[ií]os a clientes|publicidad/i.test(n));
+
+  return (
+    <div className="met-in" style={{ marginTop: 14 }}>
+      <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+        <div style={{ padding: "16px 18px 6px" }}>
+          <div className="met-lbl">Estado de resultados de la tienda, mes a mes</div>
+          <div style={{ fontSize: 12, color: MT.suave, marginTop: 4, lineHeight: 1.5 }}>Ventas sin impuesto, menos el costo de la mercancía vendida, menos los gastos registrados en Finanzas para la tienda (sin compras de mercancía, que ya están en el costo). Desde {fechaCortaM(String(r.gastos_desde).slice(0, 10))}, cuando empezaron a registrarse los gastos.{parcial ? " El mes marcado con * no está completo." : ""}</div>
+        </div>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 560 }}>
+          <thead><tr>
+            <th style={{ ...th, textAlign: "left" }}> </th>
+            {colM.map(c => <th key={c.mes} style={th}>{mesCortoM(c.mes)}{c.dias < 27 ? "*" : ""}</th>)}
+            <th style={th}>Total</th><th style={th}>% de ventas</th>
+          </tr></thead>
+          <tbody>
+            {fila("Ventas", c => usdM(c.v, 0), usdM(T.v, 0), 100, { fontWeight: 700 })}
+            {fila("(−) Costo de la mercancía vendida", c => c.costo === null ? "—" : usdM(c.costo, 0), usdM(costoT, 0), pc(costoT), { color: MT.texto2 })}
+            {fila("Ganancia bruta", c => c.gb === null ? "—" : usdM(c.gb, 0), usdM(T.gb, 0), pc(T.gb), { fontWeight: 700, background: "rgba(17,17,17,.035)" })}
+            {lista.map(c => <Fragment key={c.nombre}>{fila(c.nombre, x => (c.por[x.mes] || 0) > 0 ? usdM(c.por[x.mes], 0) : "—", usdM(c.total, 0), pc(c.total), { color: MT.texto2 }, true)}</Fragment>)}
+            {fila("Total de gastos", c => usdM(c.g, 0), usdM(T.g, 0), pc(T.g), { fontWeight: 700, background: "rgba(17,17,17,.035)" })}
+            {fila("Utilidad neta", c => <span style={{ color: c.neto !== null && c.neto < 0 ? MT.malo : MT.bueno }}>{sg(c.neto)}</span>, <span style={{ color: T.neto < 0 ? MT.malo : MT.bueno }}>{sg(T.neto)}</span>, pc(T.neto), { fontWeight: 800, background: "rgba(11,122,43,.07)" })}
+            {fila("Margen neto", c => c.neto === null || c.v <= 0 ? "—" : pctM((c.neto / c.v) * 100, 0), pctM(pc(T.neto), 1), null, { color: MT.texto2 })}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="met-card" style={{ marginTop: 14, overflowX: "auto" }}>
+        <div className="met-lbl">Dónde se va cada $100 que vendes en la tienda</div>
+        <div style={{ fontSize: 12, color: MT.suave, margin: "4px 0 10px", lineHeight: 1.5 }}>Mira primero lo más grande. La última columna dice cuánta utilidad mensual ganarías si ese gasto bajara 10%, para ver dónde conviene negociar o ajustar.</div>
+        <div style={{ display: "flex", height: 12, borderRadius: 8, overflow: "hidden", gap: 2, marginBottom: 12 }} role="img" aria-label="Reparto de cada $100 vendidos entre costo, gastos y utilidad">
+          {partes.filter(p => p.monto > 0).map(p => <div key={p.k} title={`${p.nombre}: $${((p.monto / T.v) * 100).toFixed(1)} de cada $100`} style={{ width: ((p.monto / T.v) * 100) + "%", background: p.color }} />)}
+        </div>
+        <table className="met-tabla" style={{ minWidth: 600 }}>
+          <thead><tr>{["Concepto", "De cada $100", "Total del periodo", "Promedio al mes", "Por m² al mes", "Si baja 10%, ganas al mes"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+          <tbody>
+            {partes.map(p => (
+              <tr key={p.k}>
+                <td><span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}><i style={{ width: 10, height: 10, borderRadius: 3, background: p.color, display: "inline-block" }} />{p.nombre}{p.nombre === "Alquiler" ? " (por mes pagado)" : ""}</span></td>
+                <td><b>{usdM(T.v > 0 ? (p.monto / T.v) * 100 : 0, 1)}</b></td>
+                <td>{usdM(p.monto, 0)}</td>
+                <td>{usdM(p.monto / (p.nm || nMeses), 0)}</td>
+                <td>{p.gasto && m2t > 0 ? usdM(p.monto / (p.nm || nMeses) / m2t, 2) : "—"}</td>
+                <td>{p.gasto ? <b style={{ color: MT.bueno }}>+{usdM((p.monto * 0.1) / (p.nm || nMeses), 0)}</b> : "—"}</td>
+              </tr>))}
+            <tr style={{ background: "rgba(17,17,17,.035)" }}>
+              <td colSpan={5}><b>Subir el margen bruto 1 punto</b> <span style={{ color: MT.suave }}>(comprar mejor o subir precios, con las mismas ventas)</span></td>
+              <td><b style={{ color: MT.bueno }}>+{usdM((T.v * 0.01) / nMeses, 0)}</b></td>
+            </tr>
+            <tr style={{ background: "rgba(17,17,17,.035)" }}>
+              <td colSpan={5}><b>Vender 10% más</b> <span style={{ color: MT.suave }}>(solo suben las comisiones; el alquiler y la planilla quedan igual)</span></td>
+              <td><b style={{ color: MT.bueno }}>+{usdM(((T.gb - comisiones) * 0.1) / nMeses, 0)}</b></td>
+            </tr>
+          </tbody>
+        </table>
+        {sinRegistro.length > 0 && <AvisoFin>Sin nada registrado para la tienda en: <b>{sinRegistro.join(", ")}</b>. Si pagas alguno de estos por la tienda y no lo registras, la utilidad se ve más alta de lo real. Regístralos en Finanzas con canal “tienda” y aparecerán aquí.</AvisoFin>}
+      </div>
+    </div>
+  );
+}
+
+// Celda de producto con su categoría (la de la web) y la opción de cambiarla
+function CeldaProducto({ p, cats, onAsignar, abierto = false }) {
+  const [ed, setEd] = useState(false);
+  const [val, setVal] = useState("");
+  const [guardando, setGuardando] = useState(false);
+  const clave = p.clave || String(p.nombre || "").toLowerCase().replace(/\s*\([^)]*\)\s*$/, "").trim();
+  const puede = !!(cats && cats.length && onAsignar);
+  const abre = puede && (ed || abierto);
+  const grupos = []; (cats || []).forEach(c => { let g = grupos.find(x => x.nombre === c.grupo); if (!g) { g = { nombre: c.grupo, items: [] }; grupos.push(g); } g.items.push(c); });
+  return (
+    <td title={p.ref ? `Ref. ${p.ref}` : undefined} style={{ maxWidth: 360 }}>
+      <div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.nombre}</div>
+      <div style={{ fontSize: 11, color: MT.suave, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        {p.categoria && <span>{p.categoria}</span>}
+        {puede && !abre && <button type="button" onClick={() => setEd(true)} style={{ background: "none", border: "none", color: MT.rojo, cursor: "pointer", fontSize: 11, padding: 0, textDecoration: "underline" }}>cambiar categoría</button>}
+      </div>
+      {abre && (
+        <div style={{ display: "flex", gap: 6, marginTop: 4, flexWrap: "wrap" }}>
+          <select value={val} onChange={ev => setVal(ev.target.value)} aria-label={`Categoría de ${p.nombre}`} style={{ padding: "5px 8px", border: `1px solid ${MT.borde}`, borderRadius: 8, fontSize: 12, background: "#fff", color: MT.texto, maxWidth: 230 }}>
+            <option value="">Elige la categoría…</option>
+            {grupos.map(g => <optgroup key={g.nombre} label={g.nombre}>{g.items.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}</optgroup>)}
+          </select>
+          <button type="button" className="met-chip on" disabled={!val || guardando} style={{ padding: "4px 10px", fontSize: 12 }} onClick={async () => { setGuardando(true); try { await onAsignar(clave, Number(val)); setEd(false); setVal(""); } finally { setGuardando(false); } }}>Asignar</button>
+          {ed && <button type="button" className="met-chip" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => { setEd(false); setVal(""); }}>Cancelar</button>}
+        </div>
+      )}
+    </td>
+  );
+}
+
+// ── Web vs. tienda física: tabla de la web por categoría, tabla unificada y sugerencias de cruce ──
+function sugerenciasCat(c) {
+  const out = [];
+  const tV = Number(c.t_ventas) || 0, wV = Number(c.w_ingreso) || 0;
+  const tM = c.t_margen_pct === null || c.t_margen_pct === undefined ? null : Number(c.t_margen_pct);
+  const wM = c.w_margen_pct === null || c.w_margen_pct === undefined ? null : Number(c.w_margen_pct);
+  const sinWeb = Number(c.stock_capital_sin_web) || 0;
+  if (tV >= 300 && Number(c.w_catalogo) === 0 && c.categoria_id > 0) out.push("Se vende en la tienda y no tiene productos en la web: evalúa subirlo.");
+  else if (Number(c.w_catalogo) > 0 && wV === 0 && tV >= 500) out.push("Está en la web pero no vendió nada: revísalo (precio, fotos o ubicación).");
+  if (sinWeb >= 1000) out.push(`Hay ${usdM(sinWeb, 0)} en stock que no se ve en la web: si no rota en la tienda, remátalo por la web.`);
+  if (tV >= 1000 && wV >= 300 && tM !== null && wM !== null && tM - wM >= 10) out.push("Deja más margen en la tienda: exhíbelo y empújalo ahí.");
+  if (wV >= 1000 && tV >= 300 && tM !== null && wM !== null && wM >= tM + 3) out.push("Deja más margen en la web: empújalo ahí.");
+  if (wV >= 1000 && wV >= tV * 3) out.push("Se vende sobre todo por la web: cuida el stock para la web.");
+  if (tV >= 1000 && tV >= wV * 3 && Number(c.w_catalogo) > 0) out.push("Se vende sobre todo en la tienda: dale buena ubicación.");
+  return out.slice(0, 2);
+}
+
+// ── Rendimiento por zona de la tienda (paredes, muebles, círculos de ropa, canastas…) ──
+// Cada venta del punto de venta se asigna a la zona donde está exhibido el producto (zonas y reglas guardadas en el servidor)
+// y se divide entre los metros de esa zona. Los m² de paredes y muebles son superficie FRONTAL; los de círculos y canastas, de piso.
+function ZonasTiendaPanel({ desde, hasta }) {
+  const { datos: r, error, cargando } = useFinDatos("tienda_zonas_rendimiento", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const [abierta, setAbierta] = useState(null);
+  const [orden, setOrden] = useState("gan_m2");
+  const clave = { gan_m2: z => Number(z.ganancia_m2_mes), ganancia: z => Number(z.ganancia_mes), ventas: z => Number(z.ventas_mes) };
+
+  let cuerpo;
+  if (error) cuerpo = <AvisoFin malo>No se pudo calcular el rendimiento por zona: {error}</AvisoFin>;
+  else if (!r) cuerpo = <div style={{ padding: "30px 0", textAlign: "center", color: MT.texto2 }}>Calculando el rendimiento por zona…</div>;
+  else {
+    const zs = (r.zonas || []).filter(z => Number(z.productos) > 0 || Number(z.m2) > 0)
+      .sort((a, b) => (Number.isFinite(clave[orden](b)) ? clave[orden](b) : -1e9) - (Number.isFinite(clave[orden](a)) ? clave[orden](a) : -1e9));
+    const alq = r.alquiler_m2_mes === null || r.alquiler_m2_mes === undefined ? null : Number(r.alquiler_m2_mes);
+    const maxG = Math.max(1, ...zs.map(z => Number(z.ganancia_m2_mes) || 0));
+    const otras = (r.otras || []).filter(o => Number(o.ventas) > 0);
+    const asignado = zs.reduce((a, z) => a + (Number(z.ventas) || 0), 0);
+    const total = Number(r.ventas_total) || 0;
+    const nombreOtra = { sin_zona: "Productos sin zona asignada", otro: "Otro lugar de la tienda" };
+    const Detalle = ({ top }) => (
+      <div style={{ padding: "6px 4px 10px", fontSize: 12.5, color: MT.texto2 }}>
+        <div style={{ fontWeight: 700, marginBottom: 4 }}>Lo que más vende en esta zona</div>
+        {(top || []).length === 0 ? "Sin ventas en el periodo." : (top || []).map((t, i) => (
+          <div key={i} style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "2px 0" }}><span>{t.nombre}</span><span style={{ whiteSpace: "nowrap" }}><b style={{ color: MT.texto }}>{usdM(t.ventas, 0)}</b> · {numM(t.unidades)} uds</span></div>
+        ))}
+      </div>
+    );
+    cuerpo = (
+      <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
+        {zs.length === 0 ? <div className="met-card" style={{ textAlign: "center", color: MT.texto2, padding: 28 }}>No hay zonas con medidas guardadas.</div> : <>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+            <span style={{ fontSize: 12.5, color: MT.texto2, fontWeight: 600 }}>Ordenar por:</span>
+            {[["gan_m2", "Ganancia por m²"], ["ganancia", "Ganancia total"], ["ventas", "Ventas"]].map(([k, t]) => <button key={k} className={"met-chip" + (orden === k ? " on" : "")} onClick={() => setOrden(k)} aria-pressed={orden === k}>{t}</button>)}
+          </div>
+          <div className="met-card" style={{ overflowX: "auto", padding: 0 }}>
+            <table className="met-tabla" style={{ minWidth: 760 }}>
+              <thead><tr><th>Zona</th><th>m²</th><th>Ventas al mes</th><th>Ganancia al mes</th><th>Margen</th><th>Ganancia por m² al mes</th></tr></thead>
+              <tbody>
+                {zs.map(z => {
+                  const g = Number(z.ganancia_m2_mes);
+                  const sinDato = !Number.isFinite(g) || z.ganancia_m2_mes === null;
+                  const bajo = alq !== null && !sinDato && g < alq;
+                  const color = sinDato ? MT.suave : bajo ? MT.malo : MT.bueno;
+                  return (
+                    <Fragment key={z.clave}>
+                      <tr>
+                        <td><button onClick={() => setAbierta(abierta === z.clave ? null : z.clave)} aria-expanded={abierta === z.clave} style={{ background: "none", border: "none", padding: 0, cursor: "pointer", font: "inherit", fontWeight: 700, color: MT.texto, textAlign: "left" }}>{abierta === z.clave ? "▾" : "▸"} {z.nombre}</button>
+                          <div style={{ fontSize: 11.5, color: MT.suave }}>{numM(z.productos)} productos · {pctM(z.pct_ventas, 0)} de las ventas de la tienda</div></td>
+                        <td>{z.m2 === null || z.m2 === undefined ? "—" : Number(z.m2).toFixed(2)}<div style={{ fontSize: 11, color: MT.suave }}>{z.medida === "piso" ? "de piso" : "frontales"}</div></td>
+                        <td>{usdM(z.ventas_mes, 0)}</td>
+                        <td>{z.ganancia_mes === null || z.ganancia_mes === undefined ? "—" : usdM(z.ganancia_mes, 0)}{z.cobertura_costo_pct !== null && z.cobertura_costo_pct !== undefined && Number(z.cobertura_costo_pct) < 90 && <div style={{ fontSize: 11, color: MT.malo }}>costo en {pctM(z.cobertura_costo_pct, 0)} de lo vendido</div>}</td>
+                        <td>{z.margen_pct === null || z.margen_pct === undefined ? "—" : pctM(z.margen_pct, 0)}</td>
+                        <td style={{ minWidth: 190 }}>
+                          <b style={{ color }}>{sinDato ? "—" : usdM(g, 0)}</b>
+                          {!sinDato && <div style={{ height: 6, borderRadius: 6, background: "rgba(17,17,17,0.07)", marginTop: 4 }}><div style={{ width: Math.max(2, Math.min(100, (g / maxG) * 100)) + "%", height: "100%", borderRadius: 6, background: color }} /></div>}
+                          {bajo && <div style={{ fontSize: 11, color: MT.malo, marginTop: 2 }}>No llega a cubrir el alquiler</div>}
+                        </td>
+                      </tr>
+                      {abierta === z.clave && <tr><td colSpan={6} style={{ background: MT.fondo }}><Detalle top={z.top} /></td></tr>}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {otras.length > 0 && (
+            <div className="met-card" style={{ marginTop: 10, fontSize: 12.5, color: MT.texto2 }}>
+              {otras.map(o => (
+                <div key={o.clave} style={{ padding: "4px 0" }}>
+                  <b style={{ color: MT.texto }}>{nombreOtra[o.clave] || o.clave}:</b> {numM(o.productos)} productos, {usdM(o.ventas_mes, 0)} al mes. No entran en el cuadro de arriba.
+                  <details style={{ marginTop: 2 }}><summary style={{ cursor: "pointer", color: MT.suave }}>Ver los que más venden</summary><Detalle top={o.top} /></details>
+                </div>
+              ))}
+            </div>
+          )}
+          <div style={{ marginTop: 12, fontSize: 12, color: MT.suave, lineHeight: 1.6, maxWidth: 820 }}>
+            <b style={{ color: MT.texto2 }}>Cómo leerlo.</b> Se cuentan las ventas del punto de venta de Odoo entre {r.desde} y {r.hasta} ({numM(r.dias)} días), llevadas a un mes. La ganancia es bruta (ventas menos costo), antes de sueldos y otros gastos
+            {alq !== null ? <>; en rojo, las zonas que ganan menos que el alquiler por m² (≈ <b>{usdM(alq, 0)}</b> al mes, tomado de los gastos de Finanzas)</> : ""}.
+            Los m² de paredes y muebles son superficie frontal de exhibición y los de círculos y canastas son de piso: compara paredes con paredes y pisos con pisos.
+            Cubre el {pctM(total > 0 ? (asignado / total) * 100 : null, 0)} de las ventas; el resto son productos sin zona asignada (cada producto se asigna por su categoría y por las zonas que confirmaste).
+            El calzado se asignó entero a sus muebles y los ambientadores a Alya: si hay calzado o ambientadores en otros lugares, esas zonas salen más altas de lo real.
+          </div>
+        </>}
+      </div>
+    );
+  }
+  return (
+    <div style={{ marginTop: 22 }}>
+      <SecT sub="Qué zona de la tienda rinde más por cada metro: paredes, muebles, círculos de ropa y canastas de remate. Sirve para decidir qué ampliar, reducir o cambiar de lugar.">Rendimiento por zona de la tienda</SecT>
+      {cuerpo}
+    </div>
+  );
+}
+
+// ── Stock que no rota: estancado, ritmo lento y recién llegado, más el ranking de Belleza ──
+// Usa el stock de Odoo (bodega + showroom juntos) y las ventas del punto de venta y de los pedidos web. Solo lectura.
+function descargarCsvRotacion(nombre, cabeceras, filas) {
+  const csv = [cabeceras, ...filas].map(fila => fila.map(v => `"${String(v === null || v === undefined ? "" : v).replace(/"/g, '""')}"`).join(",")).join("\n");
+  const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = nombre;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+// PDF del reporte de stock que no rota (hoja horizontal, tabla con texto nítido que se parte en páginas).
+// Respeta lo que se está viendo: la lista elegida, los días y la categoría. Incluye TODAS las filas, no solo las 40 de la pantalla.
+async function descargarPdfRotacion({ titulo, sub, resumen, nota, cols, filas, tot, nombre }) {
+  if (!(await asegurarLibsPdf())) return false;
+  const { jsPDF } = window.jspdf;
+  const pdf = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+  const M = 10, W = 297, H = 210, RH = 8;
+  const limpia = (t) => String(t ?? "").replace(/[“”]/g, '"').replace(/[‘’]/g, "'").replace(/[—–]/g, "-").replace(/[^\u0000-ÿ]/g, "");
+  let y = 0;
+  const encabezadoTabla = () => {
+    pdf.setFillColor(20, 20, 20); pdf.rect(M, y - 4.2, W - 2 * M, 6.4, "F");
+    pdf.setTextColor(255, 255, 255); pdf.setFont("helvetica", "bold"); pdf.setFontSize(7.5);
+    let x = M; cols.forEach(c => { if (c.a === "r") pdf.text(limpia(c.t), x + c.w - 1.5, y, { align: "right" }); else pdf.text(limpia(c.t), x + 1.5, y); x += c.w; });
+    y += 7;
+  };
+  const cabecera = (primera) => {
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(16); pdf.setTextColor(237, 28, 36); pdf.text("OFERTODO", M, 14);
+    pdf.setTextColor(20, 20, 20); pdf.setFontSize(11); pdf.text(limpia(titulo), M, 20.5);
+    pdf.setFont("helvetica", "normal"); pdf.setFontSize(8); pdf.setTextColor(100, 100, 100);
+    pdf.text(limpia(sub), W - M, 14, { align: "right" }); pdf.text("Generado: " + new Date().toLocaleDateString("es-PA", { timeZone: "America/Panama" }), W - M, 19, { align: "right" });
+    pdf.setDrawColor(237, 28, 36); pdf.setLineWidth(0.6); pdf.line(M, 23.5, W - M, 23.5);
+    y = 29;
+    if (primera) {
+      pdf.setFont("helvetica", "bold"); pdf.setFontSize(9); pdf.setTextColor(20, 20, 20);
+      pdf.text(limpia(resumen), M, y); y += 5;
+      pdf.setFont("helvetica", "normal"); pdf.setFontSize(7.5); pdf.setTextColor(90, 90, 90);
+      const lineas = pdf.splitTextToSize(limpia(nota), W - 2 * M);
+      pdf.text(lineas, M, y); y += lineas.length * 3.4 + 4;
+    }
+    encabezadoTabla();
+  };
+  cabecera(true);
+  const dibujaFila = (celdas, esTotal) => {
+    if (y > H - 14) { pdf.addPage(); cabecera(false); }
+    if (esTotal) { pdf.setDrawColor(20, 20, 20); pdf.setLineWidth(0.4); pdf.line(M, y - 4.2, W - M, y - 4.2); }
+    let x = M;
+    cols.forEach((c, i) => {
+      const v = celdas[i];
+      pdf.setTextColor(20, 20, 20); pdf.setFont("helvetica", esTotal ? "bold" : "normal"); pdf.setFontSize(7.5);
+      if (c.p && !esTotal) {
+        pdf.text(pdf.splitTextToSize(limpia(v[0]), c.w - 3)[0] || "", x + 1.5, y);
+        pdf.setFontSize(6.3); pdf.setTextColor(120, 120, 120); pdf.text(limpia(v[1]), x + 1.5, y + 3.3);
+      } else if (c.a === "r") {
+        pdf.text(limpia(v), x + c.w - 1.5, y, { align: "right" });
+      } else {
+        const ls = pdf.splitTextToSize(limpia(v), c.w - 3).slice(0, 2);
+        pdf.text(ls, x + 1.5, y, { lineHeightFactor: 1.15 });
+      }
+      x += c.w;
+    });
+    if (!esTotal) { pdf.setDrawColor(225, 225, 225); pdf.setLineWidth(0.1); pdf.line(M, y + 4.4, W - M, y + 4.4); }
+    y += RH;
+  };
+  filas.forEach(f => dibujaFila(f, false));
+  dibujaFila(tot, true);
+  const n = pdf.getNumberOfPages();
+  for (let i = 1; i <= n; i++) {
+    pdf.setPage(i); pdf.setFont("helvetica", "normal"); pdf.setFontSize(7); pdf.setTextColor(130, 130, 130);
+    pdf.text("Solo lectura: stock y costos de Odoo, ventas de la tienda y la web. Uso interno.", M, H - 6);
+    pdf.text(`Página ${i} de ${n}`, W - M, H - 6, { align: "right" });
+  }
+  pdf.save(nombre);
+  return true;
+}
+
+function StockRotacionPanel() {
+  const [dias, setDias] = useState(90);
+  const [vista, setVista] = useState("estancados");
+  const [grupo, setGrupo] = useState("todos");
+  const [todos, setTodos] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const { datos: r, error, cargando } = useFinDatos("tienda_stock_rotacion", { p_dias: dias, p_dias_nuevo: 60 }, [dias]);
+  const fx = (s) => (s ? `${String(s).slice(8, 10)}/${String(s).slice(5, 7)}/${String(s).slice(0, 4)}` : "—");
+  const webTxt = { visible: "Visible", oculto: "Oculto" };
+  // Compra de hace menos de 4 meses: todavía no se le da por perdida; se prueba primero otra ubicación o promoción.
+  const diasCompra = (p) => { const t = p.ult_compra ? Date.parse(String(p.ult_compra).slice(0, 10)) : NaN; return Number.isFinite(t) ? Math.floor((Date.now() - t) / 86400000) : null; };
+  const accion = (p) => {
+    const dc = diasCompra(p);
+    const viejo = p.dias_sin_vender === null || p.dias_sin_vender === undefined || Number(p.dias_sin_vender) > 180;
+    if (viejo && (dc === null || dc > 120)) return "Rematar";
+    return "Reubicar al frente o promoción; si no rota en 30 días, rematar";
+  };
+
+  let cuerpo;
+  if (error) cuerpo = <AvisoFin malo>No se pudo calcular el stock sin rotar: {error}</AvisoFin>;
+  else if (!r) cuerpo = <div style={{ padding: "30px 0", textAlign: "center", color: MT.texto2 }}>Calculando el stock sin rotar…</div>;
+  else {
+    const inv = Number(r.inventario && r.inventario.valor) || 0;
+    const pctInv = (v) => (inv > 0 ? pctM((Number(v) / inv) * 100, 0) : "—");
+    const listas = {
+      estancados: { txt: `Estancados (${numM(r.estancado.n)})`, datos: r.estancados || [] },
+      lentos: { txt: `Ritmo lento (${numM(r.lento.n)})`, datos: r.lentos || [] },
+      nuevos: { txt: `Recién llegados (${numM(r.nuevo.n)})`, datos: r.nuevos || [] },
+    };
+    const esLista = vista !== "belleza";
+    const base = esLista ? listas[vista].datos : [];
+    const grupos = [...new Set(base.map(p => p.grupo))].sort();
+    const filtrados = grupo === "todos" ? base : base.filter(p => p.grupo === grupo);
+    const visibles = todos ? filtrados : filtrados.slice(0, 40);
+    const totalFiltrado = filtrados.reduce((a, p) => a + (Number(p.valor) || 0), 0);
+    const nota = {
+      estancados: `Productos con stock y ninguna venta en ${r.dias} días (tienda y pedidos web), que además no se compraron en los últimos ${r.dias_nuevo} días. “Rematar” es para los que llevan más de 180 días sin venderse (o nunca se vendieron) y se compraron hace más de 4 meses.`,
+      lentos: `Productos que sí se venden, pero con stock para más de 12 meses al ritmo de los últimos ${r.dias} días (solo los de $100 o más a costo). Si un producto llegó hace poco, su ritmo se mide solo desde que llegó (mínimo 30 días), no contra todo el período. “Meses de stock” = cuántos meses duraría el stock actual al ritmo de venta mensual. Conviene no volver a comprarlos hasta bajar el stock.`,
+      nuevos: `Productos comprados en los últimos ${r.dias_nuevo} días que todavía no se venden. No son estancados aún: revísalos de nuevo en 30 días.`,
+    }[vista];
+
+    const bel = r.belleza || {};
+    const belProd = bel.productos || [];
+    const belVentas = Number(bel.ventas) || 0;
+    let acum = 0;
+    const belFilas = belProd.map(p => {
+      acum += Number(p.ventas) || 0;
+      const estado = Number(p.vendidas) === 0 ? "Sin ventas" : (p.meses !== null && p.meses !== undefined && Number(p.meses) < 1 ? "Reponer" : "OK");
+      return { ...p, pct: belVentas > 0 ? (Number(p.ventas) / belVentas) * 100 : null, acum: belVentas > 0 ? (acum / belVentas) * 100 : null, estado };
+    });
+    const top30 = belFilas[Math.min(29, belFilas.length - 1)];
+    const reponer = belFilas.filter(p => p.estado === "Reponer").length;
+    const belVisibles = todos ? belFilas : belFilas.slice(0, 40);
+
+    const descargar = () => {
+      if (vista === "belleza") {
+        descargarCsvRotacion("belleza_ranking.csv", ["Referencia", "Producto", "Tipo", "Stock", "Vendidas", "Ventas", "% de ventas", "Acumulado %", "Meses de stock", "Estado"],
+          belFilas.map(p => [p.ref, p.nombre, p.tipo, p.stock, p.vendidas, p.ventas, p.pct === null ? "" : p.pct.toFixed(1), p.acum === null ? "" : p.acum.toFixed(1), p.meses ?? "", p.estado]));
+      } else if (vista === "estancados") {
+        descargarCsvRotacion("stock_estancado.csv", ["Referencia", "Producto", "Categoría", "Stock", "Costo unit.", "Valor a costo", "Última venta", "Días sin vender", "Última compra", "En la web", "Acción sugerida"],
+          filtrados.map(p => [p.ref, p.nombre, p.grupo, p.stock, p.costo, p.valor, p.ult_venta || "Nunca", p.dias_sin_vender ?? "", p.ult_compra || "", webTxt[p.web] || "No está", accion(p)]));
+      } else if (vista === "lentos") {
+        descargarCsvRotacion("stock_ritmo_lento.csv", ["Referencia", "Producto", "Categoría", "Stock", "Vendidas", "Ventas por mes", "Meses de cobertura", "Costo unit.", "Valor a costo", "Última compra", "En la web"],
+          filtrados.map(p => [p.ref, p.nombre, p.grupo, p.stock, p.vendidas, p.por_mes, p.meses, p.costo, p.valor, p.ult_compra || "", webTxt[p.web] || "No está"]));
+      } else {
+        descargarCsvRotacion("stock_recien_llegado.csv", ["Referencia", "Producto", "Categoría", "Stock", "Costo unit.", "Valor a costo", "Última compra", "En la web"],
+          filtrados.map(p => [p.ref, p.nombre, p.grupo, p.stock, p.costo, p.valor, p.ult_compra || "", webTxt[p.web] || "No está"]));
+      }
+    };
+    const descargarPdf = async () => {
+      if (pdfBusy) return;
+      setPdfBusy(true);
+      try {
+        const hoyTxt = fechaPanama();
+        const N = (v) => numM(Math.round(Number(v) || 0));
+        const nombreWeb = (p) => webTxt[p.web] || "No está";
+        let cfg;
+        if (vista === "belleza") {
+          cfg = {
+            titulo: `Belleza: ranking de ventas (últimos ${r.dias} días)`, sub: "Todos los productos de Belleza y cuidado personal",
+            resumen: `${numM(bel.n)} productos · Stock ${usdM(bel.stock_valor, 0)} a costo · Ventas ${usdM(bel.ventas, 0)} · ${numM(bel.sin_ventas_n)} sin ventas (${usdM(bel.sin_ventas_valor, 0)})${reponer > 0 ? ` · ${numM(reponer)} por reponer` : ""}`,
+            nota: `Productos por ventas de los últimos ${r.dias} días (tienda y pedidos web). "Acumulado" es la parte de las ventas de la zona que suman los productos hasta esa fila.${top30 && top30.acum !== null ? ` Los ${numM(Math.min(30, belFilas.length))} que más venden hacen el ${pctM(top30.acum, 0)} de las ventas.` : ""}`,
+            cols: [{ t: "Producto", w: 90, p: 1 }, { t: "Tipo", w: 30 }, { t: "Stock", w: 16, a: "r" }, { t: "Vendidas", w: 18, a: "r" }, { t: "Ventas", w: 22, a: "r" }, { t: "% de ventas", w: 20, a: "r" }, { t: "Acumulado", w: 20, a: "r" }, { t: "Estado", w: 61 }],
+            filas: belFilas.map(p => [[p.nombre, `Ref. ${p.ref}`], p.tipo || "-", N(p.stock), N(p.vendidas), usdM(p.ventas, 0), p.pct === null ? "-" : pctM(p.pct, 1), p.acum === null ? "-" : pctM(p.acum, 0), p.estado === "Reponer" ? "Reponer: menos de 1 mes de stock" : p.estado]),
+            tot: [`Total: ${numM(belFilas.length)} productos`, "", "", "", usdM(bel.ventas, 0), "", "", ""],
+            nombre: `belleza_ranking_${hoyTxt}.pdf`,
+          };
+        } else {
+          const lleva = grupo === "todos" ? "Todas las categorías" : `Categoría: ${grupo}`;
+          const base0 = { sub: `${lleva} · ${filtrados.length} productos`, nota, resumen: `${numM(filtrados.length)} productos · ${usdM(totalFiltrado, 0)} a costo (${pctInv(totalFiltrado)} del inventario de ${usdM(inv, 0)})` };
+          if (vista === "estancados") cfg = { ...base0, titulo: `Stock estancado (sin ventas en ${r.dias} días)`,
+            cols: [{ t: "Producto", w: 84, p: 1 }, { t: "Categoría", w: 30 }, { t: "Stock", w: 16, a: "r" }, { t: "Valor a costo", w: 22, a: "r" }, { t: "Última venta", w: 30 }, { t: "Última compra", w: 22 }, { t: "En la web", w: 18 }, { t: "Qué hacer", w: 55 }],
+            filas: filtrados.map(p => [[p.nombre, `Ref. ${p.ref}`], p.grupo, N(p.stock), usdM(p.valor, 0), p.ult_venta ? `${fx(p.ult_venta)} (hace ${numM(p.dias_sin_vender)} días)` : "Nunca", fx(p.ult_compra), nombreWeb(p), accion(p)]),
+            tot: [`Total: ${numM(filtrados.length)} productos`, "", "", usdM(totalFiltrado, 0), "", "", "", ""], nombre: `stock_estancado_${r.dias}dias_${hoyTxt}.pdf` };
+          else if (vista === "lentos") cfg = { ...base0, titulo: `Stock de ritmo lento (más de 12 meses de stock, ventas de ${r.dias} días)`,
+            cols: [{ t: "Producto", w: 100, p: 1 }, { t: "Categoría", w: 36 }, { t: "Stock", w: 18, a: "r" }, { t: "Ventas por mes", w: 24, a: "r" }, { t: "Meses de stock", w: 24, a: "r" }, { t: "Valor a costo", w: 26, a: "r" }, { t: "En la web", w: 49 }],
+            filas: filtrados.map(p => [[p.nombre, `Ref. ${p.ref}`], p.grupo, N(p.stock), numM(p.por_mes), numM(p.meses), usdM(p.valor, 0), nombreWeb(p)]),
+            tot: [`Total: ${numM(filtrados.length)} productos`, "", "", "", "", usdM(totalFiltrado, 0), ""], nombre: `stock_ritmo_lento_${r.dias}dias_${hoyTxt}.pdf` };
+          else cfg = { ...base0, titulo: `Recién llegados sin ventas (comprados en los últimos ${r.dias_nuevo} días)`,
+            cols: [{ t: "Producto", w: 112, p: 1 }, { t: "Categoría", w: 44 }, { t: "Stock", w: 20, a: "r" }, { t: "Valor a costo", w: 28, a: "r" }, { t: "Última compra", w: 36 }, { t: "En la web", w: 37 }],
+            filas: filtrados.map(p => [[p.nombre, `Ref. ${p.ref}`], p.grupo, N(p.stock), usdM(p.valor, 0), fx(p.ult_compra), nombreWeb(p)]),
+            tot: [`Total: ${numM(filtrados.length)} productos`, "", "", usdM(totalFiltrado, 0), "", ""], nombre: `stock_recien_llegado_${hoyTxt}.pdf` };
+        }
+        if (!cfg.filas.length) { alert("No hay productos en esta lista para el PDF."); }
+        else await descargarPdfRotacion(cfg);
+      } catch (e) { alert("No se pudo generar el PDF: " + (e?.message || "error")); }
+      setPdfBusy(false);
+    };
+    const celdaProd = (p) => <td title={`Ref. ${p.ref}`} style={{ maxWidth: 340 }}><div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.nombre}</div><div style={{ fontSize: 11, color: MT.suave }}>{p.ref}</div></td>;
+    const cambiar = (k) => { setVista(k); setGrupo("todos"); setTodos(false); };
+
+    cuerpo = (
+      <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+          <span style={{ fontSize: 12.5, color: MT.texto2, fontWeight: 600 }}>Ventas de los últimos:</span>
+          {[60, 90, 180].map(d => <button key={d} className={"met-chip" + (dias === d ? " on" : "")} onClick={() => { setDias(d); setTodos(false); }} aria-pressed={dias === d}>{d} días</button>)}
+        </div>
+        <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(210px,1fr))" }}>
+          <Kpi acento retraso={0} etiqueta="Estancado (a costo)" formula={`Stock de Odoo valorado al costo de productos sin ninguna venta en ${r.dias} días (tienda y pedidos web) y sin compra en los últimos ${r.dias_nuevo} días.`}
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>{numM(r.estancado.n)} productos · {pctInv(r.estancado.valor)} del inventario</div>}><Cifra valor={Number(r.estancado.valor) || 0} f={(v) => usdM(v, 0)} /></Kpi>
+          <Kpi retraso={60} etiqueta="Ritmo lento (a costo)" formula="Productos que sí se venden pero con stock para más de 12 meses al ritmo actual. Solo los de $100 o más a costo. Si el producto llegó hace poco, su ritmo se mide solo desde que llegó (mínimo 30 días)."
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>{numM(r.lento.n)} productos · {pctInv(r.lento.valor)} del inventario</div>}><Cifra valor={Number(r.lento.valor) || 0} f={(v) => usdM(v, 0)} /></Kpi>
+          <Kpi retraso={120} etiqueta="Recién llegado sin ventas" formula={`Comprado en los últimos ${r.dias_nuevo} días y todavía sin ventas. Aún no cuenta como estancado.`}
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>{numM(r.nuevo.n)} productos · {pctInv(r.nuevo.valor)} del inventario</div>}><Cifra valor={Number(r.nuevo.valor) || 0} f={(v) => usdM(v, 0)} /></Kpi>
+        </div>
+        <div style={{ fontSize: 12, color: MT.suave, margin: "10px 2px 0", lineHeight: 1.5 }}>Inventario total en Odoo con stock: {usdM(inv, 0)} a costo en {numM(r.inventario.refs)} referencias. Las listas se pueden cruzar entre sí: un producto de ritmo lento no es estancado.</div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "14px 0 10px" }}>
+          {Object.entries(listas).map(([k, l]) => <button key={k} className={"met-chip" + (vista === k ? " on" : "")} onClick={() => cambiar(k)} aria-pressed={vista === k}>{l.txt}</button>)}
+          <button className={"met-chip" + (vista === "belleza" ? " on" : "")} onClick={() => cambiar("belleza")} aria-pressed={vista === "belleza"}>Belleza: ranking</button>
+        </div>
+
+        {esLista && (
+          <div className="met-card">
+            <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>{nota}</div>
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+              <label style={{ fontSize: 12.5, color: MT.texto2, fontWeight: 600 }}>Categoría:{" "}
+                <select value={grupo} onChange={e => { setGrupo(e.target.value); setTodos(false); }} style={{ font: "inherit", padding: "4px 8px", borderRadius: 8, border: `1px solid ${MT.rejilla}`, background: "#fff" }}>
+                  <option value="todos">Todas</option>
+                  {grupos.map(g => <option key={g} value={g}>{g}</option>)}
+                </select>
+              </label>
+              <span style={{ fontSize: 12.5, color: MT.texto2 }}>{numM(filtrados.length)} productos · <b style={{ color: MT.texto }}>{usdM(totalFiltrado, 0)}</b> a costo</span>
+              <span style={{ marginLeft: "auto", display: "inline-flex", gap: 8, flexWrap: "wrap" }}><button className="met-chip" onClick={descargarPdf} disabled={pdfBusy}>{pdfBusy ? "Generando PDF…" : "Descargar PDF"}</button><button className="met-chip" onClick={descargar}>Descargar lista (CSV)</button></span>
+            </div>
+            {filtrados.length === 0 ? <div style={{ color: MT.texto2, padding: 14, textAlign: "center" }}>No hay productos en esta lista.</div> : (
+              <div style={{ overflowX: "auto" }}>
+                <table className="met-tabla" style={{ minWidth: vista === "estancados" ? 860 : 700 }}>
+                  <thead><tr>
+                    {(vista === "estancados" ? ["Producto", "Categoría", "Stock", "Valor a costo", "Última venta", "Última compra", "En la web", "Qué hacer"]
+                      : vista === "lentos" ? ["Producto", "Categoría", "Stock", "Ventas por mes", "Meses de stock", "Valor a costo", "En la web"]
+                      : ["Producto", "Categoría", "Stock", "Valor a costo", "Última compra", "En la web"]).map(h => <th key={h}>{h}</th>)}
+                  </tr></thead>
+                  <tbody>
+                    {visibles.map(p => (
+                      <tr key={p.ref}>
+                        {celdaProd(p)}
+                        <td style={{ fontSize: 12.5 }}>{p.grupo}</td>
+                        <td>{numM(Math.round(p.stock))}</td>
+                        {vista === "estancados" && <><td><b>{usdM(p.valor, 0)}</b></td><td>{p.ult_venta ? <>{fx(p.ult_venta)}<div style={{ fontSize: 11, color: MT.suave }}>hace {numM(p.dias_sin_vender)} días</div></> : <span style={{ color: MT.malo }}>Nunca</span>}</td><td>{fx(p.ult_compra)}</td><td>{webTxt[p.web] || "No está"}</td>
+                          <td style={{ textAlign: "left", whiteSpace: "normal", minWidth: 190, fontSize: 12.5, lineHeight: 1.4 }}>{accion(p)}</td></>}
+                        {vista === "lentos" && <><td>{numM(p.por_mes)}</td><td><b style={{ color: Number(p.meses) >= 24 ? MT.malo : MT.texto }}>{numM(p.meses)}</b></td><td><b>{usdM(p.valor, 0)}</b></td><td>{webTxt[p.web] || "No está"}</td></>}
+                        {vista === "nuevos" && <><td><b>{usdM(p.valor, 0)}</b></td><td>{fx(p.ult_compra)}</td><td>{webTxt[p.web] || "No está"}</td></>}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {filtrados.length > 40 && <div style={{ textAlign: "center", marginTop: 10 }}><button className="met-chip" onClick={() => setTodos(!todos)}>{todos ? "Ver solo los primeros 40" : `Ver los ${numM(filtrados.length)}`}</button></div>}
+              </div>
+            )}
+            {vista === "nuevos" && r.nuevo.n > 150 && <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8 }}>Se muestran los 150 de mayor valor.</div>}
+          </div>
+        )}
+
+        {vista === "belleza" && (
+          <div className="met-card">
+            <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>
+              Productos de Belleza y cuidado personal por ventas de los últimos {r.dias} días (tienda y pedidos web). “Acumulado” es la parte de las ventas de la zona que suman los productos hasta esa fila.
+              {top30 && top30.acum !== null ? <> Los {numM(Math.min(30, belFilas.length))} que más venden hacen el <b>{pctM(top30.acum, 0)}</b> de las ventas.</> : null}
+            </div>
+            <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center", marginBottom: 10, fontSize: 12.5, color: MT.texto2 }}>
+              <span><b style={{ color: MT.texto }}>{numM(bel.n)}</b> productos</span>
+              <span>Stock: <b style={{ color: MT.texto }}>{usdM(bel.stock_valor, 0)}</b> a costo</span>
+              <span>Ventas: <b style={{ color: MT.texto }}>{usdM(bel.ventas, 0)}</b></span>
+              <span>{numM(bel.sin_ventas_n)} sin ventas ({usdM(bel.sin_ventas_valor, 0)})</span>
+              {reponer > 0 && <span style={{ color: MT.malo }}><b>{numM(reponer)}</b> por reponer</span>}
+              <span style={{ marginLeft: "auto", display: "inline-flex", gap: 8, flexWrap: "wrap" }}><button className="met-chip" onClick={descargarPdf} disabled={pdfBusy}>{pdfBusy ? "Generando PDF…" : "Descargar PDF"}</button><button className="met-chip" onClick={descargar}>Descargar lista (CSV)</button></span>
+            </div>
+            <div style={{ overflowX: "auto" }}>
+              <table className="met-tabla" style={{ minWidth: 760 }}>
+                <thead><tr>{["Producto", "Tipo", "Stock", "Vendidas", "Ventas", "% de ventas", "Acumulado", "Estado"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                <tbody>
+                  {belVisibles.map(p => (
+                    <tr key={p.ref}>
+                      {celdaProd(p)}
+                      <td style={{ fontSize: 12.5 }}>{p.tipo || "—"}</td>
+                      <td>{numM(Math.round(p.stock))}</td><td>{numM(Math.round(p.vendidas))}</td><td><b>{usdM(p.ventas, 0)}</b></td>
+                      <td>{p.pct === null ? "—" : pctM(p.pct, 1)}</td><td>{p.acum === null ? "—" : pctM(p.acum, 0)}</td>
+                      <td style={{ color: p.estado === "Reponer" ? MT.malo : p.estado === "Sin ventas" ? MT.suave : MT.texto2, fontWeight: p.estado === "OK" ? 400 : 700 }}>{p.estado === "Reponer" ? "Reponer: menos de 1 mes de stock" : p.estado}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {belFilas.length > 40 && <div style={{ textAlign: "center", marginTop: 10 }}><button className="met-chip" onClick={() => setTodos(!todos)}>{todos ? "Ver solo los primeros 40" : `Ver los ${numM(belFilas.length)}`}</button></div>}
+            </div>
+          </div>
+        )}
+
+        <div style={{ marginTop: 12, fontSize: 12, color: MT.suave, lineHeight: 1.6, maxWidth: 820 }}>
+          <b style={{ color: MT.texto2 }}>Cómo leerlo.</b> El stock es el de Odoo y suma bodega y showroom: no dice en qué lugar está cada pieza. Las ventas son las del punto de venta y los pedidos web, desde el {fx(r.historial_desde)} (inicio del historial en el sistema); “Nunca” significa sin ventas desde esa fecha. Los costos son los de Odoo. Es solo lectura: esta pantalla no cambia nada en Odoo.
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div style={{ marginTop: 22 }}>
+      <SecT sub="Qué producto tiene stock y no se vende, para reubicarlo o rematarlo, y qué productos de Belleza justifican su espacio.">Stock que no rota</SecT>
+      {cuerpo}
+    </div>
+  );
+}
+
+function CrucePanel({ desde, hasta }) {
+  const { datos: r, error, cargando } = useFinDatos("tienda_web_cruces", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const [vista, setVista] = useState("unificado");
+  const [lista, setLista] = useState("rematar");
+
+  let cuerpo;
+  if (error) cuerpo = <AvisoFin malo>No se pudo calcular la comparación entre web y tienda: {error}</AvisoFin>;
+  else if (!r) cuerpo = <div style={{ padding: "30px 0", textAlign: "center", color: MT.texto2 }}>Comparando web y tienda…</div>;
+  else {
+    const cats = (r.categorias || []).filter(c => c.grupo !== "No son productos");
+    const sum = (f) => cats.reduce((a, c) => a + (Number(f(c)) || 0), 0);
+    const tTot = sum(c => c.t_ventas), wTot = sum(c => c.w_ingreso), tGan = sum(c => c.t_ganancia);
+    const wTotInfo = r.web_total || {};
+    const grupos = new Map();
+    cats.forEach(c => { const g = grupos.get(c.grupo) || { grupo: c.grupo, filas: [], w: 0, piezas: 0, pedidos: 0, margen: 0, ingcc: 0 }; g.filas.push(c); g.w += Number(c.w_ingreso) || 0; g.piezas += Number(c.w_piezas) || 0; g.pedidos += Number(c.w_pedidos) || 0; g.margen += Number(c.w_margen) || 0; if (c.w_margen_pct !== null && c.w_margen_pct !== undefined && Number(c.w_margen_pct) !== 0) g.ingcc += Number(c.w_margen) / (Number(c.w_margen_pct) / 100); grupos.set(c.grupo, g); });
+    const gruposWeb = [...grupos.values()].filter(g => g.w > 0).sort((a, b) => ((a.grupo === "Sin categoría en la web") - (b.grupo === "Sin categoría en la web")) || (b.w - a.w));
+    gruposWeb.forEach(g => g.filas = g.filas.filter(c => Number(c.w_ingreso) > 0).sort((a, b) => b.w_ingreso - a.w_ingreso));
+    const maxWebCat = Math.max(0, ...cats.map(c => Number(c.w_ingreso) || 0));
+    const uni = cats.filter(c => (Number(c.t_ventas) || 0) + (Number(c.w_ingreso) || 0) >= 50 || Number(c.stock_capital_sin_web) >= 500);
+    const mg = (v) => v === null || v === undefined || Math.abs(Number(v)) > 100 ? "—" : pctM(v, 0);
+
+    const L = {
+      rematar: { txt: `Rematar en la web (${numM(r.rematar_n)})`, datos: r.rematar || [], cols: ["Producto", "Stock", "Costo por pieza", "Dinero parado", "Ventas tienda", "Salida sugerida"],
+        nota: `Hay ${numM(r.rematar_n)} productos con existencia en Odoo que no están visibles en la web, con ${usdM(r.rematar_capital, 0)} a costo. De ese dinero, ${usdM(r.rematar_capital_sin_ventas, 0)} corresponde a productos que ni siquiera se vendieron en la tienda en este periodo: esos van primero porque son efectivo dormido. “Salida sugerida” es el costo + 10%, un precio de referencia para recuperar el efectivo sin perder; tú decides el precio real. “Oculto” significa que el producto ya existe en la web pero no se muestra.` },
+      subir: { txt: "Subir a la web (venden bien en tienda)", datos: r.subir_web || [], cols: ["Producto", "Ganancia tienda", "Piezas tienda", "Stock", "Dura (días)"],
+        nota: "Productos que no están visibles en la web y dejaron al menos $150 de ganancia en la tienda en este periodo, con stock disponible. La web vende por docena o media docena: revisa que tenga sentido venderlos así." },
+      tienda: { txt: "Enfocar en la tienda", datos: r.enfocar_tienda || [], cols: ["Producto", "Ganancia por pieza tienda", "Ganancia por pieza web", "Piezas web", "Potencial*", "Stock"],
+        nota: "Productos que están en la web y dejan más del 20% extra de ganancia por pieza en la tienda que en la web. *Potencial = ganancia extra si el 20% de las piezas que hoy salen por la web se vendieran en la tienda. Es un estimado teórico, no una promesa. La tienda vende al detal, por eso casi siempre deja más por pieza; mira dónde la diferencia es grande y hay volumen." },
+      web: { txt: "Enfocar en la web", datos: r.enfocar_web || [], cols: ["Producto", "Ganancia por pieza web", "Ganancia por pieza tienda", "Piezas tienda", "Potencial*", "Stock"],
+        nota: "Lo contrario: productos que dejan más ganancia por pieza en la web que en la tienda. *Potencial = ganancia extra si el 20% de las piezas que hoy salen por la tienda se vendieran en la web." },
+    }[lista];
+    const celda = (p) => <td title={p.ref ? `Ref. ${p.ref}` : undefined} style={{ maxWidth: 340 }}><div style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.nombre}</div><div style={{ fontSize: 11, color: MT.suave }}>{p.categoria}{p.oculto ? " · oculto en la web" : ""}</div></td>;
+    const filaP = (p, i) => {
+      if (lista === "rematar") return <tr key={i}>{celda(p)}<td>{numM(Math.round(p.stock))}</td><td>{p.costo === null || p.costo === undefined ? "—" : usdM(p.costo, 2)}</td><td><b>{usdM(p.capital, 0)}</b></td><td>{Number(p.t_piezas) > 0 ? `${usdM(p.t_ventas, 0)} (${numM(Math.round(p.t_piezas))} pzs)` : <span style={{ color: MT.malo }}>Sin ventas</span>}</td><td>{p.costo ? usdM(Number(p.costo) * 1.1, 2) : "—"}</td></tr>;
+      if (lista === "subir") return <tr key={i}>{celda(p)}<td><b>{usdM(p.t_ganancia, 0)}</b></td><td>{numM(Math.round(p.t_piezas))}</td><td>{numM(Math.round(p.stock))}</td><td>{p.dias_stock === null || p.dias_stock === undefined ? "—" : numM(p.dias_stock)}</td></tr>;
+      if (lista === "tienda") return <tr key={i}>{celda(p)}<td><b style={{ color: MT.bueno }}>{usdM(p.t_gu, 2)}</b></td><td>{usdM(p.w_gu, 2)}</td><td>{numM(Math.round(p.w_piezas))}</td><td><b>{usdM(p.potencial, 0)}</b></td><td>{numM(Math.round(p.stock))}</td></tr>;
+      return <tr key={i}>{celda(p)}<td><b style={{ color: MT.bueno }}>{usdM(p.w_gu, 2)}</b></td><td>{usdM(p.t_gu, 2)}</td><td>{numM(Math.round(p.t_piezas))}</td><td><b>{usdM(p.potencial, 0)}</b></td><td>{numM(Math.round(p.stock))}</td></tr>;
+    };
+
+    cuerpo = (
+      <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
+        <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))" }}>
+          <Kpi acento retraso={0} etiqueta="Ventas de la tienda" formula="Ventas de la caja del showroom, sin impuesto, en el mismo periodo que la web (desde el primer pedido pagado de la web)."
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>Ganancia bruta {usdM(tGan, 0)} · {tTot > 0 ? pctM((tTot / (tTot + wTot)) * 100, 0) : "—"} del total</div>}><Cifra valor={tTot} f={(v) => usdM(v, 0)} /></Kpi>
+          <Kpi retraso={60} etiqueta="Ventas de la web" formula="Pedidos pagados de la web y de tus vendedores (sin cotizaciones), precio × cantidad de cada producto, menos devoluciones. No incluye envío ni descuentos del pedido."
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>Ganancia bruta {usdM(wTotInfo.margen, 0)} · margen {wTotInfo.margen_pct === null || wTotInfo.margen_pct === undefined ? "—" : pctM(wTotInfo.margen_pct, 0)}</div>}><Cifra valor={wTot} f={(v) => usdM(v, 0)} /></Kpi>
+          <Kpi retraso={120} etiqueta="Stock fuera de la web (a costo)" formula="Existencia de Odoo de productos que no están visibles en la web, valorada al costo. Es dinero que hoy solo puede salir por la tienda."
+            pie={<div style={{ fontSize: 12, color: MT.suave }}>{usdM(r.rematar_capital_sin_ventas, 0)} sin ventas en la tienda</div>}><Cifra valor={Number(r.rematar_capital) || 0} f={(v) => usdM(v, 0)} /></Kpi>
+        </div>
+        <div style={{ fontSize: 12, color: MT.suave, margin: "10px 2px 0", lineHeight: 1.5 }}>Periodo comparado: del {fechaCortaM(String(r.desde).slice(0, 10))} al {fechaCortaM(String(r.hasta).slice(0, 10))} (desde el primer pedido pagado de la web, para comparar los dos canales en las mismas fechas). La web vende al por mayor (por docena), por eso su margen por pieza suele ser menor que el de la tienda.</div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "14px 0 10px" }}>
+          {[["unificado", "Tienda + web por categoría"], ["web", "Solo web por categoría"], ["sugerencias", "Sugerencias de cruce"]].map(([k, t]) => <button key={k} className={"met-chip" + (vista === k ? " on" : "")} onClick={() => setVista(k)}>{t}</button>)}
+        </div>
+
+        {vista === "web" && (
+          <div className="met-card" style={{ overflowX: "auto" }}>
+            <div className="met-lbl" style={{ marginBottom: 4 }}>Ventas de la web por categoría</div>
+            <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>Pedidos pagados de la web y de tus vendedores. La ganancia sale del costo de cada producto ({wTotInfo.cobertura_pct === null || wTotInfo.cobertura_pct === undefined ? "—" : pctM(wTotInfo.cobertura_pct, 0)} de las ventas web tiene costo). “Productos” es cuántos del catálogo vendieron algo sobre cuántos hay visibles.</div>
+            {gruposWeb.length === 0 ? <div style={{ color: MT.texto2, padding: 14, textAlign: "center" }}>No hubo ventas web en este periodo.</div> : (
+              <table className="met-tabla" style={{ minWidth: 720 }}>
+                <thead><tr>{["Categoría", "Ventas web", "% de la web", "Pedidos", "Piezas", "Precio por pieza", "Ganancia bruta", "Margen", "Productos"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                <tbody>
+                  {gruposWeb.map(g => (
+                    <Fragment key={g.grupo}>
+                      <tr style={{ background: "rgba(17,17,17,.045)", fontWeight: 800 }}>
+                        <td>{g.grupo}</td><td>{usdM(g.w, 0)}</td><td>{pctM(wTot > 0 ? (g.w / wTot) * 100 : null, 1)}</td><td>—</td><td>{numM(Math.round(g.piezas))}</td><td>{g.piezas > 0 ? usdM(g.w / g.piezas, 2) : "—"}</td><td>{usdM(g.margen, 0)}</td><td>{g.ingcc > 0 ? pctM((g.margen / g.ingcc) * 100, 0) : "—"}</td><td>—</td>
+                      </tr>
+                      {g.filas.map(c => (
+                        <tr key={g.grupo + c.categoria_id}>
+                          <td style={{ paddingLeft: 24 }}>{c.categoria}</td><td><b>{usdM(c.w_ingreso, 0)}</b></td>
+                          <td style={{ minWidth: 130 }}><div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}><div style={{ width: 70, height: 6, background: MT.rejilla, borderRadius: 4, overflow: "hidden" }}><div style={{ width: (maxWebCat > 0 ? (Number(c.w_ingreso) / maxWebCat) * 100 : 0) + "%", height: "100%", background: MT.tinta }} /></div>{pctM(wTot > 0 ? (Number(c.w_ingreso) / wTot) * 100 : null, 1)}</div></td>
+                          <td>{numM(c.w_pedidos)}</td><td>{numM(Math.round(c.w_piezas))}</td><td>{c.w_precio_pieza === null || c.w_precio_pieza === undefined ? "—" : usdM(c.w_precio_pieza, 2)}</td><td>{usdM(c.w_margen, 0)}</td><td>{mg(c.w_margen_pct)}</td><td>{numM(c.w_productos_vendidos)} de {numM(c.w_catalogo)}</td>
+                        </tr>))}
+                    </Fragment>))}
+                  <tr style={{ fontWeight: 800, borderTop: `2px solid ${MT.rejilla}` }}><td>Total web</td><td>{usdM(wTot, 0)}</td><td>100%</td><td>—</td><td>{numM(Math.round(Number(wTotInfo.piezas) || 0))}</td><td>—</td><td>{usdM(wTotInfo.margen, 0)}</td><td>{wTotInfo.margen_pct === null || wTotInfo.margen_pct === undefined ? "—" : pctM(wTotInfo.margen_pct, 0)}</td><td>—</td></tr>
+                </tbody>
+              </table>
+            )}
+            <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.5 }}>Los “pedidos” de cada categoría cuentan los pedidos que incluyeron algún producto de esa categoría; un mismo pedido puede aparecer en varias, por eso no se suman.</div>
+          </div>
+        )}
+
+        {vista === "unificado" && (
+          <div className="met-card" style={{ overflowX: "auto" }}>
+            <div className="met-lbl" style={{ marginBottom: 4 }}>Tienda física y web, categoría por categoría</div>
+            <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>Ordenado por ventas totales. “Qué hacer” compara cuánto vende y cuánto deja cada canal y detecta stock que no está en la web. Son pistas para decidir, no órdenes.</div>
+            <table className="met-tabla" style={{ minWidth: 900 }}>
+              <thead><tr>{["Categoría", "Tienda", "Margen tienda", "Web", "Margen web", "Total", "% tienda", "Stock fuera de la web", "Qué hacer"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+              <tbody>
+                {uni.map(c => { const tot = (Number(c.t_ventas) || 0) + (Number(c.w_ingreso) || 0); const sg = sugerenciasCat(c); return (
+                  <tr key={c.categoria_id}>
+                    <td><div>{c.categoria}</div><div style={{ fontSize: 11, color: MT.suave }}>{c.grupo}</div></td>
+                    <td>{usdM(c.t_ventas, 0)}</td><td>{mg(c.t_margen_pct)}</td><td>{usdM(c.w_ingreso, 0)}</td><td>{mg(c.w_margen_pct)}</td><td><b>{usdM(tot, 0)}</b></td><td>{tot > 0 ? pctM((Number(c.t_ventas) / tot) * 100, 0) : "—"}</td>
+                    <td>{Number(c.stock_capital_sin_web) > 0 ? usdM(c.stock_capital_sin_web, 0) : "—"}</td>
+                    <td style={{ textAlign: "left", whiteSpace: "normal", minWidth: 260, fontSize: 12.5, lineHeight: 1.45 }}>{sg.length ? sg.map((t, i) => <div key={i}>• {t}</div>) : <span style={{ color: MT.suave }}>Sin señales fuertes</span>}</td>
+                  </tr>); })}
+                <tr style={{ fontWeight: 800, borderTop: `2px solid ${MT.rejilla}` }}><td>Total</td><td>{usdM(tTot, 0)}</td><td>—</td><td>{usdM(wTot, 0)}</td><td>{wTotInfo.margen_pct === null || wTotInfo.margen_pct === undefined ? "—" : pctM(wTotInfo.margen_pct, 0)}</td><td>{usdM(tTot + wTot, 0)}</td><td>{tTot + wTot > 0 ? pctM((tTot / (tTot + wTot)) * 100, 0) : "—"}</td><td>{usdM(r.rematar_capital, 0)}</td><td /></tr>
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {vista === "sugerencias" && (
+          <div className="met-card">
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+              {[["rematar", `Rematar en la web (${numM(r.rematar_n)})`], ["subir", "Subir a la web"], ["tienda", "Enfocar en la tienda"], ["web", "Enfocar en la web"]].map(([k, t]) => <button key={k} className={"met-chip" + (lista === k ? " on" : "")} onClick={() => setLista(k)}>{t}</button>)}
+            </div>
+            <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>{L.nota}</div>
+            {L.datos.length === 0 ? <div style={{ color: MT.texto2, padding: 14, textAlign: "center" }}>No hay productos que cumplan esta regla en este periodo.</div> : (
+              <div style={{ overflowX: "auto" }}>
+                <table className="met-tabla" style={{ minWidth: 620 }}>
+                  <thead><tr>{L.cols.map(h => <th key={h}>{h}</th>)}</tr></thead>
+                  <tbody>{L.datos.map(filaP)}</tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ marginTop: 22 }}>
+      <SecT sub="Compara qué vende y qué deja cada canal, y detecta productos que podrías rematar por la web o empujar más en la tienda.">Web y tienda física: comparación y oportunidades</SecT>
+      {cuerpo}
+    </div>
+  );
+}
+
+function RendimientoTiendaPanel({ desde, hasta }) {
+  const { showToast } = useApp();
+  const { datos: r, error, cargando, recargar } = useFinDatos("tienda_rendimiento", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const { datos: esp, recargar: recEsp } = useFinDatos("tienda_espacios_listar", {}, []);
+  const { datos: cats } = useFinDatos("tienda_categorias_lista", {}, []);
+  const asignarCat = async (clave, id) => {
+    try { await finRpc("tienda_categoria_asignar", { p_clave: clave, p_categoria: id }); showToast("Categoría guardada"); await recargar(); }
+    catch (e) { alert("No se pudo guardar la categoría: " + String(e.message || e).slice(0, 200)); throw e; }
+  };
+  const [verEsp, setVerEsp] = useState(false);
+  const [ocupado, setOcupado] = useState(false);
+  const [tab, setTab] = useState("ganancia");
+  const [nuevo, setNuevo] = useState({ nombre: "", tipo: "otro", m2: "" });
+
+  const guardarEsp = async (p) => {
+    const m2 = String(p.m2 ?? "").trim().replace(",", ".");
+    const n = m2 === "" ? null : Number(m2);
+    if (!String(p.nombre || "").trim()) { alert("Escribe un nombre para el espacio."); return; }
+    if (n !== null && (!Number.isFinite(n) || n <= 0 || n > 100000)) { alert("Los metros cuadrados deben ser un número mayor que 0 (o déjalo vacío si aún no lo sabes)."); return; }
+    setOcupado(true);
+    try {
+      await finRpc("tienda_espacio_guardar", { p: { id: p.id, nombre: String(p.nombre).trim(), tipo: p.tipo, m2: n, cuenta_para_venta: !!p.cuenta_para_venta, nota: p.nota || null } });
+      showToast("Metros guardados");
+      await recEsp(); await recargar();
+      return true;
+    } catch (e) { alert("No se pudo guardar: " + String(e.message || e).slice(0, 200)); }
+    finally { setOcupado(false); }
+  };
+  const borrarEsp = async (e) => {
+    if (!window.confirm(`¿Quitar "${e.nombre}" de la lista de espacios?`)) return;
+    setOcupado(true);
+    try { await finRpc("tienda_espacio_borrar", { p_id: e.id }); showToast("Espacio quitado"); await recEsp(); await recargar(); }
+    catch (er) { alert("No se pudo quitar: " + String(er.message || er).slice(0, 200)); }
+    setOcupado(false);
+  };
+
+  let cuerpo;
+  if (error) cuerpo = <AvisoFin malo>No se pudo calcular el rendimiento de la tienda: {error}</AvisoFin>;
+  else if (!r) cuerpo = <div style={{ padding: "30px 0", textAlign: "center", color: MT.texto2 }}>Calculando el rendimiento de la tienda…</div>;
+  else {
+    const m2v = num2(r.m2_venta) || 0;
+    const m2t = num2(r.m2_total) || 0;
+    const dias = Number(r.dias) || 0;
+    const hayVentas = Number(r.tickets) > 0;
+    const diasNeto = r.neto_desde ? Math.max(1, Math.round((new Date(r.hasta + "T12:00:00Z") - new Date(String(r.neto_desde).slice(0, 10) + "T12:00:00Z")) / 86400000) + 1) : 0;
+    const netoTiene = r.neto_ganancia_bruta !== null && r.neto_ganancia_bruta !== undefined && r.neto_gastos !== null && r.neto_gastos !== undefined && m2v > 0 && diasNeto > 0;
+    const netoM2Mes = netoTiene ? (Number(r.neto_ganancia_bruta) - Number(r.neto_gastos)) / m2v / (diasNeto / 30.4375) : null;
+    const netoTotal = netoTiene ? Number(r.neto_ganancia_bruta) - Number(r.neto_gastos) : null;
+    const cob = num2(r.cobertura_costo_pct);
+    const serie = r.serie_mensual || [];
+    const norm = (v, d) => (v === null || v === undefined || !d) ? 0 : Number(v) * 30.4375 / Number(d);
+    const webMapCat = new Map((r.web_por_categoria || []).map(w => [w.categoria_id, w]));
+    const mezcla = new Map();
+    (r.por_categoria || []).filter(c => c.grupo !== "No son productos").forEach(c => mezcla.set(c.categoria_id, { ...c, web: Number((webMapCat.get(c.categoria_id) || {}).ventas) || 0 }));
+    (r.web_por_categoria || []).forEach(w => { if (!mezcla.has(w.categoria_id) && w.grupo !== "No son productos") mezcla.set(w.categoria_id, { categoria_id: w.categoria_id, categoria: w.categoria, grupo: w.grupo, modelos: 0, unidades: 0, ventas: 0, ganancia: 0, pct_ventas: 0, margen_pct: null, web: Number(w.ventas) || 0 }); });
+    const catsAll = [...mezcla.values()];
+    const gm = new Map();
+    catsAll.forEach(c => {
+      const g = gm.get(c.grupo) || { grupo: c.grupo, filas: [], ventas: 0, web: 0, ganancia: 0, unidades: 0, modelos: 0, vcost: 0 };
+      g.web += c.web; g.filas.push(c); g.ventas += Number(c.ventas) || 0; g.ganancia += Number(c.ganancia) || 0; g.unidades += Number(c.unidades) || 0; g.modelos += Number(c.modelos) || 0;
+      const mgc = Number(c.margen_pct); if (mgc > 0) g.vcost += Number(c.ganancia) / (mgc / 100);
+      gm.set(c.grupo, g);
+    });
+    const gruposCat = [...gm.values()].sort((a, b) => ((a.grupo === "Sin categoría en la web") - (b.grupo === "Sin categoría en la web")) || ((b.ventas + b.web) - (a.ventas + a.web)));
+    gruposCat.forEach(g => g.filas.sort((a, b) => ((Number(b.ventas) || 0) + b.web) - ((Number(a.ventas) || 0) + a.web)));
+    const totalWeb = Number(r.web_ventas_total) || 0;
+    const maxCat = Math.max(1, ...catsAll.map(c => Number(c.ventas) || 0));
+    const nPorClasif = Number(r.por_clasificar_n) || 0;
+
+    const listas = {
+      ganancia: { txt: "Más ganancia", datos: r.top_ganancia || [], cols: ["Producto", "Ganancia", "Margen", "Ventas", "Unidades", "Stock", "Dura (días)"] },
+      unidades: { txt: "Más unidades", datos: r.top_unidades || [], cols: ["Producto", "Unidades", "Ventas", "Ganancia", "Margen", "Stock", "Dura (días)"] },
+      bajo: { txt: "Margen bajo", datos: r.margen_bajo || [], cols: ["Producto", "Margen", "Ganancia", "Ventas", "Unidades"] },
+      sincosto: { txt: "Sin costo en Odoo", datos: r.sin_costo || [], cols: ["Producto", "Ventas", "Unidades"] },
+      parado: { txt: "Sin ventas en tienda", datos: r.sin_movimiento || [], cols: ["Producto", "Stock", "Dinero parado"] },
+      ...(nPorClasif > 0 ? { clasificar: { txt: `Por clasificar (${nPorClasif})`, datos: (r.por_clasificar || []).map(x => ({ ...x, categoria: "Por clasificar" })), cols: ["Producto", "Ventas", "Unidades"] } } : {}),
+    };
+    const L = listas[tab] || listas.ganancia;
+    const fila = (p, i) => {
+      const nombre = <CeldaProducto p={p} cats={cats} onAsignar={asignarCat} abierto={tab === "clasificar"} />;
+      const stock = p.stock === null || p.stock === undefined ? "—" : numM(Math.round(Number(p.stock)));
+      const dura = p.dias_stock === null || p.dias_stock === undefined ? "—" : numM(p.dias_stock);
+      const mg = p.margen_pct === null || p.margen_pct === undefined ? "—" : pctM(p.margen_pct, 0);
+      if (tab === "ganancia") return <tr key={i}>{nombre}<td><b style={{ color: Number(p.ganancia) < 0 ? MT.malo : MT.texto }}>{usdM(p.ganancia, 0)}</b></td><td>{mg}</td><td>{usdM(p.ventas, 0)}</td><td>{numM(Math.round(p.unidades))}</td><td style={{ color: Number(p.stock) < 0 ? MT.malo : undefined }}>{stock}</td><td>{dura}</td></tr>;
+      if (tab === "unidades") return <tr key={i}>{nombre}<td><b>{numM(Math.round(p.unidades))}</b></td><td>{usdM(p.ventas, 0)}</td><td>{p.costeado ? usdM(p.ganancia, 0) : "—"}</td><td>{p.costeado ? mg : "—"}</td><td style={{ color: Number(p.stock) < 0 ? MT.malo : undefined }}>{stock}</td><td>{dura}</td></tr>;
+      if (tab === "bajo") return <tr key={i}>{nombre}<td><b style={{ color: Number(p.margen_pct) < 0 ? MT.malo : MT.texto }}>{mg}</b></td><td>{usdM(p.ganancia, 0)}</td><td>{usdM(p.ventas, 0)}</td><td>{numM(Math.round(p.unidades))}</td></tr>;
+      if (tab === "clasificar") return <tr key={i}>{nombre}<td>{usdM(p.ventas, 0)}</td><td>{numM(Math.round(p.unidades))}</td></tr>;
+      if (tab === "sincosto") return <tr key={i}>{nombre}<td>{usdM(p.ventas, 0)}</td><td>{numM(Math.round(p.unidades))}</td></tr>;
+      return <tr key={i}>{nombre}<td>{numM(Math.round(Number(p.stock)))}</td><td><b>{usdM(p.capital, 0)}</b></td></tr>;
+    };
+    const notaTab = {
+      clasificar: `Estos ${nPorClasif} modelos (${usdM(r.por_clasificar_ventas, 0)} vendidos) no se pudieron ubicar solos en una categoría de la web. Elige la categoría de cada uno y queda guardada para siempre en todos los análisis.`,
+      ganancia: "Ganancia bruta (ventas − costo de Odoo) por modelo; las tallas y colores de un mismo modelo se suman. “Dura” = días que alcanza el stock al ritmo de venta de este periodo.",
+      unidades: "Modelos que más piezas mueven. Si venden mucho pero dejan poca ganancia, no son los que más conviene exhibir en los mejores metros.",
+      bajo: "Modelos con margen menor a 20% y al menos $50 vendidos. Las ofertas tipo “remate” a propósito dejan poco margen: sirven para atraer gente.",
+      sincosto: "Se vendieron pero Odoo no tiene su costo, así que no entran al cálculo de ganancia. Ponerles costo en Odoo mejora la precisión.",
+      parado: `Hay ${numM(r.sin_movimiento_n)} referencias con existencia en Odoo que no se vendieron en la tienda en este periodo; suman ${usdM(r.sin_movimiento_capital, 0)} a costo. Pueden estar vendiéndose por la web: confirma antes de liquidarlas.`,
+    }[tab];
+
+    cuerpo = (
+      <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
+        {Number(r.espacios_pendientes) > 0 && <AvisoFin>Faltan por confirmar los metros de {Number(r.espacios_pendientes)} espacio{Number(r.espacios_pendientes) === 1 ? "" : "s"} (por ahora la bodega). Los cálculos por m² usan solo el área de venta; cuando confirmes la bodega, entra al total. <button className="met-chip" style={{ marginLeft: 8 }} onClick={() => setVerEsp(true)}>Editar metros</button></AvisoFin>}
+        {!m2v && <AvisoFin malo>No hay metros cuadrados de venta registrados. Agrégalos en “Editar metros” para calcular ventas y ganancia por m².</AvisoFin>}
+        {cob !== null && cob < 97 && <AvisoFin>Solo el <b>{pctM(cob, 0)}</b> de lo vendido tiene costo en Odoo; la ganancia por m² es una estimación (se aplica el margen de lo costeado al resto).</AvisoFin>}
+
+        {!hayVentas ? <div className="met-card" style={{ textAlign: "center", color: MT.texto2, padding: 28 }}>No hubo ventas en la tienda en este periodo.</div> : <>
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))" }}>
+            <Kpi acento retraso={0} etiqueta="Ventas por m² al mes" formula={`Ventas de la tienda sin impuesto (${usdM(r.ventas, 0)}) ÷ ${numM(m2v)} m² de área de venta ÷ meses del periodo (${(dias / 30.4375).toFixed(1)}). Así se puede comparar un periodo corto con uno largo.`}
+              pie={<div style={{ fontSize: 12, color: MT.suave }}>{usdM(r.ventas_m2, 0)} por m² en {numM(dias)} días · {numM(m2v)} m² de venta</div>}>
+              {r.ventas_m2_mes === null || r.ventas_m2_mes === undefined ? <span style={{ fontSize: 15, color: MT.suave }}>Faltan los m²</span> : <Cifra valor={Number(r.ventas_m2_mes)} f={(v) => usdM(v, 0)} />}
+            </Kpi>
+            <Kpi retraso={60} etiqueta="Ganancia bruta por m² al mes" formula={`Ganancia bruta (ventas − costo de lo vendido: ${usdM(r.ganancia_bruta, 0)}) ÷ m² de venta ÷ meses del periodo. No descuenta alquiler, sueldos ni otros gastos.`}
+              pie={<div style={{ fontSize: 12, color: MT.suave }}>Margen {pctM(r.margen_pct)}</div>}>
+              {r.ganancia_bruta_m2_mes === null || r.ganancia_bruta_m2_mes === undefined ? <span style={{ fontSize: 15, color: MT.suave }}>Faltan costos o m²</span> : <Cifra valor={Number(r.ganancia_bruta_m2_mes)} f={(v) => usdM(v, 0)} />}
+            </Kpi>
+            <Kpi retraso={120} etiqueta="Ganancia neta por m² al mes" formula={`Ganancia bruta − gastos de la tienda registrados (alquiler, planilla, comisiones, etc.; sin compras de mercancía), ÷ m² de venta ÷ meses. Solo se calcula desde ${r.neto_desde ? fechaCortaM(String(r.neto_desde).slice(0, 10)) : "—"}, que es cuando empezaron a registrarse los gastos de la tienda en Finanzas; antes saldría inflada.`}
+              pie={<div style={{ fontSize: 12, color: MT.suave }}>{netoTiene ? `Desde ${fechaCortaM(String(r.neto_desde).slice(0, 10))}: ${signoUsd(netoTotal, 0)} netos` : "Sin gastos registrados en este periodo"}</div>}>
+              {netoM2Mes === null ? <span style={{ fontSize: 15, color: MT.suave }}>No disponible</span> : <span style={{ color: netoM2Mes < 0 ? MT.malo : undefined }}><Cifra valor={netoM2Mes} f={(v) => signoUsd(v, 0)} /></span>}
+            </Kpi>
+            <Kpi retraso={180} etiqueta="Alquiler por m² al mes" formula={`Promedio de lo que pagas de alquiler cada mes (${usdM(r.alquiler, 0)} en el periodo, repartido entre los meses con pago registrado) ÷ m² totales (${numM(m2t)} m², incluye depósito). Es lo que te cuesta cada metro al mes.`}
+              pie={<div style={{ fontSize: 12, color: MT.suave }}>{r.alquiler_m2_mes ? (netoTiene ? `La ganancia bruta reciente lo cubre ${((Number(r.neto_ganancia_bruta) / m2v / (diasNeto / 30.4375)) / Number(r.alquiler_m2_mes)).toFixed(1)} veces` : "Alquiler mensual por metro") : "Sin alquiler registrado en el periodo"}</div>}>
+              {r.alquiler_m2_mes === null || r.alquiler_m2_mes === undefined ? <span style={{ fontSize: 15, color: MT.suave }}>—</span> : <Cifra valor={Number(r.alquiler_m2_mes)} f={(v) => usdM(v)} />}
+            </Kpi>
+          </div>
+
+          <EstadoResultadosTienda r={r} />
+
+          {serie.length > 0 && (
+            <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,430px),1fr))", marginTop: 14 }}>
+              <div className="met-card met-in" style={{ "--d": "100ms" }}>
+                <div className="met-lbl" style={{ marginBottom: 8 }}>Por m² cada mes (equivalente a un mes completo)</div>
+                <GraficaBarras etiquetas={serie.map(s => s.mes)} etiquetaX={mesCortoM} descripcion="Ventas y ganancia bruta por metro cuadrado de cada mes" alto={230}
+                  series={[
+                    { nombre: "Ventas por m²", color: MT.rojo, valores: serie.map(s => Math.round(norm(s.ventas_m2, s.dias))), formato: (v) => usdM(v, 0) },
+                    { nombre: "Ganancia bruta por m²", color: MT.tinta, valores: serie.map(s => Math.round(norm(s.ganancia_m2, s.dias))), formato: (v) => usdM(v, 0) },
+                  ]} />
+              </div>
+              <div className="met-card met-in" style={{ "--d": "160ms", overflowX: "auto", padding: 0 }}>
+                <table className="met-tabla" style={{ minWidth: 520 }}>
+                  <thead><tr>{["Mes", "Días", "Ventas", "Ganancia bruta", "Gastos tienda", "Ventas/m²", "Gan./m²"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                  <tbody>{serie.map(s => <tr key={s.mes}><td>{s.mes}</td><td>{numM(s.dias)}</td><td>{usdM(s.ventas, 0)}</td><td>{s.ganancia_bruta === null ? "—" : usdM(s.ganancia_bruta, 0)}</td><td>{Number(s.gastos) > 0 ? usdM(s.gastos, 0) : "—"}</td><td>{s.ventas_m2 === null ? "—" : usdM(s.ventas_m2, 0)}</td><td><b>{s.ganancia_m2 === null ? "—" : usdM(s.ganancia_m2, 0)}</b></td></tr>)}</tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {gruposCat.length > 0 && (
+            <div className="met-card met-in" style={{ marginTop: 14, "--d": "120ms", overflowX: "auto" }}>
+              <div className="met-lbl" style={{ marginBottom: 4 }}>Ventas por categoría de la web: tienda física y web</div>
+              <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>Son las mismas categorías de tu página web. “Tienda” es lo cobrado en la caja del showroom (sin impuesto) y “Web” son los pedidos pagados de la web y de tus vendedores, sin cotizaciones, en el mismo periodo. La ganancia y el margen son solo de la tienda, porque son los que salen del costo de Odoo. Cada producto de Odoo se ubica por su referencia; los que solo existen en la tienda, por su nombre. Si alguno quedó mal, cámbialo en la lista de productos de abajo. Odoo no se modifica.</div>
+              {nPorClasif > 0 && <AvisoFin>Faltan por ubicar {nPorClasif} modelos de la tienda ({usdM(r.por_clasificar_ventas, 0)}). Termínalos en la pestaña “Por clasificar”.</AvisoFin>}
+              <table className="met-tabla" style={{ minWidth: 760 }}>
+                <thead><tr>{["Categoría", "Ventas tienda", "% de la tienda", "Ganancia bruta tienda", "Margen tienda", "Ventas web", "Total tienda + web", "Unidades tienda"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                <tbody>
+                  {gruposCat.map(g => (
+                    <Fragment key={g.grupo}>
+                      <tr style={{ background: "rgba(17,17,17,.045)", fontWeight: 800 }}>
+                        <td>{g.grupo}</td>
+                        <td>{usdM(g.ventas, 0)}</td>
+                        <td>{pctM(Number(r.ventas) > 0 ? (g.ventas / Number(r.ventas)) * 100 : null, 1)}</td>
+                        <td>{usdM(g.ganancia, 0)}</td><td>{g.vcost > 0 ? pctM((g.ganancia / g.vcost) * 100, 0) : "—"}</td>
+                        <td>{usdM(g.web, 0)}</td><td>{usdM(g.ventas + g.web, 0)}</td><td>{numM(Math.round(g.unidades))}</td>
+                      </tr>
+                      {g.filas.map(x => (
+                        <tr key={g.grupo + x.categoria_id}>
+                          <td style={{ paddingLeft: 24 }}>{x.categoria}</td>
+                          <td>{usdM(x.ventas, 0)}</td>
+                          <td style={{ minWidth: 130 }}><div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "flex-end" }}><div style={{ width: 70, height: 6, background: MT.rejilla, borderRadius: 4, overflow: "hidden" }}><div style={{ width: ((Number(x.ventas) / maxCat) * 100) + "%", height: "100%", background: MT.rojo }} /></div>{pctM(x.pct_ventas, 1)}</div></td>
+                          <td><b>{usdM(x.ganancia, 0)}</b></td><td>{x.margen_pct === null || x.margen_pct === undefined || Math.abs(Number(x.margen_pct)) > 100 ? "—" : pctM(x.margen_pct, 0)}</td>
+                          <td>{usdM(x.web, 0)}</td><td><b>{usdM(Number(x.ventas) + x.web, 0)}</b></td><td>{numM(Math.round(x.unidades))}</td>
+                        </tr>))}
+                    </Fragment>))}
+                  <tr style={{ fontWeight: 800, borderTop: `2px solid ${MT.rejilla}` }}>
+                    <td>Total</td><td>{usdM(Number(r.ventas) || 0, 0)}</td><td>—</td><td>{r.ganancia_bruta === null || r.ganancia_bruta === undefined ? "—" : usdM(r.ganancia_bruta, 0)}</td><td>{r.margen_pct === null || r.margen_pct === undefined ? "—" : pctM(r.margen_pct, 0)}</td><td>{usdM(totalWeb, 0)}</td><td>{usdM((Number(r.ventas) || 0) + totalWeb, 0)}</td><td>{numM(Math.round(Number(r.unidades) || 0))}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.5 }}>La web empezó el 14-jun-2026; antes de esa fecha solo hay ventas de tienda. Las ventas web se miden por producto (precio × cantidad), sin envío ni descuentos del pedido, por eso no coincide exactamente con el total de ventas web de Finanzas.</div>
+            </div>
+          )}
+
+          <div className="met-card met-in" style={{ marginTop: 14, "--d": "140ms" }}>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+              {Object.entries(listas).map(([k, v]) => <button key={k} className={"met-chip" + (tab === k ? " on" : "")} onClick={() => setTab(k)}>{v.txt}</button>)}
+            </div>
+            <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>{notaTab}</div>
+            {L.datos.length === 0 ? <div style={{ color: MT.texto2, padding: 14, textAlign: "center" }}>Nada que mostrar en esta lista para este periodo.</div> : (
+              <div style={{ overflowX: "auto" }}>
+                <table className="met-tabla" style={{ minWidth: 560 }}>
+                  <thead><tr>{L.cols.map(h => <th key={h}>{h}</th>)}</tr></thead>
+                  <tbody>{L.datos.map(fila)}</tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,430px),1fr))", marginTop: 14 }}>
+            <div className="met-card met-in" style={{ "--d": "100ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>Venta promedio por día de la semana</div>
+              <GraficaBarras etiquetas={(r.por_dia_semana || []).map(x => DIAS_SEM[x.dow])} descripcion="Venta promedio de la tienda por día de la semana" alto={200}
+                series={[{ nombre: "Promedio por día", color: MT.rojo, valores: (r.por_dia_semana || []).map(x => Math.round(Number(x.promedio) || 0)), formato: (v) => usdM(v, 0) }]} />
+            </div>
+            <div className="met-card met-in" style={{ "--d": "160ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>Ventas por hora del día</div>
+              <GraficaBarras etiquetas={(r.por_hora || []).map(x => String(x.hora))} etiquetaX={(h) => h + "h"} descripcion="Ventas de la tienda por hora" alto={200}
+                series={[{ nombre: "Ventas", color: MT.tinta, valores: (r.por_hora || []).map(x => Math.round(Number(x.ventas) || 0)), formato: (v) => usdM(v, 0) }]} />
+            </div>
+          </div>
+        </>}
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ marginTop: 22 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 10, flexWrap: "wrap" }}>
+        <SecT sub="Cuánto vende y cuánto gana cada metro cuadrado de la tienda, y qué productos lo explican. Usa las ventas del punto de venta de Odoo y los gastos de la tienda registrados en Finanzas.">Rendimiento de la tienda por metro cuadrado</SecT>
+        <button className="met-chip" onClick={() => setVerEsp(v => !v)} aria-expanded={verEsp}>{verEsp ? "Cerrar metros" : "Editar metros de la tienda"}</button>
+      </div>
+      {verEsp && (
+        <div className="met-card" style={{ marginBottom: 12 }}>
+          <div className="met-lbl" style={{ marginBottom: 4 }}>Metros cuadrados de la tienda</div>
+          <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>Marca “Es área de venta” solo en los espacios donde el cliente compra (el showroom). El depósito y la bodega cuentan para el costo del alquiler por m², pero no para vender. Si aún no sabes los metros, déjalos vacíos.</div>
+          {(esp || []).map(e => <EspacioFila key={e.id + ":" + (e.updated_at || "") + ":" + e.m2} e={e} ocupado={ocupado} onGuardar={guardarEsp} onBorrar={borrarEsp} />)}
+          <div style={{ marginTop: 12, fontSize: 12.5, fontWeight: 700, color: MT.texto2 }}>Agregar un espacio</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6, alignItems: "center" }}>
+            <input style={{ padding: "7px 9px", border: `1px solid ${MT.borde}`, borderRadius: 8, fontSize: 13, minWidth: 180 }} placeholder="Nombre (ej. Mezanine)" value={nuevo.nombre} onChange={ev => setNuevo({ ...nuevo, nombre: ev.target.value })} />
+            <select style={{ padding: "7px 9px", border: `1px solid ${MT.borde}`, borderRadius: 8, fontSize: 13 }} value={nuevo.tipo} onChange={ev => setNuevo({ ...nuevo, tipo: ev.target.value })}>
+              {Object.entries(TIPO_ESPACIO).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+            <input style={{ padding: "7px 9px", border: `1px solid ${MT.borde}`, borderRadius: 8, fontSize: 13, width: 90 }} inputMode="decimal" placeholder="m²" value={nuevo.m2} onChange={ev => setNuevo({ ...nuevo, m2: ev.target.value })} />
+            <button className="met-chip on" disabled={ocupado} onClick={async () => { const ok = await guardarEsp({ ...nuevo, cuenta_para_venta: nuevo.tipo === "showroom" }); if (ok) setNuevo({ nombre: "", tipo: "otro", m2: "" }); }}>Agregar</button>
+          </div>
+        </div>
+      )}
+      {cuerpo}
+    </div>
+  );
+}
+
+function TiendaFisicaPanel({ desde, hasta, ventasWeb = null, envolver = false, titulo = "Ventas de tienda física" }) {
+  const { showToast } = useApp();
+  const { datos: r, error, cargando, recargar } = useFinDatos("pos_resumen", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  // Los productos que más vende la web en el mismo periodo (para ponerlos al lado de los de la tienda)
+  const { datos: prodWeb, error: errProdWeb } = useFinDatos("fin_productos_margen", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const [sincro, setSincro] = useState(false);
+  const sincronizar = async () => {
+    setSincro(true);
+    try {
+      await sb.ensureFreshToken();
+      const resp = await fetch(`${SUPABASE_URL}/functions/v1/sync-odoo-pos`, { method: "POST", headers: sb.functionHeaders(), body: "{}" });
+      const j = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(j.detalle || j.error || "Error");
+      await recargar();
+      showToast(j.nuevas > 0 ? `Tienda física: ${j.nuevas} venta(s) nueva(s) de Odoo` : "Tienda física al día");
+    } catch (e) { showToast("No se pudo actualizar desde Odoo: " + String(e.message || e).slice(0, 140)); }
+    setSincro(false);
+  };
+
+  let cuerpo;
+  if (error) cuerpo = <AvisoFin malo>No se pudieron cargar las ventas de la tienda física: {error}</AvisoFin>;
+  else if (!r) cuerpo = <div style={{ padding: "40px 0", textAlign: "center", color: MT.texto2 }}>Cargando ventas de la tienda…</div>;
+  else {
+    const ventas = Number(r.ventas) || 0;
+    const tickets = Number(r.tickets) || 0;
+    const ganancia = r.ganancia_est === null || r.ganancia_est === undefined ? null : Number(r.ganancia_est);
+    const cob = r.cobertura_costo_pct === null || r.cobertura_costo_pct === undefined ? null : Number(r.cobertura_costo_pct);
+    const hayVentas = tickets > 0 || ventas !== 0;
+    // Serie: por día (periodos cortos) o por mes (periodos largos)
+    const mapaDia = new Map((r.serie || []).map(s => [String(s.dia).slice(0, 10), Number(s.ventas) || 0]));
+    const dias = []; for (let d = desde; d <= hasta && dias.length < 800; d = sumarDiasISO(d, 1)) dias.push(d);
+    const porMes = dias.length > 62;
+    let etiquetas, valores;
+    if (porMes) {
+      const m = new Map(); (r.serie || []).forEach(s => { const k = String(s.dia).slice(0, 7); m.set(k, (m.get(k) || 0) + (Number(s.ventas) || 0)); });
+      etiquetas = [...m.keys()].sort(); valores = etiquetas.map(k => Math.round(m.get(k) * 100) / 100);
+    } else { etiquetas = dias; valores = dias.map(d => mapaDia.get(d) || 0); }
+    // Horas
+    const mh = new Map((r.por_hora || []).map(h => [Number(h.hora), Number(h.ventas) || 0]));
+    const hs = [...mh.keys()]; const h0 = hs.length ? Math.min(...hs) : 8, h1 = hs.length ? Math.max(...hs) : 18;
+    const horas = []; for (let h = h0; h <= h1; h++) horas.push(h);
+    const pagos = r.pagos || []; const totalPagos = pagos.reduce((a, p) => a + Math.max(0, Number(p.monto) || 0), 0) || 1;
+    const maxCaj = Math.max(1, ...(r.cajeros || []).map(c => Number(c.ventas) || 0));
+    const web = ventasWeb === null ? null : Number(ventasWeb) || 0;
+    const totalNeg = web === null ? null : web + ventas;
+    cuerpo = (
+      <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
+        {!hayVentas ? <div className="met-card" style={{ textAlign: "center", color: MT.texto2, padding: 28 }}>No hubo ventas en la tienda física en este periodo.</div> : <>
+          {cob !== null && cob < 97 && <AvisoFin>Solo el <b>{pctM(cob, 0)}</b> de las ventas de la tienda tiene costo en Odoo, por eso la ganancia es una <b>estimación</b>: se aplica el margen de los productos con costo al resto. Completa el costo de esos productos en Odoo y se corrige sola.</AvisoFin>}
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", marginTop: 12 }}>
+            <Kpi acento retraso={0} etiqueta="Ventas de la tienda" formula={`Todo lo cobrado en caja en el periodo (${numM(tickets)} ventas), ya restados los reembolsos (${usdM(Math.abs(Number(r.reembolsos) || 0))}). Fechas con hora de Panamá.`}
+              pie={<div style={{ fontSize: 12, color: MT.suave }}>{numM(tickets)} venta{tickets === 1 ? "" : "s"}{Number(r.n_reembolsos) > 0 ? ` · ${numM(r.n_reembolsos)} reembolso${Number(r.n_reembolsos) === 1 ? "" : "s"}` : ""}</div>}>
+              <Cifra valor={ventas} f={(v) => usdM(v, 0)} />
+            </Kpi>
+            <Kpi retraso={60} etiqueta="Ticket promedio" formula="Ventas de la tienda ÷ número de ventas (sin contar reembolsos como venta).">
+              <Cifra valor={Number(r.ticket_promedio) || 0} f={(v) => usdM(v)} />
+            </Kpi>
+            <Kpi retraso={120} etiqueta="Ganancia estimada" formula={`Ventas sin impuesto × margen de los productos que tienen costo en Odoo (${pctM(r.margen_pct)}). Costo de lo vendido: ${usdM(r.costo, 0)}. No descuenta gastos operativos.`}
+              pie={<div style={{ fontSize: 12, color: MT.suave }}>{r.margen_pct === null || r.margen_pct === undefined ? "Sin costos en Odoo" : `Margen ${pctM(r.margen_pct)}`}{cob !== null ? ` · costo en ${pctM(cob, 0)} de las ventas` : ""}</div>}>
+              {ganancia === null ? <span style={{ fontSize: 15, color: MT.suave }}>Faltan costos</span> : <Cifra valor={ganancia} f={(v) => usdM(v, 0)} />}
+            </Kpi>
+            <Kpi retraso={180} etiqueta="Unidades vendidas" formula="Suma de piezas de todas las líneas vendidas (los reembolsos restan).">
+              <Cifra valor={Number(r.unidades) || 0} f={(v) => numM(Math.round(v))} />
+            </Kpi>
+          </div>
+
+          {web !== null && (
+            <div className="met-card met-in" style={{ marginTop: 14, "--d": "120ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 10 }}>Web vs. tienda física en el periodo</div>
+              <div style={{ display: "flex", height: 8, borderRadius: 8, overflow: "hidden", gap: 2 }} role="img" aria-label={`Web ${usdM(web, 0)} y tienda física ${usdM(ventas, 0)}`}>
+                <div style={{ width: (totalNeg > 0 ? (Math.max(0, web) / totalNeg) * 100 : 50) + "%", background: MT.tinta, borderRadius: 8, transition: "width 900ms cubic-bezier(.2,.7,.2,1)" }} />
+                <div style={{ flex: 1, background: MT.rojo, borderRadius: 8 }} />
+              </div>
+              <div style={{ display: "flex", gap: 18, flexWrap: "wrap", marginTop: 10, fontSize: 12.5, color: MT.texto2 }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><i style={{ width: 10, height: 10, borderRadius: 3, background: MT.tinta }} />Web y pedidos de vendedores: <b style={{ color: MT.texto }}>{usdM(web, 0)}{totalNeg > 0 ? ` (${pctM((web / totalNeg) * 100, 0)})` : ""}</b></span>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><i style={{ width: 10, height: 10, borderRadius: 3, background: MT.rojo }} />Tienda física: <b style={{ color: MT.texto }}>{usdM(ventas, 0)}{totalNeg > 0 ? ` (${pctM((ventas / totalNeg) * 100, 0)})` : ""}</b></span>
+                <span>Total del negocio: <b style={{ color: MT.texto }}>{usdM(totalNeg, 0)}</b></span>
+              </div>
+            </div>
+          )}
+
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,430px),1fr))", marginTop: 14 }}>
+            <div className="met-card met-in" style={{ "--d": "100ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>Ventas de la tienda {porMes ? "por mes" : "por día"}</div>
+              {porMes
+                ? <GraficaBarras etiquetas={etiquetas} etiquetaX={mesCortoM} descripcion="Ventas de la tienda física por mes" alto={230} series={[{ nombre: "Tienda física", color: MT.rojo, valores, formato: (v) => usdM(v, 0) }]} />
+                : <GraficaLineas etiquetas={etiquetas} etiquetaX={fechaCortaM} descripcion="Ventas de la tienda física por día" alto={230} series={[{ nombre: "Tienda física", color: MT.rojo, valores, formato: (v) => usdM(v, 0), area: true }]} />}
+            </div>
+            <div className="met-card met-in" style={{ "--d": "160ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>A qué horas se vende (hora de Panamá)</div>
+              <GraficaBarras etiquetas={horas.map(String)} etiquetaX={(h) => h + "h"} descripcion="Ventas de la tienda por hora del día" alto={230} series={[{ nombre: "Ventas", color: MT.tinta, valores: horas.map(h => mh.get(h) || 0), formato: (v) => usdM(v, 0) }]} />
+            </div>
+          </div>
+
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,430px),1fr))", marginTop: 14 }}>
+            <div className="met-card met-in" style={{ "--d": "100ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 12 }}>Cómo pagan en la tienda</div>
+              {pagos.length === 0 ? <div style={{ fontSize: 13, color: MT.texto2 }}>Sin pagos registrados.</div>
+                : pagos.map((p, i) => <BarraH key={p.metodo} etiqueta={p.metodo} valor={Math.max(0, Number(p.monto) || 0)} maximo={totalPagos} color={i === 0 ? MT.rojo : MT.tinta} texto={usdM(p.monto, 0)} sub={pctM((Math.max(0, Number(p.monto) || 0) / totalPagos) * 100, 0)} retraso={i * 70} />)}
+            </div>
+            <div className="met-card met-in" style={{ "--d": "160ms" }}>
+              <div className="met-lbl" style={{ marginBottom: 12 }}>Ventas por cajero</div>
+              {(r.cajeros || []).map((c, i) => <BarraH key={c.cajero} etiqueta={c.cajero} valor={Math.max(0, Number(c.ventas) || 0)} maximo={maxCaj} color={MT.tinta} texto={usdM(c.ventas, 0)} sub={`${numM(c.tickets)} ventas`} retraso={i * 70} />)}
+            </div>
+          </div>
+
+          <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,430px),1fr))", marginTop: 14 }}>
+            <div className="met-card met-in" style={{ "--d": "100ms", overflowX: "auto" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>Los 15 productos que más venden en la tienda</div>
+              <table className="met-tabla" style={{ minWidth: 380 }}>
+                <thead><tr><th>Producto</th><th>Unid.</th><th>Ventas</th><th>Margen</th></tr></thead>
+                <tbody>{(r.top_productos || []).map((p, i) => {
+                  const vs = Number(p.ventas_sin_itbms) || 0, co = Number(p.costo) || 0;
+                  const mg = co > 0 && vs > 0 ? (1 - co / vs) * 100 : null;
+                  return <tr key={i}><td style={{ textAlign: "left", maxWidth: 230, whiteSpace: "normal", lineHeight: 1.3 }}>{p.nombre || p.ref || "—"}{p.ref && p.nombre ? <div style={{ fontSize: 11, color: MT.suave }}>{p.ref}</div> : null}</td><td>{numM(Math.round(Number(p.unidades) || 0))}</td><td>{usdM(p.ventas, 0)}</td><td style={{ color: mg === null ? MT.suave : mg < 25 ? MT.malo : MT.texto }}>{mg === null ? "sin costo" : pctM(mg, 0)}</td></tr>;
+                })}</tbody>
+              </table>
+            </div>
+            <div className="met-card met-in" data-testid="top-web" style={{ "--d": "160ms", overflowX: "auto" }}>
+              <div className="met-lbl" style={{ marginBottom: 8 }}>Los 15 productos que más venden en la web</div>
+              {errProdWeb ? <div style={{ fontSize: 13, color: MT.texto2 }}>No se pudieron cargar los productos de la web: {errProdWeb}</div>
+                : !prodWeb ? <div style={{ fontSize: 13, color: MT.texto2, padding: "24px 0" }}>Cargando productos de la web…</div>
+                : (prodWeb.productos || []).length === 0 ? <div style={{ fontSize: 13, color: MT.texto2 }}>Sin ventas de la web en este periodo.</div>
+                : <>
+                  <table className="met-tabla" style={{ minWidth: 380 }}>
+                    <thead><tr><th>Producto</th><th>Unid.</th><th>Ventas</th><th>Margen</th></tr></thead>
+                    <tbody>{(prodWeb.productos || []).slice(0, 15).map((p, i) => {
+                      const mg = p.margen_pct === null || p.margen_pct === undefined ? null : Number(p.margen_pct);
+                      return <tr key={p.producto_id || i}><td style={{ textAlign: "left", maxWidth: 230, whiteSpace: "normal", lineHeight: 1.3 }}>{p.nombre || p.referencia || "—"}{p.referencia && p.nombre ? <div style={{ fontSize: 11, color: MT.suave }}>{p.referencia}</div> : null}</td><td>{numM(Math.round(Number(p.piezas) || 0))}</td><td>{usdM(p.ingreso, 0)}</td><td style={{ color: mg === null ? MT.suave : mg < 25 ? MT.malo : MT.texto }}>{mg === null ? "sin costo" : pctM(mg, 0)}</td></tr>;
+                    })}</tbody>
+                  </table>
+                  <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.45 }}>Pedidos pagados de la web y de tus vendedores, ordenados por ventas (sin cotizaciones). Ya sin lo que se devolvió.</div>
+                </>}
+            </div>
+          </div>
+        </>}
+        <div style={{ marginTop: 16, fontSize: 12, color: MT.suave, lineHeight: 1.6, maxWidth: 780 }}>
+          <b style={{ color: MT.texto2 }}>De dónde salen estos datos.</b> Son las ventas del punto de venta de Odoo, copiadas en modo solo lectura (esta página nunca cambia nada en Odoo). Los costos son los que tengas cargados en Odoo. Los clientes de la tienda casi siempre son anónimos, por eso no entran en CAC ni LTV. No se duplican con los pedidos de la web: son canales distintos.
+        </div>
+      </div>
+    );
+  }
+
+  const encabezado = (
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
+      <div>
+        {envolver ? <h2 className="met-h1">{titulo}</h2> : <div className="met-sec" style={{ margin: "0 0 4px" }}>{titulo}</div>}
+        <div className="met-sub" style={{ marginTop: envolver ? 6 : 0 }}>Lo que se vende en el local, tomado del punto de venta de Odoo, separado de la web.</div>
+      </div>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        {r && r.ultima_venta && <div className="met-live"><i /> Última venta: {new Date(r.ultima_venta).toLocaleString("es-PA", { timeZone: "America/Panama", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}{r.ultima_sync ? ` · revisado ${haceCuanto(r.ultima_sync)}` : ""}</div>}
+        <button className="met-chip" onClick={sincronizar} disabled={sincro}>{sincro ? "Actualizando…" : "Actualizar ahora"}</button>
+      </div>
+    </div>
+  );
+  const interior = <>{encabezado}<div style={{ marginTop: 10 }}>{cuerpo}</div></>;
+  return envolver ? <div className="met" style={{ padding: 22, marginBottom: 28 }}><style>{ESTILO_MET}</style>{interior}</div> : <div style={{ marginTop: 6 }}>{interior}</div>;
+}
+
+// ═══════════ COMPRAS DE ODOO (módulo Purchase) — SOLO DUEÑO ═══════════
+// Las órdenes de compra de Odoo se copian (solo lectura) cada 15 minutos a tablas privadas.
+const ESTADO_RECEP = { full: ["Recibida", "bueno"], partial: ["Recibida a medias", "medio"], pending: ["Por recibir", "medio"] };
+const ESTADO_FACT = { invoiced: "Facturada", "to invoice": "Por facturar", no: "Sin factura" };
+function FinCompras({ desde, hasta }) {
+  const { showToast } = useApp();
+  const { datos: r, error, cargando, recargar } = useFinDatos("compras_resumen", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
+  const [sincro, setSincro] = useState(false);
+  const sincronizar = async () => {
+    setSincro(true);
+    try {
+      await sb.ensureFreshToken();
+      const resp = await fetch(`${SUPABASE_URL}/functions/v1/sync-odoo-compras`, { method: "POST", headers: sb.functionHeaders(), body: "{}" });
+      const j = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(j.detalle || j.error || "Error");
+      await recargar();
+      showToast("Compras actualizadas desde Odoo");
+    } catch (e) { showToast("No se pudo actualizar: " + String(e.message || e).slice(0, 120)); }
+    setSincro(false);
+  };
+  if (error) return <AvisoFin malo>No se pudieron cargar las compras: {error}</AvisoFin>;
+  if (!r) return <div style={{ padding: "50px 0", textAlign: "center", color: MT.texto2 }}>Cargando compras de Odoo…</div>;
+  const serie = r.serie || [], provs = r.proveedores || [], lista = r.lista || [];
+  const maxProv = Math.max(1, ...provs.map(p => Number(p.total)));
+  return (
+    <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginTop: 14 }}>
+        <div className="met-live"><i /> Compras confirmadas en Odoo · solo lectura{r.ultima_sync ? ` · revisado ${haceCuanto(r.ultima_sync)}` : ""}</div>
+        <button className="met-chip" onClick={sincronizar} disabled={sincro}>{sincro ? "Actualizando…" : "Actualizar ahora"}</button>
+      </div>
+      {Number(r.n) === 0 && <AvisoFin>No hay órdenes de compra confirmadas en este periodo. Prueba con “Todo” en el selector de fechas.</AvisoFin>}
+      <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(190px,1fr))", marginTop: 14 }}>
+        <Kpi retraso={0} etiqueta="Comprado en el periodo" formula="Suma del total de las órdenes de compra confirmadas en Odoo (módulo Purchase) con fecha dentro del periodo."><Cifra valor={Number(r.total)} f={(v) => usdM(v, 0)} /></Kpi>
+        <Kpi retraso={60} etiqueta="Órdenes de compra" formula="Cantidad de órdenes confirmadas en el periodo."><Cifra valor={Number(r.n)} f={(v) => numM(v)} /></Kpi>
+        <Kpi retraso={120} etiqueta="Piezas compradas" formula="Suma de las cantidades de todas las líneas de esas órdenes."><Cifra valor={Number(r.piezas)} f={(v) => numM(v)} /></Kpi>
+        <Kpi retraso={180} etiqueta="Por recibir" formula="Total de órdenes confirmadas cuya mercancía aún no está recibida por completo en el almacén."><Cifra valor={Number(r.sin_recibir)} f={(v) => usdM(v, 0)} /></Kpi>
+        <Kpi retraso={240} etiqueta="Por facturar" formula="Total de órdenes que ya recibiste pero el proveedor aún no te factura (o no lo has registrado en Odoo)."><Cifra valor={Number(r.por_facturar)} f={(v) => usdM(v, 0)} /></Kpi>
+      </div>
+      {Number(r.borradores) > 0 && <div style={{ fontSize: 12, color: MT.suave, marginTop: 8 }}>Hay {r.borradores} cotización(es) en borrador en Odoo; no se cuentan hasta que las confirmes.</div>}
+
+      <div className="met-sec">Compras mes a mes</div>
+      <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,430px),1fr))" }}>
+        <div className="met-card met-in" style={{ "--d": "100ms" }}>
+          <div className="met-lbl" style={{ marginBottom: 8 }}>Total comprado por mes</div>
+          <GraficaBarras etiquetas={serie.map(s => s.mes)} etiquetaX={mesCortoM} descripcion="Compras por mes" alto={230}
+            series={[{ nombre: "Compras", color: MT.tinta, valores: serie.map(s => Number(s.total)), formato: (v) => usdM(v, 0) }]} />
+        </div>
+        <div className="met-card met-in" style={{ "--d": "160ms" }}>
+          <div className="met-lbl" style={{ marginBottom: 12 }}>A quién le compras más</div>
+          {provs.length === 0 ? <div style={{ fontSize: 13, color: MT.texto2 }}>Sin compras en el periodo.</div>
+            : provs.map((p, i) => <BarraH key={p.nombre} etiqueta={p.nombre} valor={Number(p.total)} maximo={maxProv} color={MT.rojo} texto={usdM(p.total, 0)} sub={`${p.n} orden(es)`} retraso={i * 50} />)}
+        </div>
+      </div>
+
+      <div className="met-sec">Órdenes de compra</div>
+      <div className="met-card" style={{ overflowX: "auto", padding: 0 }}>
+        <table className="met-tabla">
+          <thead><tr>{["Orden", "Fecha", "Proveedor", "Total", "Recepción", "Factura"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+          <tbody>
+            {lista.map(c => {
+              const rec = ESTADO_RECEP[c.estado_recepcion] || [c.estado_recepcion || "—", "medio"];
+              return <tr key={c.odoo_id}><td><b>{c.nombre}</b></td><td>{c.dia}</td><td>{c.proveedor || "—"}</td><td>{usdM(c.total, 2)}</td>
+                <td style={{ color: rec[1] === "bueno" ? MT.bueno : MT.texto2 }}>{rec[0]}</td><td>{ESTADO_FACT[c.estado_factura] || c.estado_factura || "—"}</td></tr>;
+            })}
+            {lista.length === 0 && <tr><td colSpan={6} style={{ color: MT.suave }}>Sin órdenes en el periodo.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {Number(r.n) > lista.length && <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 6 }}>Se muestran las {lista.length} más recientes de {r.n}.</div>}
+      <div style={{ fontSize: 12, color: MT.suave, lineHeight: 1.55, marginTop: 14 }}>Las compras se leen de Odoo sin modificar nada. Cuentan en el flujo de caja el día de la orden confirmada, salvo las que ya tienen factura de proveedor en Odoo (a crédito): esas cuentan el día que pagas la factura. Para evitar contarlas dos veces, no registres también esa misma compra como gasto de “Compra de mercancía”.</div>
+    </div>
+  );
+}
+
+// ═══════════ PROVEEDORES DE ODOO ↔ WEB — SOLO DUEÑO ═══════════
+// Une cada proveedor que existe en Odoo con uno de la web (o crea uno nuevo en la web). Odoo nunca se modifica.
+function ProveedoresOdoo({ proveedoresWeb, onCambio }) {
+  const { showToast } = useApp();
+  const { datos, error, cargando, recargar } = useFinDatos("prov_odoo_listar", {}, []);
+  const [abierto, setAbierto] = useState(false);
+  const [trabajando, setTrabajando] = useState(null);
+  const [elegido, setElegido] = useState({});
+  if (error) return null; // si falla, el resto de la pestaña sigue funcionando igual
+  if (!datos) return null;
+  const lista = Array.isArray(datos) ? datos : [];
+  if (lista.length === 0) return null;
+  const sinVincular = lista.filter(o => !o.proveedor_web_id);
+  const actuar = async (odooId, fn, args, msg) => {
+    setTrabajando(odooId);
+    try { await finRpc(fn, args); showToast(msg); await recargar(); if (onCambio) await onCambio(); }
+    catch (e) { showToast("No se pudo: " + String(e.message || e).slice(0, 120)); }
+    setTrabajando(null);
+  };
+  const btn = { background: "none", border: `1.5px solid ${MT.tinta}`, color: MT.tinta, borderRadius: 8, padding: "6px 11px", fontSize: 12, fontWeight: 700, cursor: "pointer" };
+  return (
+    <div className="met" style={{ marginBottom: 22 }}>
+      <style>{ESTILO_MET}</style>
+      <div className="met-card" style={{ padding: 18 }} data-testid="prov-odoo">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <div style={{ fontWeight: 800, fontSize: 15 }}>Proveedores de Odoo</div>
+            <div style={{ fontSize: 12.5, color: MT.texto2, marginTop: 3 }}>{lista.length} en Odoo · {lista.length - sinVincular.length} unidos con la web · <b style={{ color: sinVincular.length ? MT.malo : MT.bueno }}>{sinVincular.length} por unir</b></div>
+          </div>
+          <button className={"met-chip" + (abierto ? " on" : "")} onClick={() => setAbierto(a => !a)} aria-expanded={abierto}>{abierto ? "Ocultar" : "Unir con proveedores de la web"}</button>
+        </div>
+        {abierto && (
+          <div style={{ marginTop: 14, overflowX: "auto", opacity: cargando ? 0.7 : 1 }}>
+            <div style={{ fontSize: 12, color: MT.suave, marginBottom: 8, lineHeight: 1.5 }}>Al unir un proveedor, sus compras de Odoo se suman a él en la web. No se cambia nada en Odoo ni en la tienda.</div>
+            <table className="met-tabla" style={{ minWidth: 640 }}>
+              <thead><tr><th>Proveedor en Odoo</th><th>Compras</th><th>Proveedor en la web</th><th></th></tr></thead>
+              <tbody>
+                {lista.map(o => {
+                  const sel = elegido[o.odoo_id] !== undefined ? elegido[o.odoo_id] : (o.sugerido_web_id ? String(o.sugerido_web_id) : "");
+                  const ocupado = trabajando === o.odoo_id;
+                  return (
+                    <tr key={o.odoo_id}>
+                      <td><b>{o.nombre}</b>{o.ruc ? <div style={{ fontSize: 11, color: MT.suave }}>RUC {o.ruc}</div> : null}</td>
+                      <td>{o.n_compras > 0 ? <>{usdM(o.total_compras, 0)}<div style={{ fontSize: 11, color: MT.suave }}>{o.n_compras} orden(es)</div></> : <span style={{ color: MT.suave }}>—</span>}</td>
+                      <td>
+                        {o.proveedor_web_id
+                          ? <span style={{ color: MT.bueno, fontWeight: 700 }}>✓ {o.web_nombre}</span>
+                          : <select value={sel} onChange={e => setElegido({ ...elegido, [o.odoo_id]: e.target.value })} style={{ padding: "6px 8px", borderRadius: 8, border: `1px solid ${MT.rejilla}`, fontSize: 12.5, maxWidth: 220 }}>
+                            <option value="">Elegir proveedor de la web…</option>
+                            {proveedoresWeb.map(p => <option key={p.id} value={p.id}>{p.nombre}{o.sugerido_web_id === p.id ? " (sugerido)" : ""}</option>)}
+                          </select>}
+                      </td>
+                      <td style={{ whiteSpace: "nowrap" }}>
+                        {o.proveedor_web_id
+                          ? <button style={btn} disabled={ocupado} onClick={() => actuar(o.odoo_id, "prov_odoo_vincular", { p_odoo_id: o.odoo_id, p_web_id: null }, "Proveedor desvinculado")}>Desunir</button>
+                          : <>
+                            <button style={{ ...btn, marginRight: 6, opacity: sel ? 1 : 0.45 }} disabled={ocupado || !sel} onClick={() => actuar(o.odoo_id, "prov_odoo_vincular", { p_odoo_id: o.odoo_id, p_web_id: Number(sel) }, "Proveedor unido")}>Unir</button>
+                            <button style={btn} disabled={ocupado} onClick={() => actuar(o.odoo_id, "prov_odoo_crear_web", { p_odoo_id: o.odoo_id }, "Proveedor creado en la web")}>Crear nuevo en la web</button>
+                          </>}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ═══════════ RETORNAR UN PEDIDO (desde Pedidos) → devuelve la mercancía al inventario de Odoo ═══════════
+// Total  : usa cancelar-venta-odoo (devolución de la entrega + nota de crédito con confirmación + venta cancelada).
+// Parcial: usa devolver-items-odoo (solo devuelve al inventario las piezas indicadas).
+// Siempre deja registrado el retorno (tabla retornos, estado "aprobado") para que el reembolso se descuente en Finanzas.
+const MOTIVOS_RETORNO = ["Talla o modelo incorrecto", "Producto dañado o defectuoso", "El cliente se arrepintió", "Error en el pedido", "Pedido cancelado antes de entregar", "Otro"];
+const retornosDePedido = (retornos, o) => (retornos || []).filter(r => r.estado !== "rechazado" && ((r.pedido_id && r.pedido_id === o.id) || (r.codigo_pedido && r.codigo_pedido === o.codigo)));
+
+// Aviso para quien empaca: este pedido va en la MISMA CAJA que otro(s) (se unieron al crear el pedido nuevo)
+function InsigniaCaja({ codigos }) {
+  if (!codigos || codigos.length === 0) return null;
+  return (
+    <div style={{ marginTop: 3 }} title="Estos pedidos van empacados juntos en una sola caja">
+      <span style={{ display: "inline-flex", alignItems: "center", gap: 4, background: "#1E3A8A", color: "#fff", fontSize: 10.5, fontWeight: 800, padding: "3px 8px", borderRadius: 6 }}>📦 MISMA CAJA: {codigos.join(" + ")}</span>
+    </div>
+  );
+}
+
+function InsigniaRetorno({ retornos, o }) {
+  const rs = retornosDePedido(retornos, o);
+  if (rs.length === 0) return null;
+  const total = rs.some(r => r.tipo_retorno === "total");
+  const pendienteOdoo = rs.some(r => r.odoo_estado === "pendiente");
+  return (
+    <div style={{ marginTop: 3, display: "flex", gap: 4, flexWrap: "wrap" }}>
+      <span style={{ background: "#F8D7DA", color: "#721C24", fontSize: 10, fontWeight: 800, padding: "2px 6px", borderRadius: 6 }}>{total ? "RETORNADO" : rs.some(r => r.tipo_retorno === "parcial") ? "RETORNO PARCIAL" : "CON RETORNO"}</span>
+      {pendienteOdoo && <span title="El retorno se registró en la web pero el inventario no se devolvió en Odoo" style={{ background: "#FFF3CD", color: "#856404", fontSize: 10, fontWeight: 800, padding: "2px 6px", borderRadius: 6 }}>ODOO PENDIENTE</span>}
+    </div>
+  );
+}
+
+// Llama a una función del servidor (Odoo) y devuelve su respuesta JSON.
+async function llamarFnOdoo(fn, cuerpo) {
+  const r = await fetch(`${SUPABASE_URL}/functions/v1/${fn}`, { method: "POST", headers: sb.functionHeaders(), body: JSON.stringify(cuerpo) });
+  return await r.json().catch(() => ({}));
+}
+// Texto de confirmación cuando la venta ya tiene factura PUBLICADA en Odoo y hay que emitir una nota de crédito parcial.
+function confirmarNotaCreditoParcial(data) {
+  const est = (e) => e === "not_paid" ? "sin pagar" : e === "partial" ? "pago parcial" : "ya pagada";
+  const lineas = (data.facturas || []).map(f => `  • ${f.factura} — $${Number(f.total).toFixed(2)} (${est(f.estado_pago)})`).join("\n");
+  const hayPagadas = (data.facturas || []).some(f => f.estado_pago !== "not_paid");
+  return confirm(`Este pedido ya está facturado en Odoo:\n\n${lineas}\n\nSi continúas, en Odoo se va a:\n  1. Devolver la mercancía al inventario (si aún no se devolvió)\n  2. Emitir una nota de crédito SOLO por las piezas devueltas\n  3. Bajar esas piezas de la venta\n` + (hayPagadas ? `\nComo la factura ya está pagada, la nota de crédito deja un saldo a favor del cliente (el reembolso del dinero lo registras tú).\n` : "") + `\n¿Continuar?`);
+}
+
+function RetornarPedidoModal({ pedido, productos, retornos, onClose, onHecho }) {
+  const idRetorno = useRef(null);
+  if (!idRetorno.current) idRetorno.current = (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === "x" ? r : (r & 3 | 8)).toString(16); });
+  const enCurso = useRef(false);
+  const previos = retornosDePedido(retornos, pedido).filter(r => r.tipo_retorno);
+  const devueltoAntes = (pid) => previos.reduce((s, r) => s + (r.items_retornados || []).filter(i => i.product_id === pid).reduce((a, i) => a + (Number(i.cantidad) || 0), 0), 0);
+  const filas = (pedido.items || []).map(it => {
+    const prod = (productos || []).find(p => p.id === it.producto_id);
+    const vendido = Number(it.cantidad) || 0, ya = devueltoAntes(it.producto_id), maximo = Math.max(0, vendido - ya);
+    return { producto_id: it.producto_id, referencia: prod?.referencia || "", nombre: it.nombre_producto, vendido, ya, maximo, subtotal: Number(it.subtotal) || 0 };
+  });
+  const [cant, setCant] = useState(() => Object.fromEntries(filas.map((f, i) => [i, f.maximo])));
+  const [motivo, setMotivo] = useState(MOTIVOS_RETORNO[0]);
+  const [otro, setOtro] = useState("");
+  const [nota, setNota] = useState("");
+  const [montoTxt, setMontoTxt] = useState(null);
+  const [trabajando, setTrabajando] = useState(false);
+  const [error, setError] = useState("");
+  const [fallaDb, setFallaDb] = useState(null);
+  useLockBodyScroll(true);
+
+  const elegidas = filas.map((f, i) => ({ ...f, cantidad: Math.min(f.maximo, Math.max(0, Math.floor(Number(cant[i]) || 0))) })).filter(f => f.cantidad > 0);
+  const hayAntes = previos.length > 0;
+  const esTotal = !hayAntes && filas.length > 0 && filas.every((f, i) => Math.min(f.maximo, Math.max(0, Math.floor(Number(cant[i]) || 0))) === f.vendido);
+  const montoSugerido = esTotal ? Number(pedido.total) || 0 : elegidas.reduce((s, f) => s + (f.vendido > 0 ? f.subtotal * f.cantidad / f.vendido : 0), 0);
+  const monto = montoTxt === null ? montoSugerido : (Number(montoTxt) || 0);
+  const sinRef = elegidas.filter(f => !f.referencia);
+  const piezas = elegidas.reduce((s, f) => s + f.cantidad, 0);
+  const usd = (n) => "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const motivoFinal = motivo === "Otro" ? otro.trim() : motivo;
+
+  const llamar = async (fn, cuerpo) => {
+    const r = await fetch(`${SUPABASE_URL}/functions/v1/${fn}`, { method: "POST", headers: sb.functionHeaders(), body: JSON.stringify(cuerpo) });
+    return await r.json().catch(() => ({}));
+  };
+
+  const guardar = async (odoo) => {
+    const fila = {
+      id: idRetorno.current, pedido_id: pedido.id, codigo_pedido: pedido.codigo, nombre_cliente: pedido.nombre_cliente, motivo: motivoFinal,
+      productos_retornados: elegidas.map(i => `${i.cantidad}x ${i.nombre} (${i.referencia})`).join(", "),
+      items_retornados: elegidas.map(i => ({ product_id: i.producto_id, referencia: i.referencia, nombre: i.nombre, cantidad: i.cantidad })),
+      monto_reembolso: Math.round(monto * 100) / 100, estado: "aprobado", notas: nota.trim(), tipo_retorno: esTotal ? "total" : "parcial",
+      odoo_estado: odoo.estado, odoo_detalle: odoo.detalle || "", odoo_at: odoo.estado === "devuelto" ? new Date().toISOString() : null,
+      updated_at: new Date().toISOString(),
+    };
+    const creada = await sb.post("retornos", fila);
+    onHecho((Array.isArray(creada) && creada[0]) || fila, odoo);
+  };
+
+  const confirmar = async () => {
+    if (enCurso.current) return;
+    setError("");
+    if (!motivoFinal) { setError("Escribe el motivo del retorno."); return; }
+    if (elegidas.length === 0) { setError("Elige al menos una pieza para retornar."); return; }
+    if (sinRef.length > 0) { setError(`Estos productos no tienen referencia, así que no se pueden devolver en Odoo: ${sinRef.map(f => f.nombre).join(", ")}. Agrégales la referencia o registra el retorno desde la pestaña Retornos.`); return; }
+    enCurso.current = true; setTrabajando(true);
+    try {
+      // Si Odoo ya se hizo en un intento anterior y solo falló guardar en la web, se reintenta SOLO guardar.
+      if (fallaDb) { await guardar(fallaDb); return; }
+      let odoo = { estado: "devuelto", detalle: "" };
+      let data = null, falloConexion = null;
+      try {
+        if (esTotal) {
+          data = await llamar("cancelar-venta-odoo", { codigo: pedido.codigo, acepta_nota_credito: false });
+          if (data?.requiere_confirmacion) {
+            const est = (e) => e === "not_paid" ? "sin pagar" : e === "partial" ? "pago parcial" : "ya pagada";
+            const lineas = (data.facturas || []).map(f => `  • ${f.factura} — $${Number(f.total).toFixed(2)} (${est(f.estado_pago)})`).join("\n");
+            const hayPagadas = (data.facturas || []).some(f => f.estado_pago !== "not_paid");
+            const ok = confirm(`Este pedido ya está facturado en Odoo:\n\n${lineas}\n\nSi continúas, en Odoo se va a:\n  1. Devolver la mercancía al inventario\n  2. Emitir la nota de crédito de la factura\n  3. Cancelar la venta\n` + (hayPagadas ? `\nComo la factura ya está pagada, la nota de crédito deja un saldo a favor del cliente. El reembolso del dinero (Yappy/tarjeta) lo registras tú a mano.\n` : "") + `\n¿Continuar?`);
+            if (!ok) return;
+            data = await llamar("cancelar-venta-odoo", { codigo: pedido.codigo, acepta_nota_credito: true });
+          }
+        } else {
+          const cuerpoParcial = { codigo: pedido.codigo, retorno_id: idRetorno.current, ajustar_factura: true, items: elegidas.map(f => ({ referencia: f.referencia, cantidad: f.cantidad })) };
+          data = await llamar("devolver-items-odoo", cuerpoParcial);
+          if (data?.requiere_confirmacion) {
+            // Factura ya publicada: hace falta una nota de crédito. Sin tu confirmación no se toca nada.
+            if (!confirmarNotaCreditoParcial(data)) return;
+            data = await llamar("devolver-items-odoo", { ...cuerpoParcial, acepta_nota_credito: true });
+          }
+        }
+      } catch (e) { falloConexion = e.message || String(e); }
+
+      if (falloConexion || !data?.ok) {
+        const motivoFallo = falloConexion ? `No se pudo conectar con Odoo (${falloConexion}).` : (data?.mensaje || data?.error || "Odoo respondió con un error.");
+        const seguir = confirm(`No se pudo devolver la mercancía en Odoo:\n\n${motivoFallo}\n\nEl retorno todavía NO se ha registrado.\n\n¿Registrarlo SOLO en la web de todas formas? (Tendrás que devolver el inventario tú a mano en Odoo.)`);
+        if (!seguir) { setError(motivoFallo); return; }
+        odoo = { estado: "pendiente", detalle: String(motivoFallo).slice(0, 400) };
+      } else if (data.encontrada === false) {
+        odoo = { estado: "sin_odoo", detalle: "El pedido no estaba en Odoo" };
+      } else {
+        const nNotas = (data.ordenes || []).reduce((s, o) => s + (o.notas_credito?.length || 0), 0);
+        odoo = { estado: "devuelto", detalle: esTotal ? `Venta cancelada y mercancía devuelta${nNotas ? ` · ${nNotas} nota(s) de crédito` : ""}` : `${data.unidades || piezas} pieza(s) devueltas${data.devoluciones?.length ? ` (${data.devoluciones.join(", ")})` : ""}${data.resumen_ajuste ? ` · ${data.resumen_ajuste}` : ""}`, aviso: data.ajuste_factura_error || data.aviso_factura || null };
+      }
+      try { await guardar(odoo); }
+      catch (e) { setFallaDb(odoo); setError("En Odoo ya quedó hecho, pero no se pudo guardar el retorno en la web: " + (e.message || e) + ". Pulsa «Guardar retorno» otra vez (no se repite nada en Odoo)."); }
+    } finally { enCurso.current = false; setTrabajando(false); }
+  };
+
+  const inpN = { width: 64, padding: "6px 8px", borderRadius: 8, border: `1.5px solid ${GRAY2}`, fontSize: 14, textAlign: "center", fontFamily: "inherit" };
+  return createPortal(
+    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && onClose()}>
+      <div className="oft-qv-pop" role="dialog" aria-label="Retornar pedido" style={{ background: WHITE, borderRadius: 16, maxWidth: 560, width: "100%", margin: "0 auto", padding: 22 }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <div style={{ fontWeight: 900, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><RefreshCw size={18} color={RED} /> Retornar pedido {pedido.codigo}</div>
+          <button onClick={() => !trabajando && onClose()} aria-label="Cerrar" style={{ background: "none", border: "none", cursor: "pointer", display: "flex" }}><X size={22} /></button>
+        </div>
+        <div style={{ fontSize: 13, color: GRAY3, marginBottom: 14 }}>{pedido.nombre_cliente} · total {usd(pedido.total)}</div>
+
+        {hayAntes && <div style={{ fontSize: 12.5, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "8px 10px", marginBottom: 12 }}>Este pedido ya tiene {previos.length} retorno(s). Solo se pueden retornar las piezas que faltan.</div>}
+
+        <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 6 }}>¿Qué piezas regresan?</div>
+        <div style={{ border: `1px solid ${GRAY2}`, borderRadius: 10, overflow: "hidden", marginBottom: 14 }}>
+          {filas.length === 0 && <div style={{ padding: 14, fontSize: 13, color: GRAY3 }}>Este pedido no tiene productos cargados.</div>}
+          {filas.map((f, i) => (
+            <div key={i} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", borderBottom: i < filas.length - 1 ? `1px solid ${GRAY}` : "none", opacity: f.maximo === 0 ? 0.5 : 1 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis" }}>{f.nombre}</div>
+                <div style={{ fontSize: 11, color: f.referencia ? GRAY3 : RED }}>{f.referencia || "Sin referencia"} · compró {f.vendido}{f.ya ? ` · ya retornó ${f.ya}` : ""}</div>
+              </div>
+              <input type="number" min={0} max={f.maximo} disabled={f.maximo === 0 || trabajando} value={cant[i] ?? 0} onChange={e => setCant({ ...cant, [i]: e.target.value })} style={inpN} aria-label={`Cantidad a retornar de ${f.nombre}`} />
+            </div>
+          ))}
+        </div>
+
+        <label style={S.label}>Motivo *</label>
+        <select style={S.input} value={motivo} onChange={e => setMotivo(e.target.value)} disabled={trabajando}>{MOTIVOS_RETORNO.map(m => <option key={m}>{m}</option>)}</select>
+        {motivo === "Otro" && <input style={S.input} placeholder="Escribe el motivo" value={otro} onChange={e => setOtro(e.target.value)} disabled={trabajando} />}
+
+        <label style={S.label}>Monto a reembolsar al cliente ($)</label>
+        <input style={S.input} type="number" min={0} step="0.01" value={montoTxt === null ? montoSugerido.toFixed(2) : montoTxt} onChange={e => setMontoTxt(e.target.value)} disabled={trabajando} />
+        <label style={S.label}>Nota (opcional)</label>
+        <input style={S.input} value={nota} onChange={e => setNota(e.target.value)} disabled={trabajando} />
+
+        <div style={{ fontSize: 12.5, color: GRAY3, background: GRAY, borderRadius: 10, padding: "10px 12px", margin: "14px 0", lineHeight: 1.55 }}>
+          <b style={{ color: BLACK }}>Qué va a pasar:</b>
+          <div>• <b>Web:</b> queda registrado como retorno aprobado por {usd(monto)} (se descuenta en Dashboard y Finanzas).</div>
+          {esTotal
+            ? <div>• <b>Odoo:</b> es un retorno <b>total</b>: se devuelve toda la mercancía al inventario, se emite la nota de crédito si ya está facturado (te pedirá confirmar) y se cancela la venta.</div>
+            : <div>• <b>Odoo:</b> se devuelven <b>{piezas} pieza(s)</b> al inventario y se corrige la factura: si aún no está facturado o está en borrador, se bajan esas piezas de la venta para que la factura salga correcta; si ya está publicada, se emite una nota de crédito solo por esas piezas (te pedirá confirmar). No se cancela la venta.</div>}
+          <div>• <b>Dinero:</b> el reembolso al cliente (Yappy/tarjeta/efectivo) lo haces tú; el sistema no mueve dinero.</div>
+        </div>
+
+        {error && <div role="alert" style={{ fontSize: 13, color: "#B71C1C", background: "#FDE8E8", borderRadius: 8, padding: "8px 10px", marginBottom: 12 }}>{error}</div>}
+        <div style={{ display: "flex", gap: 10 }}>
+          <button onClick={onClose} disabled={trabajando} className="oft-btn-press" style={{ ...S.btnOutline, flex: 1, justifyContent: "center" }}>Cancelar</button>
+          <button onClick={confirmar} disabled={trabajando || filas.length === 0} className="oft-btn-press" style={{ ...S.btnRed, flex: 1, justifyContent: "center", opacity: trabajando ? 0.7 : 1 }}>
+            {trabajando ? "Procesando…" : fallaDb ? "Guardar retorno" : "Retornar y devolver al inventario"}
+          </button>
+        </div>
+      </div>
+    </div>, document.body);
+}
+
+// ── CAMBIAR LA SUCURSAL DE ENVÍO de un pedido ya hecho ───────────────────────────
+// Varias capas para que no se haga por error: (1) botón aparte, no un menú suelto; (2) se elige el destino y
+// se muestra "antes → después" con avisos según el caso; (3) motivo obligatorio; (4) casillas de confirmación
+// (la del paquete ya enviado es obligatoria solo en ese caso); (5) hay que escribir el código del pedido;
+// (6) el servidor repite TODAS las reglas y deja una bitácora de quién, cuándo y por qué.
+// El cambio solo mueve el destino y la guía: NUNCA toca el total, el costo de envío, el pago ni Odoo.
+const MOTIVOS_CAMBIO_ENVIO = ["El cliente pidió otra sucursal", "El cliente cambió de dirección", "La sucursal elegida no sirve (cerrada o sin cobertura)", "Error al registrar el pedido", "Otro"];
+async function cambiarSucursalPedido(args) {
+  // Sin reintentos automáticos a propósito: es un cambio, no una consulta
+  await sb.ensureFreshToken();
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/pedido_cambiar_sucursal`, { method: "POST", headers: sb.dataHeaders(), body: JSON.stringify(args) });
+  const t = await r.text();
+  let j = null; try { j = JSON.parse(t); } catch (_e) { /* texto plano */ }
+  if (!r.ok) throw new Error((j && (j.message || j.hint)) || t || "No se pudo cambiar el envío");
+  return j;
+}
+const fmtFechaCambioEnvio = (d) => { try { return new Date(d).toLocaleString("es-PA", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }); } catch (_e) { return ""; } };
+const sinTildes = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+
+function InsigniaEnvioCambiado({ cambios }) {
+  if (!cambios || cambios.length === 0) return null;
+  const u = cambios[0];
+  const tip = `${cambios.length === 1 ? "Envío cambiado" : cambios.length + " cambios de envío"}. Último: ${fmtFechaCambioEnvio(u.created_at)}${u.hecho_por_nombre ? " por " + u.hecho_por_nombre : ""} — de ${u.de_sucursal || "?"} a ${u.a_sucursal || "?"}. Motivo: ${u.motivo || ""}`;
+  return <span title={tip} style={{ display: "inline-flex", alignItems: "center", gap: 3, marginTop: 3, background: "#FFF3CD", color: "#856404", fontSize: 10, fontWeight: 800, padding: "2px 6px", borderRadius: 6 }}><MapPin size={10} /> ENVÍO CAMBIADO{cambios.length > 1 ? ` ×${cambios.length}` : ""}</span>;
+}
+
+function CambiarEnvioModal({ pedido, empresas, sucursales, esAdmin, cambiosPrevios, onClose, onHecho, onGuia, onAvisar }) {
+  const [paso, setPaso] = useState(1); // 1 elegir destino · 2 revisar y confirmar · 3 listo
+  const [empresaId, setEmpresaId] = useState(pedido.empresa_envio_id || null);
+  const [busqueda, setBusqueda] = useState("");
+  const [sucId, setSucId] = useState(null);
+  const [motivoSel, setMotivoSel] = useState(MOTIVOS_CAMBIO_ENVIO[0]);
+  const [motivoOtro, setMotivoOtro] = useState("");
+  const [okCliente, setOkCliente] = useState(false);
+  const [okTransp, setOkTransp] = useState(false);
+  const [codigoTxt, setCodigoTxt] = useState("");
+  const [trabajando, setTrabajando] = useState(false);
+  const [error, setError] = useState("");
+  const [hecho, setHecho] = useState(null);
+  const enCurso = useRef(false);
+  useLockBodyScroll(true);
+
+  const usd = (n) => "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const empresasActivas = (empresas || []).filter(e => e.activa !== false);
+  const lista = (sucursales || []).filter(s => s.empresa_id === empresaId && s.activa !== false && s.id !== pedido.sucursal_id && (!busqueda.trim() || sinTildes(s.nombre).includes(sinTildes(busqueda.trim()))));
+  const destino = (sucursales || []).find(s => s.id === sucId) || null;
+  const empresaDestino = destino ? (empresas || []).find(e => e.id === destino.empresa_id) : null;
+  const cambiaEmpresa = !!destino && destino.empresa_id !== pedido.empresa_envio_id;
+  const costoActual = Number(pedido.costo_envio) || 0;
+  const costoNuevo = destino && destino.costo_envio != null ? Number(destino.costo_envio) : null;
+  const costoDistinto = costoNuevo !== null && Math.abs(costoNuevo - costoActual) > 0.004;
+  const paqueteYaSalio = pedido.estado === 3;
+  const topeAlcanzado = (cambiosPrevios || []).length >= 2 && !esAdmin;
+  const motivoFinal = motivoSel === "Otro" ? motivoOtro.trim() : motivoSel;
+  const codigoOk = codigoTxt.trim().toUpperCase() === String(pedido.codigo || "").trim().toUpperCase();
+  const puedeConfirmar = !!destino && motivoFinal.length >= 5 && okCliente && (!paqueteYaSalio || okTransp) && codigoOk && !trabajando && !topeAlcanzado;
+
+  const avisos = [];
+  if (topeAlcanzado) avisos.push({ nivel: "rojo", texto: "Este pedido ya tuvo 2 cambios de envío. Para hacer otro, pídelo al administrador." });
+  if (paqueteYaSalio) avisos.push({ nivel: "rojo", texto: "Este pedido ya figura como ENVIADO. El paquete puede estar en camino o en la sucursal anterior. Antes de cambiarlo, habla con la transportadora y confirma que pueden redirigirlo." });
+  else if (pedido.estado === 2) avisos.push({ nivel: "ambar", texto: "El pedido está «Listo para envío». Si ya se lo entregaste a la transportadora, avísales del cambio." });
+  if (pedido.guia_impresa) avisos.push({ nivel: "ambar", texto: "La guía ya está impresa con el destino anterior. Al confirmar, quedará como «sin imprimir»: tendrás que imprimir la nueva y reemplazar la vieja." });
+  if (cambiaEmpresa) avisos.push({ nivel: "ambar", texto: `Cambia de transportadora (${pedido.empresa_envio_nombre || "—"} → ${empresaDestino?.nombre || "—"}). La guía será de la nueva empresa. En Odoo la venta puede seguir mostrando el envío de la anterior: eso no se cambia solo.` });
+  if (costoDistinto) avisos.push({ nivel: "ambar", texto: `La nueva sucursal tiene otro costo de envío (${usd(costoNuevo)} en vez de ${usd(costoActual)}). El total del pedido NO cambia; si hay una diferencia que cobrar, coordínala con el cliente.` });
+  if ((cambiosPrevios || []).length > 0 && !topeAlcanzado) avisos.push({ nivel: "info", texto: `Este pedido ya tuvo ${cambiosPrevios.length} cambio(s) de envío.` });
+
+  const colorAviso = { rojo: ["#FDE8E8", "#B71C1C"], ambar: ["#FFF3CD", "#856404"], info: [GRAY, GRAY3] };
+
+  const confirmar = async () => {
+    if (!puedeConfirmar || enCurso.current) return;
+    enCurso.current = true; setTrabajando(true); setError("");
+    try {
+      const res = await cambiarSucursalPedido({ p_pedido_id: pedido.id, p_sucursal_id: destino.id, p_sucursal_actual_id: pedido.sucursal_id, p_motivo: motivoFinal, p_codigo_confirmacion: codigoTxt.trim() });
+      const actualizado = { ...pedido, empresa_envio_id: res.empresa_envio_id, empresa_envio_nombre: res.empresa_envio_nombre, sucursal_id: res.sucursal_id, sucursal_nombre: res.sucursal_nombre, ...(res.guia_reimprimir ? { guia_impresa: false, guia_impresa_at: null } : {}) };
+      const fila = { id: res.log_id, pedido_id: pedido.id, created_at: new Date().toISOString(), de_empresa: pedido.empresa_envio_nombre, de_sucursal: pedido.sucursal_nombre, a_empresa: res.empresa_envio_nombre, a_sucursal: res.sucursal_nombre, motivo: motivoFinal, hecho_por_nombre: null };
+      setHecho({ res, actualizado });
+      setPaso(3);
+      onHecho(actualizado, fila);
+    } catch (e) {
+      setError(String(e.message || e));
+    } finally { enCurso.current = false; setTrabajando(false); }
+  };
+
+  const tarjetaDestino = (titulo, empresa, sucursal, costo, resaltado) => (
+    <div style={{ flex: 1, minWidth: 0, border: `1.5px solid ${resaltado ? "#155724" : GRAY2}`, background: resaltado ? "#F1FAF3" : GRAY, borderRadius: 10, padding: "9px 11px" }}>
+      <div style={{ fontSize: 11, fontWeight: 800, color: resaltado ? "#155724" : GRAY3, marginBottom: 3 }}>{titulo}</div>
+      <div style={{ fontSize: 13, fontWeight: 800, lineHeight: 1.3 }}>{sucursal || "—"}</div>
+      <div style={{ fontSize: 12, color: GRAY3 }}>{empresa || "—"}{costo != null ? ` · envío ${usd(costo)}` : ""}</div>
+    </div>
+  );
+
+  return createPortal(
+    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && paso !== 2 && onClose()}>
+      <div className="oft-qv-pop" role="dialog" aria-label="Cambiar sucursal de envío" style={{ background: WHITE, borderRadius: 16, maxWidth: 560, width: "100%", margin: "0 auto", padding: 22 }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <div style={{ fontWeight: 900, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><MapPin size={18} color={RED} /> <span>Cambiar envío de <span style={{ whiteSpace: "nowrap" }}>{pedido.codigo}</span></span></div>
+          <button onClick={() => !trabajando && onClose()} aria-label="Cerrar" style={{ background: "none", border: "none", cursor: "pointer", display: "flex" }}><X size={22} /></button>
+        </div>
+        <div style={{ fontSize: 13, color: GRAY3, marginBottom: 14 }}>{pedido.nombre_cliente} · {pedido.telefono || "sin teléfono"}</div>
+
+        {paso !== 3 && (
+          <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, marginBottom: 14 }}>
+            <span style={{ color: paso === 1 ? RED : GRAY3 }}>1. Elegir destino</span><ChevronRight size={13} color={GRAY3} /><span style={{ color: paso === 2 ? RED : GRAY3 }}>2. Revisar y confirmar</span>
+          </div>
+        )}
+
+        {paso === 1 && (
+          <>
+            {tarjetaDestino("Envío actual", pedido.empresa_envio_nombre, pedido.sucursal_nombre, costoActual, false)}
+            {(cambiosPrevios || []).length > 0 && (
+              <div style={{ marginTop: 10, fontSize: 12, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "8px 10px" }}>
+                <b>Cambios anteriores en este pedido:</b>
+                {cambiosPrevios.map((c, i) => <div key={c.id || i} style={{ marginTop: 3 }}>• {fmtFechaCambioEnvio(c.created_at)}: {c.de_sucursal} → {c.a_sucursal}{c.hecho_por_nombre ? ` (${c.hecho_por_nombre})` : ""} — {c.motivo}</div>)}
+              </div>
+            )}
+            <label style={{ ...S.label, marginTop: 14 }}>Transportadora</label>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+              {empresasActivas.map(e => (
+                <button key={e.id} onClick={() => { setEmpresaId(e.id); setSucId(null); setBusqueda(""); }} className="oft-btn-press"
+                  style={{ border: `1.5px solid ${empresaId === e.id ? RED : GRAY2}`, background: empresaId === e.id ? "#FFF5F5" : WHITE, color: empresaId === e.id ? RED : BLACK, borderRadius: 999, padding: "7px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
+                  {e.nombre}{e.id === pedido.empresa_envio_id ? " (actual)" : ""}
+                </button>
+              ))}
+            </div>
+            <label style={S.label}>Nueva sucursal</label>
+            <input style={S.input} placeholder="Buscar sucursal…" value={busqueda} onChange={e => setBusqueda(e.target.value)} />
+            <div role="listbox" aria-label="Sucursales" style={{ border: `1px solid ${GRAY2}`, borderRadius: 10, maxHeight: 230, overflowY: "auto", marginBottom: 14 }}>
+              {lista.length === 0 && <div style={{ padding: 14, fontSize: 13, color: GRAY3 }}>No hay sucursales que coincidan.</div>}
+              {lista.map(s => (
+                <button key={s.id} role="option" aria-selected={sucId === s.id} onClick={() => setSucId(s.id)}
+                  style={{ display: "flex", width: "100%", alignItems: "center", gap: 10, textAlign: "left", padding: "10px 12px", border: "none", borderBottom: `1px solid ${GRAY}`, background: sucId === s.id ? "#FFF5F5" : WHITE, cursor: "pointer", fontFamily: "inherit", fontSize: 13, fontWeight: sucId === s.id ? 800 : 600, color: BLACK }}>
+                  <span style={{ width: 16, height: 16, borderRadius: "50%", border: `2px solid ${sucId === s.id ? RED : GRAY2}`, background: sucId === s.id ? RED : "transparent", boxShadow: sucId === s.id ? "inset 0 0 0 3px #fff" : "none", flexShrink: 0 }} />
+                  <span style={{ flex: 1 }}>{s.nombre}</span>
+                  {s.costo_envio != null && <span style={{ color: GRAY3, fontSize: 12 }}>{usd(s.costo_envio)}</span>}
+                </button>
+              ))}
+            </div>
+            <div style={{ display: "flex", gap: 10 }}>
+              <button onClick={onClose} className="oft-btn-press" style={{ ...S.btnOutline, flex: 1, justifyContent: "center" }}>Cancelar</button>
+              <button onClick={() => { setError(""); setPaso(2); }} disabled={!destino} className="oft-btn-press" style={{ ...S.btnRed, flex: 1, justifyContent: "center", opacity: destino ? 1 : 0.5 }}>Revisar cambio</button>
+            </div>
+          </>
+        )}
+
+        {paso === 2 && destino && (
+          <>
+            <div style={{ display: "flex", gap: 8, alignItems: "stretch", marginBottom: 12 }}>
+              {tarjetaDestino("Antes", pedido.empresa_envio_nombre, pedido.sucursal_nombre, costoActual, false)}
+              <div style={{ display: "flex", alignItems: "center" }}><ChevronRight size={18} color={GRAY3} /></div>
+              {tarjetaDestino("Después", empresaDestino?.nombre, destino.nombre, costoNuevo, true)}
+            </div>
+
+            {avisos.map((a, i) => (
+              <div key={i} role={a.nivel === "rojo" ? "alert" : undefined} style={{ display: "flex", gap: 8, fontSize: 12.5, lineHeight: 1.5, background: colorAviso[a.nivel][0], color: colorAviso[a.nivel][1], borderRadius: 8, padding: "9px 11px", marginBottom: 8 }}>
+                {a.nivel !== "info" && <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />}<span>{a.texto}</span>
+              </div>
+            ))}
+
+            <label style={{ ...S.label, marginTop: 8 }}>Motivo del cambio *</label>
+            <select style={S.input} value={motivoSel} onChange={e => setMotivoSel(e.target.value)} disabled={trabajando}>{MOTIVOS_CAMBIO_ENVIO.map(m => <option key={m}>{m}</option>)}</select>
+            {motivoSel === "Otro" && <input style={S.input} placeholder="Escribe el motivo" value={motivoOtro} onChange={e => setMotivoOtro(e.target.value)} disabled={trabajando} maxLength={300} />}
+
+            <label style={{ display: "flex", gap: 9, alignItems: "flex-start", fontSize: 13, margin: "12px 0 6px", cursor: "pointer" }}>
+              <input type="checkbox" checked={okCliente} onChange={e => setOkCliente(e.target.checked)} disabled={trabajando} style={{ marginTop: 3, width: 16, height: 16, accentColor: RED }} />
+              <span>Confirmo que <b>{pedido.nombre_cliente || "el cliente"}</b> pidió este cambio de destino.</span>
+            </label>
+            {paqueteYaSalio && (
+              <label style={{ display: "flex", gap: 9, alignItems: "flex-start", fontSize: 13, margin: "6px 0", cursor: "pointer" }}>
+                <input type="checkbox" checked={okTransp} onChange={e => setOkTransp(e.target.checked)} disabled={trabajando} style={{ marginTop: 3, width: 16, height: 16, accentColor: RED }} />
+                <span>Ya hablé con la transportadora y <b>pueden redirigir el paquete</b> a la nueva sucursal.</span>
+              </label>
+            )}
+
+            <label style={{ ...S.label, marginTop: 10 }}>Para confirmar, escribe el código del pedido: <b style={{ color: RED, whiteSpace: "nowrap" }}>{pedido.codigo}</b></label>
+            <input style={{ ...S.input, borderColor: codigoTxt && !codigoOk ? RED : undefined }} value={codigoTxt} onChange={e => setCodigoTxt(e.target.value)} disabled={trabajando} placeholder={pedido.codigo} autoComplete="off" autoCapitalize="characters" />
+
+            <div style={{ fontSize: 12, color: GRAY3, background: GRAY, borderRadius: 10, padding: "9px 11px", margin: "6px 0 14px", lineHeight: 1.55 }}>
+              Solo cambia el destino y la guía. <b style={{ color: BLACK }}>No</b> cambia el total, el costo de envío cobrado, el pago ni nada en Odoo. Queda registrado quién lo hizo, cuándo y por qué.
+            </div>
+
+            {error && <div role="alert" style={{ fontSize: 13, color: "#B71C1C", background: "#FDE8E8", borderRadius: 8, padding: "8px 10px", marginBottom: 12 }}>{error}</div>}
+            <div style={{ display: "flex", gap: 10 }}>
+              <button onClick={() => { setError(""); setPaso(1); }} disabled={trabajando} className="oft-btn-press" style={{ ...S.btnOutline, flex: 1, justifyContent: "center" }}>Atrás</button>
+              <button onClick={confirmar} disabled={!puedeConfirmar} className="oft-btn-press" style={{ ...S.btnRed, flex: 1.4, justifyContent: "center", opacity: puedeConfirmar ? 1 : 0.45, cursor: puedeConfirmar ? "pointer" : "not-allowed" }}>
+                {trabajando ? "Cambiando…" : "Confirmar cambio de envío"}
+              </button>
+            </div>
+          </>
+        )}
+
+        {paso === 3 && hecho && (
+          <>
+            <div style={{ background: "#F1FAF3", border: "1.5px solid #155724", borderRadius: 10, padding: "12px 14px", marginBottom: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 900, color: "#155724", marginBottom: 4 }}><CheckCircle2 size={18} /> Envío cambiado</div>
+              <div style={{ fontSize: 13 }}>Ahora va a <b>{hecho.res.sucursal_nombre}</b> ({hecho.res.empresa_envio_nombre}).</div>
+            </div>
+            {hecho.res.guia_reimprimir && <div style={{ fontSize: 12.5, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "9px 11px", marginBottom: 12 }}>La guía anterior ya no sirve: imprime la nueva y reemplaza la vieja.</div>}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button onClick={() => onGuia(hecho.actualizado)} className="oft-btn-press" style={{ ...S.btnRed, flex: 1, justifyContent: "center", minWidth: 160 }}><Printer size={16} /> {hecho.res.guia_reimprimir ? "Imprimir guía nueva" : "Ver guía"}</button>
+              <button onClick={() => onAvisar(hecho.actualizado)} className="oft-btn-press" style={{ ...S.btnWA, flex: 1, justifyContent: "center", minWidth: 160 }}><MessageCircle size={16} /> Avisar al cliente</button>
+            </div>
+            <button onClick={onClose} className="oft-btn-press" style={{ ...S.btnOutline, width: "100%", justifyContent: "center", marginTop: 10 }}>Listo</button>
+          </>
+        )}
+      </div>
+    </div>, document.body);
+}
+
+// ── CAMBIAR ENTREGA (retiro en el local → envío) Y "QUIÉN RECIBE" — SOLO PEDIDOS MANUALES ───────────────────────
+// Seguridad: todo pasa por una función del servidor que revisa permisos, bloquea el pedido mientras se cambia,
+// valida los datos, guarda en bitácora quién/cuándo/qué y no deja nada a medias. Aquí además: pantalla de
+// revisión con "antes / después", casillas de confirmación y el código del pedido escrito a mano.
+async function llamarRpcEntrega(nombreFuncion, args, textoError) {
+  // Sin reintentos automáticos a propósito: es un cambio, no una consulta
+  await sb.ensureFreshToken();
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${nombreFuncion}`, { method: "POST", headers: sb.dataHeaders(), body: JSON.stringify(args) });
+  const t = await r.text();
+  let j = null; try { j = JSON.parse(t); } catch (_e) { /* texto plano */ }
+  if (!r.ok) throw new Error((j && (j.message || j.hint)) || t || textoError);
+  return j;
+}
+const METODOS_COBRO_ENVIO = [["efectivo", "Efectivo"], ["yappy", "Yappy"], ["transferencia", "Transferencia"], ["tarjeta", "Tarjeta"]];
+const txtPersona = (n, t, c) => [n, t, c ? `Céd. ${c}` : null].filter(Boolean).join(" · ");
+
+function CambiarEntregaModal({ pedido, empresas, sucursales, onClose, onHecho, onGuia, onAvisar }) {
+  const { products, categories } = useApp();
+  const cfgPerf = useEnvioPerfumes();
+  const [paso, setPaso] = useState(1); // 1 elegir · 2 revisar y confirmar · 3 listo
+  const [modo, setModo] = useState(null); // "sucursal" | "puerta"
+  const [empresaId, setEmpresaId] = useState(null);
+  const [busqueda, setBusqueda] = useState("");
+  const [sucId, setSucId] = useState(null);
+  const [direccion, setDireccion] = useState(pedido.direccion || "");
+  const [cobro, setCobro] = useState("ya_cobrado"); // "ya_cobrado" | "contra_entrega"
+  const [costoTxt, setCostoTxt] = useState("");
+  const [costoEditado, setCostoEditado] = useState(false);
+  const [metodo, setMetodo] = useState("");
+  const [otra, setOtra] = useState(false);
+  const [persona, setPersona] = useState(personaVacia());
+  const [okCliente, setOkCliente] = useState(false);
+  const [okCobro, setOkCobro] = useState(false);
+  const [codigoTxt, setCodigoTxt] = useState("");
+  const [trabajando, setTrabajando] = useState(false);
+  const [error, setError] = useState("");
+  const [hecho, setHecho] = useState(null);
+  const [costoPuertaCfg, setCostoPuertaCfg] = useState(0);
+  const enCurso = useRef(false);
+  useLockBodyScroll(true);
+  useEffect(() => { sb.get("configuracion", "?clave=eq.costo_envio_puerta_a_puerta&limit=1").then(d => { if (d?.[0]?.valor != null) setCostoPuertaCfg(Number(d[0].valor) || 0); }).catch(() => {}); }, []);
+
+  const usd = (n) => "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const pagado = !!pedido.pagado;
+  const servientrega = (empresas || []).find(e => e.activa !== false && (e.nombre || "").toLowerCase().includes("servientrega"));
+  const empresasActivas = (empresas || []).filter(e => e.activa !== false);
+  const lista = (sucursales || []).filter(s => s.empresa_id === empresaId && s.activa !== false && (!busqueda.trim() || sinTildes(s.nombre).includes(sinTildes(busqueda.trim()))));
+  const destino = modo === "sucursal" ? ((sucursales || []).find(s => s.id === sucId) || null) : null;
+  const empresaDestino = modo === "puerta" ? servientrega : (destino ? (empresas || []).find(e => e.id === destino.empresa_id) : null);
+  const nombreDestino = modo === "puerta" ? "Puerta a puerta" : (destino?.nombre || "");
+
+  // Envío especial de perfumes (solo sucursal): se SUGIERE igual que en el pedido manual; el monto siempre se puede corregir
+  const lineasPerfume = (pedido.items || pedido.pedido_items || []).map(it => {
+    const prod = (products || []).find(p => p.id === it.producto_id);
+    return { product: prod, piezas: (Number(it.cantidad) || 0) * piezasDePresentacion(prod, it.presentacion) };
+  });
+  const perfumesOk = modo === "sucursal" && !!destino && envioPerfumesAplica(cfgPerf, lineasPerfume, categories);
+  const sugerido = modo === "puerta" ? costoPuertaCfg : (destino ? (perfumesOk ? Number(cfgPerf.precio) : (Number(destino.costo_envio) || 0)) : null);
+  useEffect(() => { if (!costoEditado && sugerido !== null) setCostoTxt(sugerido > 0 ? String(sugerido) : ""); }, [sugerido, costoEditado]);
+
+  const costo = cobro === "ya_cobrado" ? (Number(String(costoTxt).replace(",", ".")) || 0) : 0;
+  const totalNuevo = Math.round((Number(pedido.total || 0) + costo) * 100) / 100;
+  const errPersona = otra ? validarPersonaRecibe(persona, { esRetiroLocal: false, nombreCliente: pedido.nombre_cliente }) : "";
+  const errPaso1 =
+    !modo ? "Elige si el envío es a una sucursal o puerta a puerta." :
+    (modo === "sucursal" && !destino) ? "Elige la sucursal." :
+    (modo === "puerta" && !servientrega) ? "No se encontró la empresa Servientrega para puerta a puerta." :
+    (modo === "puerta" && direccion.trim().length < 10) ? "Escribe la dirección completa de entrega." :
+    (cobro === "ya_cobrado" && !(costo > 0)) ? "Escribe el monto de envío que se le cobra al cliente." :
+    (cobro === "ya_cobrado" && costo > 200) ? "Ese monto de envío parece demasiado alto (máximo $200)." :
+    (cobro === "ya_cobrado" && pagado && !metodo) ? "Elige cómo pagó el cliente el envío." :
+    errPersona;
+  const codigoOk = codigoTxt.trim().toUpperCase() === String(pedido.codigo || "").trim().toUpperCase();
+  const requiereOkCobro = cobro === "ya_cobrado" && costo > 0;
+  const puedeConfirmar = !errPaso1 && okCliente && (!requiereOkCobro || okCobro) && codigoOk && !trabajando;
+
+  const confirmar = async () => {
+    if (!puedeConfirmar || enCurso.current) return;
+    enCurso.current = true; setTrabajando(true); setError("");
+    try {
+      const res = await llamarRpcEntrega("pedido_pasar_a_envio", {
+        p_pedido_id: pedido.id, p_modo: modo, p_sucursal_id: destino ? destino.id : null, p_direccion: modo === "puerta" ? direccion.trim() : null,
+        p_cobro: cobro, p_costo: cobro === "ya_cobrado" ? costo : 0, p_metodo: (cobro === "ya_cobrado" && pagado) ? metodo : null,
+        p_recibe_nombre: otra ? persona.nombre : null, p_recibe_telefono: otra ? persona.telefono : null, p_recibe_cedula: otra ? persona.cedula : null,
+        p_codigo_confirmacion: codigoTxt.trim(),
+      }, "No se pudo cambiar la entrega");
+      const actualizado = { ...pedido, retiro_local: false, local_retiro_id: null, local_retiro_nombre: null, retiro_nombre_autorizado: null,
+        empresa_envio_id: res.empresa_envio_id, empresa_envio_nombre: res.empresa_envio_nombre, sucursal_id: res.sucursal_id, sucursal_nombre: res.sucursal_nombre,
+        direccion: res.direccion, costo_envio: res.costo_envio, total: res.total, recibe_nombre: res.recibe_nombre, recibe_telefono: res.recibe_telefono, recibe_cedula: res.recibe_cedula,
+        guia_impresa: false, guia_impresa_at: null };
+      setHecho({ res, actualizado });
+      setPaso(3);
+      onHecho(actualizado);
+    } catch (e) { setError(String(e.message || e)); }
+    finally { enCurso.current = false; setTrabajando(false); }
+  };
+
+  const tarjeta = (titulo, linea1, linea2, resaltado) => (
+    <div style={{ flex: 1, minWidth: 0, border: `1.5px solid ${resaltado ? "#155724" : GRAY2}`, background: resaltado ? "#F1FAF3" : GRAY, borderRadius: 10, padding: "9px 11px" }}>
+      <div style={{ fontSize: 11, fontWeight: 800, color: resaltado ? "#155724" : GRAY3, marginBottom: 3 }}>{titulo}</div>
+      <div style={{ fontSize: 13, fontWeight: 800, lineHeight: 1.3 }}>{linea1 || "—"}</div>
+      <div style={{ fontSize: 12, color: GRAY3 }}>{linea2 || ""}</div>
+    </div>
+  );
+  const chip = (activo, onClick, texto, icono) => (
+    <button type="button" onClick={onClick} className="oft-btn-press" style={{ flex: 1, minWidth: 120, border: `1.5px solid ${activo ? RED : GRAY2}`, background: activo ? "#FFF5F5" : WHITE, color: activo ? RED : BLACK, borderRadius: 10, padding: "10px 12px", fontSize: 13, fontWeight: 800, cursor: "pointer", fontFamily: "inherit", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6 }}>{icono}{texto}</button>
+  );
+
+  return createPortal(
+    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && paso !== 2 && onClose()}>
+      <div className="oft-qv-pop" role="dialog" aria-label="Cambiar de retiro en el local a envío" style={{ background: WHITE, borderRadius: 16, maxWidth: 580, width: "100%", margin: "0 auto", padding: 22 }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <div style={{ fontWeight: 900, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><Truck size={18} color={RED} /> <span>Pasar a envío · <span style={{ whiteSpace: "nowrap" }}>{pedido.codigo}</span></span></div>
+          <button onClick={() => !trabajando && onClose()} aria-label="Cerrar" style={{ background: "none", border: "none", cursor: "pointer", display: "flex" }}><X size={22} /></button>
+        </div>
+        <div style={{ fontSize: 13, color: GRAY3, marginBottom: 14 }}>{pedido.nombre_cliente} · {pedido.telefono || "sin teléfono"} · total actual {usd(pedido.total)}{pagado ? " (pagado)" : " (sin pagar)"}</div>
+
+        {paso !== 3 && (
+          <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, marginBottom: 14 }}>
+            <span style={{ color: paso === 1 ? RED : GRAY3 }}>1. Datos del envío</span><ChevronRight size={13} color={GRAY3} /><span style={{ color: paso === 2 ? RED : GRAY3 }}>2. Revisar y confirmar</span>
+          </div>
+        )}
+
+        {paso === 1 && (
+          <>
+            {tarjeta("Ahora", "Retiro en el local", pedido.local_retiro_nombre || "", false)}
+            <label style={{ ...S.label, marginTop: 14 }}>¿Cómo se envía?</label>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
+              {chip(modo === "sucursal", () => { setModo("sucursal"); setCostoEditado(false); }, "A una sucursal", <Building2 size={15} />)}
+              {chip(modo === "puerta", () => { setModo("puerta"); setSucId(null); setCostoEditado(false); }, "Puerta a puerta", <Home size={15} />)}
+            </div>
+
+            {modo === "sucursal" && (
+              <>
+                <label style={S.label}>Transportadora</label>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+                  {empresasActivas.map(e => (
+                    <button key={e.id} type="button" onClick={() => { setEmpresaId(e.id); setSucId(null); setBusqueda(""); setCostoEditado(false); }} className="oft-btn-press"
+                      style={{ border: `1.5px solid ${empresaId === e.id ? RED : GRAY2}`, background: empresaId === e.id ? "#FFF5F5" : WHITE, color: empresaId === e.id ? RED : BLACK, borderRadius: 999, padding: "7px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>{e.nombre}</button>
+                  ))}
+                </div>
+                {empresaId && (
+                  <>
+                    <label style={S.label}>Sucursal</label>
+                    <input style={S.input} placeholder="Buscar sucursal…" value={busqueda} onChange={e => setBusqueda(e.target.value)} />
+                    <div role="listbox" aria-label="Sucursales" style={{ border: `1px solid ${GRAY2}`, borderRadius: 10, maxHeight: 200, overflowY: "auto", marginBottom: 12 }}>
+                      {lista.length === 0 && <div style={{ padding: 14, fontSize: 13, color: GRAY3 }}>No hay sucursales que coincidan.</div>}
+                      {lista.map(sc => (
+                        <button key={sc.id} type="button" role="option" aria-selected={sucId === sc.id} onClick={() => { setSucId(sc.id); setCostoEditado(false); }}
+                          style={{ display: "flex", width: "100%", alignItems: "center", gap: 10, textAlign: "left", padding: "10px 12px", border: "none", borderBottom: `1px solid ${GRAY}`, background: sucId === sc.id ? "#FFF5F5" : WHITE, cursor: "pointer", fontFamily: "inherit", fontSize: 13.5 }}>
+                          <span style={{ width: 16, height: 16, borderRadius: "50%", border: `2px solid ${sucId === sc.id ? RED : GRAY2}`, background: sucId === sc.id ? RED : "transparent", boxShadow: sucId === sc.id ? "inset 0 0 0 3px #fff" : "none", flexShrink: 0 }} />
+                          <span style={{ flex: 1 }}>{sc.nombre}</span>
+                          {sc.costo_envio != null && <span style={{ color: GRAY3, fontSize: 12 }}>{usd(sc.costo_envio)}</span>}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+            {modo === "puerta" && (
+              <>
+                <label style={S.label}>Dirección de entrega *</label>
+                <textarea style={{ ...S.input, minHeight: 64, resize: "vertical" }} maxLength={300} placeholder="Provincia — corregimiento, calle, edificio/casa, referencias…" value={direccion} onChange={e => setDireccion(e.target.value)} />
+                <div style={{ fontSize: 11.5, color: GRAY3, marginTop: -4, marginBottom: 10 }}>Va por Servientrega ({servientrega ? servientrega.nombre : "no encontrada"}).</div>
+              </>
+            )}
+
+            {modo && (
+              <div style={{ border: `1.5px solid ${GRAY2}`, borderRadius: 12, padding: "10px 12px", marginBottom: 6 }}>
+                <label style={{ ...S.label, marginBottom: 8 }}>Cobro del envío</label>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+                  {chip(cobro === "ya_cobrado", () => setCobro("ya_cobrado"), pagado ? "Ya se lo cobré" : "Sumarlo al total", <DollarSign size={15} />)}
+                  {chip(cobro === "contra_entrega", () => setCobro("contra_entrega"), "Se cobra al entregar", <Package size={15} />)}
+                </div>
+                {cobro === "ya_cobrado" ? (
+                  <>
+                    <label style={{ ...S.label, fontSize: 11 }}>Monto del envío que se le cobra al cliente ($) *</label>
+                    <input style={{ ...S.input, marginBottom: 4 }} type="number" min="0" step="0.01" inputMode="decimal" value={costoTxt} onChange={e => { setCostoTxt(e.target.value); setCostoEditado(true); }} placeholder="0.00" />
+                    <div style={{ fontSize: 11.5, color: GRAY3, marginBottom: 8 }}>
+                      {sugerido !== null ? `Precio sugerido: ${usd(sugerido)}${perfumesOk ? " (envío especial de perfumes)" : modo === "puerta" ? " (puerta a puerta)" : " (esta sucursal)"}. ` : ""}Puedes corregirlo si cobraste otro monto.
+                    </div>
+                    {pagado && (
+                      <>
+                        <label style={{ ...S.label, fontSize: 11 }}>¿Cómo pagó el cliente el envío? *</label>
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          {METODOS_COBRO_ENVIO.map(([k, t]) => (
+                            <button key={k} type="button" onClick={() => setMetodo(k)} className="oft-btn-press" style={{ border: `1.5px solid ${metodo === k ? RED : GRAY2}`, background: metodo === k ? "#FFF5F5" : WHITE, color: metodo === k ? RED : BLACK, borderRadius: 999, padding: "6px 13px", fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>{t}</button>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <div style={{ fontSize: 12.5, color: "#856404", background: "#FFF8E1", borderRadius: 8, padding: "8px 10px" }}>El total del pedido no cambia. La guía dirá <b>«cobrar envío al entregar»</b>.</div>
+                )}
+              </div>
+            )}
+
+            {modo && <OtraPersonaBloque activo={otra} setActivo={setOtra} valor={persona} onChange={setPersona} esRetiroLocal={false} nombreCliente={pedido.nombre_cliente} />}
+
+            {error && <div role="alert" style={{ fontSize: 13, color: "#B71C1C", background: "#FDE8E8", borderRadius: 8, padding: "8px 10px", margin: "12px 0 0" }}>{error}</div>}
+            <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
+              <button onClick={onClose} className="oft-btn-press" style={{ ...S.btnOutline, flex: 1, justifyContent: "center" }}>Cancelar</button>
+              <button onClick={() => { setError(""); setPaso(2); }} disabled={!!errPaso1} className="oft-btn-press" style={{ ...S.btnRed, flex: 1, justifyContent: "center", opacity: errPaso1 ? 0.5 : 1 }}>Revisar cambio</button>
+            </div>
+            {errPaso1 && modo && <div style={{ fontSize: 12, color: GRAY3, marginTop: 8, textAlign: "center" }}>{errPaso1}</div>}
+          </>
+        )}
+
+        {paso === 2 && (
+          <>
+            <div style={{ display: "flex", gap: 8, alignItems: "stretch", marginBottom: 12 }}>
+              {tarjeta("Antes", "Retiro en el local", `Total ${usd(pedido.total)}`, false)}
+              <div style={{ display: "flex", alignItems: "center" }}><ChevronRight size={18} color={GRAY3} /></div>
+              {tarjeta("Después", `${empresaDestino?.nombre || "Envío"} · ${nombreDestino}`, `Total ${usd(totalNuevo)}${costo > 0 ? ` (envío +${usd(costo)})` : ""}`, true)}
+            </div>
+            <div style={{ fontSize: 13, lineHeight: 1.7, background: GRAY, borderRadius: 10, padding: "10px 12px", marginBottom: 10 }}>
+              {modo === "puerta" && <div>📍 <b>Dirección:</b> {direccion.trim()}</div>}
+              <div>💵 <b>Envío:</b> {cobro === "ya_cobrado" ? `${usd(costo)} cobrados${pagado ? ` (${(METODOS_COBRO_ENVIO.find(m => m[0] === metodo) || [])[1] || ""})` : " — se suma al total pendiente de pago"}` : "se cobra al entregar (no se suma al total)"}</div>
+              <div>👤 <b>La guía irá a nombre de:</b> {otra ? txtPersona(persona.nombre.trim(), persona.telefono.trim(), persona.cedula.replace(/\s+/g, "").toUpperCase()) : `${pedido.nombre_cliente} (el cliente)`}</div>
+            </div>
+            {pedido.guia_impresa && <div style={{ fontSize: 12.5, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "9px 11px", marginBottom: 8 }}>La guía que ya imprimiste decía «retiro en el local». Al confirmar queda como «sin imprimir»: imprime la nueva y descarta la vieja.</div>}
+            {pagado && costo > 0 && <div style={{ fontSize: 12.5, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "9px 11px", marginBottom: 8 }}>En <b>Odoo</b> la venta no cambia sola. Agrega allá el envío de {usd(costo)}; mientras tanto, el cuadre de ventas lo mostrará como «monto distinto».</div>}
+
+            <label style={{ display: "flex", gap: 9, alignItems: "flex-start", fontSize: 13, margin: "10px 0 6px", cursor: "pointer" }}>
+              <input type="checkbox" checked={okCliente} onChange={e => setOkCliente(e.target.checked)} disabled={trabajando} style={{ marginTop: 3, width: 16, height: 16, accentColor: RED }} />
+              <span>Confirmo que <b>{pedido.nombre_cliente || "el cliente"}</b> pidió pasar este pedido a envío{otra ? <> y que los datos de <b>{persona.nombre.trim()}</b> están bien escritos</> : ""}.</span>
+            </label>
+            {requiereOkCobro && (
+              <label style={{ display: "flex", gap: 9, alignItems: "flex-start", fontSize: 13, margin: "6px 0", cursor: "pointer" }}>
+                <input type="checkbox" checked={okCobro} onChange={e => setOkCobro(e.target.checked)} disabled={trabajando} style={{ marginTop: 3, width: 16, height: 16, accentColor: RED }} />
+                <span>Confirmo que el monto de envío es <b>{usd(costo)}</b>{pagado ? <> y que <b>ya lo cobré</b> al cliente</> : ""}.</span>
+              </label>
+            )}
+            <label style={{ ...S.label, marginTop: 10 }}>Para confirmar, escribe el código del pedido: <b style={{ color: RED, whiteSpace: "nowrap" }}>{pedido.codigo}</b></label>
+            <input style={{ ...S.input, borderColor: codigoTxt && !codigoOk ? RED : undefined }} value={codigoTxt} onChange={e => setCodigoTxt(e.target.value)} disabled={trabajando} placeholder={pedido.codigo} autoComplete="off" autoCapitalize="characters" />
+            <div style={{ fontSize: 12, color: GRAY3, background: GRAY, borderRadius: 10, padding: "9px 11px", margin: "6px 0 14px", lineHeight: 1.55 }}>
+              Queda registrado quién lo hizo, cuándo y qué cambió. El cliente, la factura y los productos <b style={{ color: BLACK }}>no</b> se tocan, y nada se modifica en Odoo.
+            </div>
+            {error && <div role="alert" style={{ fontSize: 13, color: "#B71C1C", background: "#FDE8E8", borderRadius: 8, padding: "8px 10px", marginBottom: 12 }}>{error}</div>}
+            <div style={{ display: "flex", gap: 10 }}>
+              <button onClick={() => { setError(""); setPaso(1); }} disabled={trabajando} className="oft-btn-press" style={{ ...S.btnOutline, flex: 1, justifyContent: "center" }}>Atrás</button>
+              <button onClick={confirmar} disabled={!puedeConfirmar} className="oft-btn-press" style={{ ...S.btnRed, flex: 1.4, justifyContent: "center", opacity: puedeConfirmar ? 1 : 0.45, cursor: puedeConfirmar ? "pointer" : "not-allowed" }}>{trabajando ? "Cambiando…" : "Confirmar y pasar a envío"}</button>
+            </div>
+          </>
+        )}
+
+        {paso === 3 && hecho && (
+          <>
+            <div style={{ background: "#F1FAF3", border: "1.5px solid #155724", borderRadius: 10, padding: "12px 14px", marginBottom: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 900, color: "#155724", marginBottom: 4 }}><CheckCircle2 size={18} /> Pedido pasado a envío</div>
+              <div style={{ fontSize: 13 }}>Ahora va por <b>{hecho.res.empresa_envio_nombre}</b> · {hecho.res.sucursal_nombre}. Total: <b>{usd(hecho.res.total)}</b>.</div>
+            </div>
+            <div style={{ fontSize: 12.5, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "9px 11px", marginBottom: 12 }}>Imprime la guía nueva: la anterior decía «retiro en el local».{hecho.res.pagado && hecho.res.costo_envio > 0 ? ` Y recuerda agregar el envío de ${usd(hecho.res.costo_envio)} en Odoo.` : ""}</div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button onClick={() => onGuia(hecho.actualizado)} className="oft-btn-press" style={{ ...S.btnRed, flex: 1, justifyContent: "center", minWidth: 160 }}><Printer size={16} /> Imprimir guía nueva</button>
+              <button onClick={() => onAvisar(hecho.actualizado)} className="oft-btn-press" style={{ ...S.btnWA, flex: 1, justifyContent: "center", minWidth: 160 }}><MessageCircle size={16} /> Avisar al cliente</button>
+            </div>
+            <button onClick={onClose} className="oft-btn-press" style={{ ...S.btnOutline, width: "100%", justifyContent: "center", marginTop: 10 }}>Listo</button>
+          </>
+        )}
+      </div>
+    </div>, document.body);
+}
+
+function EditarDestinatarioModal({ pedido, onClose, onHecho, onGuia }) {
+  const esRetiro = !!pedido.retiro_local;
+  const nombreInicial = pedido.recibe_nombre || (esRetiro ? (pedido.retiro_nombre_autorizado || "") : "");
+  const [otra, setOtra] = useState(!!nombreInicial);
+  const [persona, setPersona] = useState({ nombre: nombreInicial, telefono: pedido.recibe_telefono || "", cedula: pedido.recibe_cedula || "" });
+  const [paso, setPaso] = useState(1);
+  const [okVerifique, setOkVerifique] = useState(false);
+  const [codigoTxt, setCodigoTxt] = useState("");
+  const [trabajando, setTrabajando] = useState(false);
+  const [error, setError] = useState("");
+  const [hecho, setHecho] = useState(null);
+  const [previos, setPrevios] = useState([]);
+  const enCurso = useRef(false);
+  useLockBodyScroll(true);
+  useEffect(() => { sb.get("pedido_cambios_entrega", `?pedido_id=eq.${pedido.id}&tipo=eq.destinatario&select=id,created_at,recibe_antes,recibe_despues,hecho_por_nombre&order=created_at.desc&limit=3`).then(r => setPrevios(r || [])).catch(() => {}); }, [pedido.id]);
+
+  const errPersona = otra ? validarPersonaRecibe(persona, { esRetiroLocal: esRetiro, nombreCliente: pedido.nombre_cliente }) : "";
+  const actual = txtPersona(nombreInicial, pedido.recibe_telefono, pedido.recibe_cedula);
+  const nuevo = otra ? txtPersona(persona.nombre.replace(/\s+/g, " ").trim(), persona.telefono.trim(), persona.cedula.replace(/\s+/g, "").toUpperCase()) : "";
+  const sinCambios = (actual || "") === (nuevo || "");
+  const codigoOk = codigoTxt.trim().toUpperCase() === String(pedido.codigo || "").trim().toUpperCase();
+  const puedeConfirmar = !errPersona && !sinCambios && okVerifique && codigoOk && !trabajando;
+
+  const confirmar = async () => {
+    if (!puedeConfirmar || enCurso.current) return;
+    enCurso.current = true; setTrabajando(true); setError("");
+    try {
+      const res = await llamarRpcEntrega("pedido_cambiar_destinatario", {
+        p_pedido_id: pedido.id, p_nombre: otra ? persona.nombre : null, p_telefono: otra ? persona.telefono : null, p_cedula: otra ? persona.cedula : null, p_codigo_confirmacion: codigoTxt.trim(),
+      }, "No se pudo guardar");
+      const actualizado = { ...pedido, recibe_nombre: res.recibe_nombre, recibe_telefono: res.recibe_telefono, recibe_cedula: res.recibe_cedula, retiro_nombre_autorizado: res.retiro_nombre_autorizado, ...(res.guia_reimprimir ? { guia_impresa: false, guia_impresa_at: null } : {}) };
+      setHecho({ res, actualizado }); setPaso(3); onHecho(actualizado);
+    } catch (e) { setError(String(e.message || e)); }
+    finally { enCurso.current = false; setTrabajando(false); }
+  };
+
+  return createPortal(
+    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && paso !== 2 && onClose()}>
+      <div className="oft-qv-pop" role="dialog" aria-label={esRetiro ? "Quién retira el pedido" : "A nombre de quién va la guía"} style={{ background: WHITE, borderRadius: 16, maxWidth: 520, width: "100%", margin: "0 auto", padding: 22 }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <div style={{ fontWeight: 900, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><User size={18} color={RED} /> <span>{esRetiro ? "Quién retira" : "A nombre de quién va la guía"} · <span style={{ whiteSpace: "nowrap" }}>{pedido.codigo}</span></span></div>
+          <button onClick={() => !trabajando && onClose()} aria-label="Cerrar" style={{ background: "none", border: "none", cursor: "pointer", display: "flex" }}><X size={22} /></button>
+        </div>
+        <div style={{ fontSize: 13, color: GRAY3, marginBottom: 12 }}>Cliente: <b style={{ color: BLACK }}>{pedido.nombre_cliente}</b> · {pedido.telefono || "sin teléfono"}</div>
+
+        {paso === 1 && (
+          <>
+            <div style={{ fontSize: 12.5, color: GRAY3, background: GRAY, borderRadius: 10, padding: "9px 11px", marginBottom: 6, lineHeight: 1.5 }}>
+              Ahora: <b style={{ color: BLACK }}>{actual || `a nombre del cliente (${pedido.nombre_cliente})`}</b>
+            </div>
+            {previos.length > 0 && <div style={{ fontSize: 11.5, color: "#856404", background: "#FFF8E1", borderRadius: 8, padding: "7px 10px", marginBottom: 6 }}>Cambios anteriores: {previos.map(c => `${fmtFechaCambioEnvio(c.created_at)}${c.hecho_por_nombre ? " (" + c.hecho_por_nombre + ")" : ""}`).join(" · ")}</div>}
+            <OtraPersonaBloque activo={otra} setActivo={setOtra} valor={persona} onChange={setPersona} esRetiroLocal={esRetiro} nombreCliente={pedido.nombre_cliente} />
+            {sinCambios && <div style={{ fontSize: 12, color: GRAY3, marginTop: 10 }}>No hay cambios todavía.</div>}
+            <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
+              <button onClick={onClose} className="oft-btn-press" style={{ ...S.btnOutline, flex: 1, justifyContent: "center" }}>Cancelar</button>
+              <button onClick={() => { setError(""); setPaso(2); }} disabled={!!errPersona || sinCambios} className="oft-btn-press" style={{ ...S.btnRed, flex: 1, justifyContent: "center", opacity: (errPersona || sinCambios) ? 0.5 : 1 }}>Revisar cambio</button>
+            </div>
+          </>
+        )}
+
+        {paso === 2 && (
+          <>
+            <div style={{ display: "flex", gap: 8, alignItems: "stretch", marginBottom: 12 }}>
+              <div style={{ flex: 1, minWidth: 0, border: `1.5px solid ${GRAY2}`, background: GRAY, borderRadius: 10, padding: "9px 11px" }}>
+                <div style={{ fontSize: 11, fontWeight: 800, color: GRAY3, marginBottom: 3 }}>Antes</div>
+                <div style={{ fontSize: 13, fontWeight: 800, lineHeight: 1.35, wordBreak: "break-word" }}>{actual || pedido.nombre_cliente}</div>
+              </div>
+              <div style={{ display: "flex", alignItems: "center" }}><ChevronRight size={18} color={GRAY3} /></div>
+              <div style={{ flex: 1, minWidth: 0, border: "1.5px solid #155724", background: "#F1FAF3", borderRadius: 10, padding: "9px 11px" }}>
+                <div style={{ fontSize: 11, fontWeight: 800, color: "#155724", marginBottom: 3 }}>Después</div>
+                <div style={{ fontSize: 13, fontWeight: 800, lineHeight: 1.35, wordBreak: "break-word" }}>{nuevo || pedido.nombre_cliente}</div>
+              </div>
+            </div>
+            {pedido.guia_impresa && <div style={{ fontSize: 12.5, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "9px 11px", marginBottom: 8 }}>La guía ya está impresa con el nombre anterior. Al confirmar queda como «sin imprimir»: imprime la nueva y descarta la vieja.</div>}
+            {pedido.estado === 2 && <div style={{ fontSize: 12.5, background: "#FFF3CD", color: "#856404", borderRadius: 8, padding: "9px 11px", marginBottom: 8 }}>El pedido está «listo». Si ya le entregaste el paquete a la transportadora, avísales del cambio de nombre.</div>}
+            <label style={{ display: "flex", gap: 9, alignItems: "flex-start", fontSize: 13, margin: "10px 0 6px", cursor: "pointer" }}>
+              <input type="checkbox" checked={okVerifique} onChange={e => setOkVerifique(e.target.checked)} disabled={trabajando} style={{ marginTop: 3, width: 16, height: 16, accentColor: RED }} />
+              <span>Verifiqué con <b>{pedido.nombre_cliente || "el cliente"}</b> que {otra ? <>el nombre{persona.cedula.trim() ? ", la cédula" : ""} y el teléfono de <b>{persona.nombre.trim()}</b> están bien escritos</> : "la guía debe ir a nombre del cliente"}.</span>
+            </label>
+            <label style={{ ...S.label, marginTop: 10 }}>Para confirmar, escribe el código del pedido: <b style={{ color: RED, whiteSpace: "nowrap" }}>{pedido.codigo}</b></label>
+            <input style={{ ...S.input, borderColor: codigoTxt && !codigoOk ? RED : undefined }} value={codigoTxt} onChange={e => setCodigoTxt(e.target.value)} disabled={trabajando} placeholder={pedido.codigo} autoComplete="off" autoCapitalize="characters" />
+            <div style={{ fontSize: 12, color: GRAY3, background: GRAY, borderRadius: 10, padding: "9px 11px", margin: "6px 0 14px", lineHeight: 1.55 }}>
+              Solo cambia a quién va la guía. El cliente, la factura, el total y el pago <b style={{ color: BLACK }}>no</b> se tocan. Queda registrado quién lo hizo y cuándo.
+            </div>
+            {error && <div role="alert" style={{ fontSize: 13, color: "#B71C1C", background: "#FDE8E8", borderRadius: 8, padding: "8px 10px", marginBottom: 12 }}>{error}</div>}
+            <div style={{ display: "flex", gap: 10 }}>
+              <button onClick={() => { setError(""); setPaso(1); }} disabled={trabajando} className="oft-btn-press" style={{ ...S.btnOutline, flex: 1, justifyContent: "center" }}>Atrás</button>
+              <button onClick={confirmar} disabled={!puedeConfirmar} className="oft-btn-press" style={{ ...S.btnRed, flex: 1.4, justifyContent: "center", opacity: puedeConfirmar ? 1 : 0.45, cursor: puedeConfirmar ? "pointer" : "not-allowed" }}>{trabajando ? "Guardando…" : "Confirmar cambio"}</button>
+            </div>
+          </>
+        )}
+
+        {paso === 3 && hecho && (
+          <>
+            <div style={{ background: "#F1FAF3", border: "1.5px solid #155724", borderRadius: 10, padding: "12px 14px", marginBottom: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 900, color: "#155724", marginBottom: 4 }}><CheckCircle2 size={18} /> Guardado</div>
+              <div style={{ fontSize: 13 }}>{hecho.res.recibe_nombre ? <>{esRetiro ? "Lo retira" : "La guía va a nombre de"} <b>{hecho.res.recibe_nombre}</b>.</> : <>La guía vuelve a ir a nombre del cliente.</>}</div>
+            </div>
+            {!esRetiro && <button onClick={() => onGuia(hecho.actualizado)} className="oft-btn-press" style={{ ...S.btnRed, width: "100%", justifyContent: "center", marginBottom: 8 }}><Printer size={16} /> {hecho.res.guia_reimprimir ? "Imprimir guía nueva" : "Ver guía"}</button>}
+            <button onClick={onClose} className="oft-btn-press" style={{ ...S.btnOutline, width: "100%", justifyContent: "center" }}>Listo</button>
+          </>
+        )}
+      </div>
+    </div>, document.body);
+}
+
+// ── MUESTRAS ABIERTAS ──────────────────────────────────────────────────────────
+// El vendedor "pistolea" el código de barras del perfume y el sistema anota que hay una pieza abierta de muestra.
+// Esa pieza sigue contando en Odoo (Odoo NO se toca), pero la web deja de venderla -- igual que el campo
+// "piezas de muestra" de la ficha del producto, que sigue siendo la cifra oficial. En el conteo físico:
+// selladas que deberían estar en el estante = stock de Odoo − muestras abiertas.
+// Seguridad: (1) modo Abrir/Cerrar bien marcado; (2) aviso si se lee el mismo perfume dos veces seguidas;
+// (3) aviso si ya hay 2 o más abiertas; (4) cerrar pide el motivo; (5) "Deshacer" siempre a la mano;
+// (6) el servidor repite las reglas (no más muestras que stock, freno si la pistola se traba) y guarda quién/cuándo.
+const MOTIVOS_CIERRE_MUESTRA = [
+  ["terminada", "Se terminó", "Ya no queda perfume para probar"],
+  ["vendida", "Se vendió abierta", "Se vendió esta pieza abierta"],
+  ["error", "Me equivoqué", "Se había registrado por error"],
+];
+const TXT_MOV_MUESTRA = { abrir: "Abierta", cerrar: "Cerrada", ajuste_manual: "Ajuste en la ficha del producto", automatico: "Automático", inicial: "Punto de partida" };
+const TXT_MOTIVO_MUESTRA = { escaneo: "con la pistola", manual: "buscando por nombre", deshacer: "al deshacer", terminada: "se terminó", vendida: "se vendió abierta", error: "corrección de error" };
+
+// Lector de respaldo para celulares cuyo navegador no trae lector de códigos propio (iPhone y varios Android).
+// Se descarga solo la primera vez que se enciende la cámara; si no hay internet, se avisa y queda la pistola.
+let _zxingCargando = null;
+function cargarZxing() {
+  if (typeof window === "undefined") return Promise.reject(new Error("sin ventana"));
+  if (window.ZXing && window.ZXing.BrowserMultiFormatReader) return Promise.resolve(window.ZXing);
+  if (_zxingCargando) return _zxingCargando;
+  _zxingCargando = new Promise((resolve, reject) => {
+    const sc = document.createElement("script");
+    sc.src = "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js";
+    sc.async = true;
+    sc.onload = () => (window.ZXing && window.ZXing.BrowserMultiFormatReader ? resolve(window.ZXing) : (_zxingCargando = null, reject(new Error("lector incompleto"))));
+    sc.onerror = () => { _zxingCargando = null; reject(new Error("no se pudo descargar el lector")); };
+    document.head.appendChild(sc);
+  });
+  return _zxingCargando;
+}
+
+async function llamarMuestras(fn, args) {
+  await sb.ensureFreshToken();
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, { method: "POST", headers: sb.dataHeaders(), body: JSON.stringify(args || {}) });
+  const t = await r.text();
+  let j = null; try { j = JSON.parse(t); } catch (_e) { /* texto plano */ }
+  if (!r.ok) {
+    const m = String((j && (j.message || j.hint)) || t || "No se pudo completar la acción");
+    const i = m.indexOf("|");
+    const e = new Error(i > 0 && i < 20 ? m.slice(i + 1) : m);
+    e.codigo = i > 0 && i < 20 ? m.slice(0, i) : "";
+    throw e;
+  }
+  return j;
+}
+
+// Sonidos: "captura" = un pitido corto agudo apenas la cámara agarra el código; "ok" = dos notas que suben (muestra registrada);
+// "cerrar" = dos notas que bajan; "error" = tono grave. Si el navegador no permite sonido, simplemente no suena.
+function pitidoMuestra(tipo) {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) {
+      const ctx = pitidoMuestra.ctx || (pitidoMuestra.ctx = new AC());
+      if (ctx.state === "suspended") ctx.resume();
+      const notas = tipo === "captura" ? [[1300, 0, 0.09]] : tipo === "ok" ? [[660, 0, 0.1], [990, 0.11, 0.14]] : tipo === "cerrar" ? [[990, 0, 0.1], [660, 0.11, 0.14]] : tipo === "error" ? [[200, 0, 0.35]] : [];
+      const t0 = ctx.currentTime;
+      notas.forEach(([hz, ini, dur]) => {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.type = "sine"; o.frequency.value = hz; g.gain.value = 0.12; o.connect(g); g.connect(ctx.destination);
+        o.start(t0 + ini); o.stop(t0 + ini + dur);
+      });
+    }
+  } catch (_e) { /* sin sonido */ }
+  try { if (tipo !== "prep" && navigator.vibrate) navigator.vibrate(tipo === "error" ? [80, 50, 80] : tipo === "captura" ? 30 : 50); } catch (_e) { /* sin vibración */ }
+}
+
+const horaMuestra = (d) => { try { return new Date(d).toLocaleString("es-PA", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }); } catch (_e) { return ""; } };
+const numMuestra = (n) => { const x = Number(n); return Number.isFinite(x) ? x.toLocaleString("en-US", { maximumFractionDigits: 2 }) : "—"; };
+
+function ModalMuestras({ titulo, icono, onClose, children }) {
+  useLockBodyScroll(true);
+  return createPortal(
+    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "40px 12px" }} onClick={onClose}>
+      <div className="oft-qv-pop" role="dialog" aria-label={titulo} tabIndex={-1} style={{ background: WHITE, borderRadius: 16, maxWidth: 440, width: "100%", margin: "0 auto", padding: 22, outline: "none" }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 900, fontSize: 17, marginBottom: 10 }}>{icono}<span>{titulo}</span></div>
+        {children}
+      </div>
+    </div>, document.body);
+}
+
+function FichaMuestra({ f, compacto }) {
+  if (!f) return null;
+  const stock = f.stock === null || f.stock === undefined ? null : Number(f.stock);
+  const abiertas = Number(f.abiertas) || 0;
+  const selladas = stock === null ? null : Math.max(0, stock - abiertas);
+  const chip = (txt, bg, col) => <span style={{ background: bg, color: col, fontSize: 12, fontWeight: 800, padding: "3px 9px", borderRadius: 999, whiteSpace: "nowrap" }}>{txt}</span>;
+  return (
+    <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+      {f.imagen_url && !compacto ? <img src={f.imagen_url} alt="" loading="lazy" onError={e => { e.currentTarget.style.display = "none"; }} style={{ width: 54, height: 54, borderRadius: 10, objectFit: "cover", background: GRAY, flexShrink: 0 }} /> : null}
+      <div style={{ minWidth: 0, flex: 1 }}>
+        <div style={{ fontWeight: 800, fontSize: compacto ? 13.5 : 15, lineHeight: 1.3 }}>{f.nombre}</div>
+        <div style={{ fontSize: 11.5, color: GRAY3, marginBottom: 6, wordBreak: "break-all" }}>{f.ref}{f.en_web ? "" : " · solo tienda física"}</div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {chip(`Abiertas: ${abiertas}`, abiertas > 0 ? "#FFF3CD" : GRAY, abiertas > 0 ? "#856404" : GRAY3)}
+          {chip(`Odoo: ${stock === null ? "—" : numMuestra(stock)}`, GRAY, BLACK)}
+          {selladas !== null && chip(`Selladas esperadas: ${numMuestra(selladas)}`, "#F1FAF3", "#155724")}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MuestrasView({ esAdmin }) {
+  const { showToast } = useApp();
+  const [vista, setVista] = useState("escanear"); // escanear | abiertas | bitacora
+  const [modo, setModo] = useState("abrir"); // abrir | cerrar
+  const [datos, setDatos] = useState(null);
+  const [errCarga, setErrCarga] = useState("");
+  const [codigo, setCodigo] = useState("");
+  const [trabajando, setTrabajando] = useState(false);
+  const [resultado, setResultado] = useState(null); // { tipo: ok | deshecho | error, ficha, delta, motivo, movId, texto }
+  const [sesion, setSesion] = useState([]);
+  const [noReconocido, setNoReconocido] = useState(null); // { codigo }
+  const [consulta, setConsulta] = useState("");
+  const [hallados, setHallados] = useState(null);
+  const [buscando, setBuscando] = useState(false);
+  const [pregunta, setPregunta] = useState(null); // { tipo: doble | muchas | cerrar | vincular, ficha, codigo }
+  const [filtro, setFiltro] = useState("");
+  const [camaraOn, setCamaraOn] = useState(false);
+  const [flash, setFlash] = useState(null); // código que la cámara acaba de capturar (cartel sobre el video)
+  const [leyendo, setLeyendo] = useState(null); // código leído que todavía se está buscando
+  const [actualizandoCodigos, setActualizandoCodigos] = useState(false);
+  const enCurso = useRef(false);
+  const ultimo = useRef({ ref: null, t: 0 });
+  const inputRef = useRef(null);
+  const videoRef = useRef(null);
+  const bufferRef = useRef({ txt: "", t: 0 });
+  const procesarRef = useRef(() => {});
+  const colaRef = useRef([]);
+  const preguntaRef = useRef(null);
+  const cargarT = useRef(null);
+  const busquedaN = useRef(0);
+  const camaraDisponible = typeof navigator !== "undefined" && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+
+  // Devuelve el cursor a la casilla, pero nunca en medio de una lectura de la pistola (partiría el código en dos)
+  const refocar = () => {
+    try {
+      if (Date.now() - bufferRef.current.t < 400) { setTimeout(refocar, 450); return; }
+      if (inputRef.current) inputRef.current.focus();
+    } catch (_e) { /* nada */ }
+  };
+
+  const cargar = async (silencioso) => {
+    try { const r = await llamarMuestras("muestras_resumen", { p_limite: esAdmin ? 150 : 40 }); setDatos(r); setErrCarga(""); }
+    catch (e) { if (!silencioso) setErrCarga(String(e.message || e)); }
+  };
+  useEffect(() => { cargar(); try { sb.ensureFreshToken(); } catch (_e) { /* nada */ } }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Tras registrar, la lista se actualiza cuando hay un respiro (así no compite con la siguiente lectura por la señal del celular)
+  const cargarDiferido = () => { if (cargarT.current) clearTimeout(cargarT.current); cargarT.current = setTimeout(() => cargar(true), 1500); };
+  useEffect(() => () => { if (cargarT.current) clearTimeout(cargarT.current); }, []);
+  // El audio del celular solo se activa después de un toque: se prepara con el primero
+  useEffect(() => { const f = () => pitidoMuestra("prep"); window.addEventListener("pointerdown", f, { once: true }); return () => window.removeEventListener("pointerdown", f); }, []);
+  useRefrescoPeriodico(() => cargar(true), 30000);
+
+  // ── registrar / deshacer ──
+  const registrar = async (ficha, delta, motivo, codigoLeido) => {
+    if (enCurso.current) return;
+    enCurso.current = true; setTrabajando(true);
+    try {
+      const r = await llamarMuestras("muestra_registrar", { p_ref: ficha.ref, p_delta: delta, p_motivo: motivo, p_codigo: codigoLeido || null });
+      ultimo.current = { ref: ficha.ref, t: Date.now() };
+      pitidoMuestra(delta > 0 ? "ok" : "cerrar");
+      setResultado({ tipo: "ok", ficha: r, delta, motivo, movId: r.mov_id });
+      setSesion(s => [{ key: r.mov_id, nombre: r.nombre, delta, motivo, hora: new Date(), abiertas: r.abiertas, deshecho: false }, ...s].slice(0, 30));
+      cargarDiferido();
+    } catch (e) {
+      pitidoMuestra("error");
+      setResultado({ tipo: "error", ficha, texto: String(e.message || e) });
+    } finally { enCurso.current = false; setTrabajando(false); refocar(); }
+  };
+
+  const deshacer = async () => {
+    const r0 = resultado;
+    if (!r0 || r0.tipo !== "ok" || enCurso.current) return;
+    enCurso.current = true; setTrabajando(true);
+    try {
+      const r = await llamarMuestras("muestra_registrar", { p_ref: r0.ficha.ref, p_delta: -r0.delta, p_motivo: "deshacer" });
+      ultimo.current = { ref: null, t: 0 };
+      setResultado({ tipo: "deshecho", ficha: r, delta: r0.delta });
+      setSesion(s => s.map(x => x.key === r0.movId ? { ...x, deshecho: true } : x));
+      cargarDiferido();
+    } catch (e) {
+      pitidoMuestra("error");
+      setResultado({ tipo: "error", ficha: r0.ficha, texto: "No se pudo deshacer: " + String(e.message || e) });
+    } finally { enCurso.current = false; setTrabajando(false); refocar(); }
+  };
+
+  // Después de identificar el producto, decide si registra directo o pregunta antes
+  const decidir = (f, cod, motivoAbrir) => {
+    if (modo === "abrir") {
+      const hace = Date.now() - ultimo.current.t;
+      if (ultimo.current.ref === f.ref && hace < 8000) { pitidoMuestra("error"); setPregunta({ tipo: "doble", ficha: f, codigo: cod, motivo: motivoAbrir, hace: Math.max(1, Math.round(hace / 1000)) }); return; }
+      if (Number(f.abiertas) >= 2) { pitidoMuestra("error"); setPregunta({ tipo: "muchas", ficha: f, codigo: cod, motivo: motivoAbrir }); return; }
+      registrar(f, 1, motivoAbrir || "escaneo", cod);
+    } else {
+      if (!(Number(f.abiertas) > 0)) { pitidoMuestra("error"); setResultado({ tipo: "error", ficha: f, texto: `"${f.nombre}" no tiene muestras abiertas registradas, no hay nada que cerrar.` }); return; }
+      setPregunta({ tipo: "cerrar", ficha: f, codigo: cod });
+    }
+  };
+
+  const procesar = async (crudo) => {
+    const c = String(crudo || "").trim();
+    if (c.length < 3 || pregunta) return;
+    // Si todavía se está guardando la lectura anterior, esta espera su turno (nunca se pierde en silencio)
+    if (enCurso.current) { if (colaRef.current.length < 5) colaRef.current.push(c); return; }
+    setNoReconocido(null); setHallados(null); setConsulta("");
+    enCurso.current = true; setTrabajando(true); setLeyendo(c);
+    try {
+      // Una sola llamada: busca el producto, revisa las reglas y registra (o dice qué hay que preguntar)
+      const r = await llamarMuestras("muestra_escanear", { p_codigo: c, p_modo: modo });
+      const ficha = r.ficha || null;
+      if (r.accion === "no_encontrado") { pitidoMuestra("error"); setResultado(null); setNoReconocido({ codigo: r.codigo || c }); }
+      else if (r.accion === "sin_muestras") { pitidoMuestra("error"); setResultado({ tipo: "error", ficha, texto: `"${ficha && ficha.nombre}" no tiene muestras abiertas registradas, no hay nada que cerrar.` }); }
+      else if (r.accion === "preguntar") { if (r.tipo !== "cerrar") pitidoMuestra("error"); setPregunta({ tipo: r.tipo, ficha, codigo: (ficha && ficha.codigo) || c, motivo: "escaneo", hace: r.hace }); }
+      else if (r.accion === "registrada") {
+        ultimo.current = { ref: ficha.ref, t: Date.now() };
+        pitidoMuestra("ok");
+        setResultado({ tipo: "ok", ficha, delta: 1, motivo: "escaneo", movId: r.mov_id });
+        setSesion(s => [{ key: r.mov_id, nombre: ficha.nombre, delta: 1, motivo: "escaneo", hora: new Date(), abiertas: ficha.abiertas, deshecho: false }, ...s].slice(0, 30));
+        cargarDiferido();
+      }
+    } catch (e) { pitidoMuestra("error"); setResultado({ tipo: "error", texto: String(e.message || e) }); }
+    finally { enCurso.current = false; setTrabajando(false); setLeyendo(null); refocar(); }
+  };
+  procesarRef.current = procesar;
+  preguntaRef.current = pregunta;
+  // El cartel verde sobre la cámara se quita un momento después de terminar de procesar
+  useEffect(() => { if (!flash || trabajando) return undefined; const t = setTimeout(() => setFlash(null), 1400); return () => clearTimeout(t); }, [flash, trabajando]);
+  useEffect(() => {
+    if (trabajando || pregunta || colaRef.current.length === 0) return;
+    procesarRef.current(colaRef.current.shift());
+  }, [trabajando, pregunta]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // La pistola funciona aunque el cursor no esté en la casilla: captura ráfagas rápidas de teclas + Enter
+  useEffect(() => {
+    if (vista !== "escanear") return undefined;
+    const onKey = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target; const tag = t && t.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const b = bufferRef.current; const ahora = Date.now();
+      if (e.key === "Enter") {
+        if (b.txt.length >= 4 && ahora - b.t < 400) { e.preventDefault(); const v = b.txt; bufferRef.current = { txt: "", t: 0 }; procesarRef.current(v); }
+        else bufferRef.current = { txt: "", t: 0 };
+        return;
+      }
+      if (!e.key || e.key.length !== 1) return;
+      if (ahora - b.t > 100) b.txt = "";
+      b.txt += e.key; b.t = ahora;
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [vista]);
+
+  // Cámara: usa el lector del navegador si lo tiene; si no, descarga uno de respaldo. Cada código se lee una vez (pausa de 4 s).
+  useEffect(() => {
+    if (!camaraOn) return undefined;
+    let parar = false, stream = null, timer = null, lector = null;
+    const FORMATOS = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39"];
+    let ultCod = "", ultT = 0;
+    const leido = (cod) => {
+      if (!cod || parar || preguntaRef.current) return; // con una pregunta abierta, la cámara espera
+      const ahora = Date.now();
+      // Mientras el mismo código siga enfrente de la cámara NO es una lectura nueva: hay que sacarlo de cuadro (más de 2.5 s) para volver a leerlo
+      const mismo = cod === ultCod; const hace = ahora - ultT;
+      ultCod = cod; ultT = ahora;
+      if (mismo && hace < 2500) return;
+      pitidoMuestra("captura"); setFlash(cod); // aviso inmediato: sonido, vibración y cartel, sin esperar al servidor
+      procesarRef.current(cod);
+    };
+    const fallar = (e) => {
+      if (parar) return;
+      setCamaraOn(false);
+      const nombre = e && e.name;
+      const texto = nombre === "NotAllowedError" || nombre === "SecurityError"
+        ? "El navegador no dio permiso a la cámara. Toca el candado de la barra de direcciones, permite la cámara y vuelve a intentar."
+        : nombre === "NotFoundError" || nombre === "OverconstrainedError" ? "Este equipo no tiene una cámara disponible."
+        : (e && /lector|descargar/.test(String(e.message))) ? "No se pudo cargar el lector de códigos. Revisa tu conexión a internet o usa la pistola."
+        : "No se pudo abrir la cámara. Usa la pistola o busca el perfume por nombre.";
+      setResultado({ tipo: "error", texto });
+    };
+    try { sb.ensureFreshToken(); } catch (_e) { /* nada */ }
+    (async () => {
+      try {
+        let det = null;
+        if (typeof window !== "undefined" && "BarcodeDetector" in window) { try { det = new window.BarcodeDetector({ formats: FORMATOS }); } catch (_e) { det = null; } }
+        const v = videoRef.current; if (!v) return;
+        if (det) {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+          if (parar) { stream.getTracks().forEach(t => t.stop()); return; }
+          v.srcObject = stream; await v.play();
+          timer = setInterval(async () => {
+            if (parar || v.readyState < 2) return;
+            try { const r = await det.detect(v); if (r && r[0] && r[0].rawValue) leido(r[0].rawValue); } catch (_e) { /* un cuadro sin código */ }
+          }, 350);
+        } else {
+          const Z = await cargarZxing();
+          if (parar) return;
+          const hints = new Map();
+          hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.EAN_13, Z.BarcodeFormat.EAN_8, Z.BarcodeFormat.UPC_A, Z.BarcodeFormat.UPC_E, Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.CODE_39]);
+          lector = new Z.BrowserMultiFormatReader(hints, 250);
+          await lector.decodeFromConstraints({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }, v, (res) => { if (res) leido(res.getText()); });
+        }
+      } catch (e) { fallar(e); }
+    })();
+    return () => {
+      parar = true;
+      if (timer) clearInterval(timer);
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      try { if (lector) lector.reset(); } catch (_e) { /* ya estaba apagado */ }
+    };
+  }, [camaraOn]);
+
+  // Búsqueda por nombre (con pausa para no consultar en cada tecla)
+  useEffect(() => {
+    const q = consulta.trim();
+    if (q.length < 2) { setHallados(null); setBuscando(false); return undefined; }
+    const n = ++busquedaN.current;
+    setBuscando(true);
+    const t = setTimeout(async () => {
+      try { const r = await llamarMuestras("muestra_buscar_texto", { p_q: q }); if (n === busquedaN.current) setHallados(Array.isArray(r) ? r : []); }
+      catch (_e) { if (n === busquedaN.current) setHallados([]); }
+      finally { if (n === busquedaN.current) setBuscando(false); }
+    }, 350);
+    return () => clearTimeout(t);
+  }, [consulta]);
+
+  const elegirHallado = (f) => {
+    if (noReconocido) { setPregunta({ tipo: "vincular", ficha: f, codigo: noReconocido.codigo }); return; }
+    decidir(f, null, "manual");
+    setConsulta(""); setHallados(null);
+  };
+
+  const vincularYSeguir = async (conVinculo) => {
+    const p = pregunta; if (!p) return;
+    setPregunta(null);
+    if (conVinculo) {
+      try { await llamarMuestras("muestra_vincular_codigo", { p_codigo: p.codigo, p_ref: p.ficha.ref }); showToast("Código vinculado: la próxima vez se reconocerá solo"); }
+      catch (e) { setResultado({ tipo: "error", ficha: p.ficha, texto: String(e.message || e) }); return; }
+    }
+    setNoReconocido(null); setConsulta(""); setHallados(null);
+    decidir(p.ficha, conVinculo ? p.codigo : null, conVinculo ? "escaneo" : "manual");
+  };
+
+  const actualizarCodigos = async () => {
+    if (actualizandoCodigos) return;
+    setActualizandoCodigos(true);
+    try {
+      await sb.ensureFreshToken();
+      const r = await fetch(`${SUPABASE_URL}/functions/v1/sync-odoo-barcodes`, { method: "POST", headers: sb.functionHeaders(), body: "{}" });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.detalle || j.error || "No se pudo actualizar");
+      showToast(`Códigos de barra actualizados desde Odoo: ${numMuestra(j.leidos_odoo)} productos`);
+    } catch (e) { showToast("No se pudieron actualizar los códigos: " + String(e.message || e)); }
+    finally { setActualizandoCodigos(false); }
+  };
+
+  const abiertas = (datos && datos.abiertas) || [];
+  const totales = (datos && datos.totales) || { productos: 0, piezas: 0 };
+  const movs = (datos && datos.movimientos) || [];
+  const lista = abiertas.filter(f => !filtro.trim() || sinTildes(`${f.nombre} ${f.ref}`).includes(sinTildes(filtro.trim())));
+
+  const bajarCsv = () => {
+    descargarCsvEvo("muestras-abiertas",
+      ["Producto", "Referencia", "Stock en Odoo", "Muestras abiertas", "Selladas esperadas", "Última apertura", "Registrada por", "En la web"],
+      abiertas.map(f => { const st = f.stock === null || f.stock === undefined ? "" : Number(f.stock); return [f.nombre, f.ref, st, f.abiertas, st === "" ? "" : Math.max(0, st - Number(f.abiertas)), f.ultima_at ? horaMuestra(f.ultima_at) : "", f.ultima_por || "", f.en_web ? "Sí" : "No"]; }));
+  };
+
+  const esAbrir = modo === "abrir";
+  const pill = (k, txt, extra) => (
+    <button key={k} onClick={() => setVista(k)} className="oft-btn-press" style={{ border: `1.5px solid ${vista === k ? RED : GRAY2}`, background: vista === k ? RED : WHITE, color: vista === k ? WHITE : BLACK, borderRadius: 999, padding: "8px 16px", fontSize: 13.5, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>{txt}{extra}</button>
+  );
+
+  return (
+    <div style={{ maxWidth: 860 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
+        <Droplets size={26} color={RED} /><h2 style={{ fontSize: 24, fontWeight: 900, margin: 0 }}>Muestras abiertas</h2>
+      </div>
+      <div style={{ fontSize: 13.5, color: GRAY3, marginBottom: 16, lineHeight: 1.5 }}>Pistolea el código de barras del perfume que abriste. La pieza sigue contando en Odoo, pero la web ya no la vende y el conteo físico cuadra.</div>
+
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 18 }}>
+        {pill("escanear", "Escanear")}
+        {pill("abiertas", "Abiertas ahora", totales.piezas > 0 ? ` (${totales.piezas})` : "")}
+        {esAdmin && pill("bitacora", "Historial")}
+      </div>
+
+      {errCarga && <div role="alert" style={{ fontSize: 13, color: "#B71C1C", background: "#FDE8E8", borderRadius: 8, padding: "9px 12px", marginBottom: 14 }}>No se pudo cargar el resumen: {errCarga} <button onClick={() => cargar()} style={{ marginLeft: 8, background: "none", border: "none", color: RED, fontWeight: 800, cursor: "pointer", textDecoration: "underline", fontFamily: "inherit" }}>Reintentar</button></div>}
+
+      {/* ════════ ESCANEAR ════════ */}
+      {vista === "escanear" && (
+        <>
+          <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+            <button onClick={() => { setModo("abrir"); refocar(); }} className="oft-btn-press" style={{ flex: 1, padding: "13px 10px", borderRadius: 12, border: `2px solid ${RED}`, background: esAbrir ? RED : WHITE, color: esAbrir ? WHITE : RED, fontWeight: 900, fontSize: 15, cursor: "pointer", fontFamily: "inherit" }}>+ Abrir muestra</button>
+            <button onClick={() => { setModo("cerrar"); refocar(); }} className="oft-btn-press" style={{ flex: 1, padding: "13px 10px", borderRadius: 12, border: `2px solid ${BLACK}`, background: !esAbrir ? BLACK : WHITE, color: !esAbrir ? WHITE : BLACK, fontWeight: 900, fontSize: 15, cursor: "pointer", fontFamily: "inherit" }}>− Cerrar muestra</button>
+          </div>
+          <div style={{ background: esAbrir ? "#FFF5F5" : GRAY, border: `2px solid ${esAbrir ? RED : BLACK}`, borderRadius: 14, padding: 16, marginBottom: 14 }}>
+            <div style={{ fontWeight: 900, fontSize: 14, color: esAbrir ? RED : BLACK, marginBottom: 8, display: "flex", alignItems: "center", gap: 7 }}>
+              <ScanLine size={18} /> {esAbrir ? "Cada lectura registra 1 muestra ABIERTA" : "Cada lectura CIERRA 1 muestra (te preguntará el motivo)"}
+            </div>
+            <input ref={inputRef} autoFocus inputMode="none" autoComplete="off" value={codigo}
+              onChange={e => setCodigo(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); const v = codigo; setCodigo(""); procesar(v); } }}
+              onBlur={() => setTimeout(() => { const a = document.activeElement; if (!pregunta && (!a || a === document.body)) refocar(); }, 250)}
+              placeholder="Dispara la pistola al perfume" aria-label="Código de barras"
+              style={{ ...S.input, marginBottom: 8, fontSize: 17, padding: "14px 16px", borderColor: esAbrir ? RED : BLACK, background: WHITE }} />
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 12.5, color: GRAY3 }}>
+              {trabajando ? <span style={{ fontWeight: 700 }}>Revisando…</span> : <span>Listo para leer. No hace falta tocar la casilla.</span>}
+              {camaraDisponible && (
+                <button onClick={() => { pitidoMuestra("prep"); setFlash(null); setCamaraOn(v => !v); }} className="oft-btn-press" style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6, border: `1.5px solid ${GRAY2}`, background: WHITE, borderRadius: 8, padding: "7px 12px", fontWeight: 700, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit", color: BLACK }}><Camera size={15} /> {camaraOn ? "Apagar cámara" : "Usar la cámara"}</button>
+              )}
+            </div>
+            {camaraOn && (
+              <>
+                <div style={{ position: "relative", marginTop: 10 }}>
+                  <video ref={videoRef} playsInline muted style={{ display: "block", width: "100%", maxHeight: 260, borderRadius: 10, background: "#000", objectFit: "cover" }} />
+                  {flash && (
+                    <div role="status" aria-live="assertive" style={{ position: "absolute", inset: 0, borderRadius: 10, background: "rgba(21,87,36,0.82)", border: "4px solid #4ADE80", color: WHITE, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 4, textAlign: "center", padding: 10, pointerEvents: "none" }}>
+                      <CheckCircle2 size={44} />
+                      <div style={{ fontWeight: 900, fontSize: 22 }}>¡Código leído!</div>
+                      <div style={{ fontSize: 13, wordBreak: "break-all", opacity: 0.95 }}>{flash}</div>
+                      <div style={{ fontSize: 13, fontWeight: 700 }}>{trabajando ? "Buscando el producto…" : "Listo: puedes mover la cámara"}</div>
+                    </div>
+                  )}
+                </div>
+                <div style={{ fontSize: 12.5, color: GRAY3, marginTop: 6 }}>Apunta al código de barras del perfume, a unos 15 cm y con buena luz. Se lee solo.</div>
+              </>
+            )}
+          </div>
+
+          {leyendo && (
+            <div role="status" style={{ display: "flex", alignItems: "center", gap: 8, background: "#EEF6FF", border: "2px solid #1D4ED8", color: "#1D4ED8", borderRadius: 12, padding: "10px 14px", marginBottom: 10, fontWeight: 800, fontSize: 14 }}>
+              <CheckCircle2 size={18} /> <span>Código leído: <span style={{ wordBreak: "break-all" }}>{leyendo}</span> · buscando el producto…</span>
+            </div>
+          )}
+          {/* Resultado de la última lectura */}
+          {resultado && resultado.tipo === "ok" && (
+            <div role="status" style={{ background: resultado.delta > 0 ? "#F1FAF3" : GRAY, border: `2px solid ${resultado.delta > 0 ? "#155724" : BLACK}`, borderRadius: 14, padding: 14, marginBottom: 14 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 900, fontSize: 15, color: resultado.delta > 0 ? "#155724" : BLACK, marginBottom: 10 }}>
+                <CheckCircle2 size={20} /> {resultado.delta > 0 ? "Muestra abierta registrada" : `Muestra cerrada (${TXT_MOTIVO_MUESTRA[resultado.motivo] || ""})`}
+              </div>
+              <FichaMuestra f={resultado.ficha} />
+              <button onClick={deshacer} disabled={trabajando} className="oft-btn-press" style={{ ...S.btnOutline, marginTop: 12, display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 16px", opacity: trabajando ? 0.6 : 1 }}><Undo2 size={15} /> Deshacer esta lectura</button>
+            </div>
+          )}
+          {resultado && resultado.tipo === "deshecho" && (
+            <div role="status" style={{ background: GRAY, border: `2px solid ${GRAY2}`, borderRadius: 14, padding: 14, marginBottom: 14 }}>
+              <div style={{ fontWeight: 900, fontSize: 15, color: GRAY3, marginBottom: 10, display: "flex", alignItems: "center", gap: 8 }}><Undo2 size={18} /> Lectura deshecha: quedó como estaba</div>
+              <FichaMuestra f={resultado.ficha} />
+            </div>
+          )}
+          {resultado && resultado.tipo === "error" && (
+            <div role="alert" style={{ background: "#FDE8E8", border: "2px solid #B71C1C", borderRadius: 14, padding: 14, marginBottom: 14 }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 8, fontWeight: 800, fontSize: 14, color: "#B71C1C", lineHeight: 1.45 }}><AlertTriangle size={20} style={{ flexShrink: 0 }} /> <span>{resultado.texto}</span></div>
+              <div style={{ fontSize: 12.5, color: "#7a1d1d", marginTop: 6 }}>No se registró nada.</div>
+            </div>
+          )}
+
+          {noReconocido && (
+            <div role="alert" style={{ background: "#FFF3CD", border: "2px solid #856404", borderRadius: 14, padding: 14, marginBottom: 14 }}>
+              <div style={{ fontWeight: 900, fontSize: 14, color: "#856404", marginBottom: 4, display: "flex", alignItems: "center", gap: 8 }}><AlertTriangle size={18} /> No reconozco este código</div>
+              <div style={{ fontSize: 13, color: "#6b5303", lineHeight: 1.5 }}>El código <b style={{ wordBreak: "break-all" }}>{noReconocido.codigo}</b> no está en Odoo. Busca el perfume por nombre aquí abajo: podrás vincularlo para que la próxima vez se reconozca solo.</div>
+            </div>
+          )}
+
+          <div style={{ background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 14, padding: 14, marginBottom: 14 }}>
+            <label style={S.label}>¿No se puede escanear? Busca el perfume por nombre</label>
+            <div style={{ position: "relative" }}>
+              <Search size={16} color={GRAY3} style={{ position: "absolute", left: 12, top: 13 }} />
+              <input style={{ ...S.input, paddingLeft: 36, marginBottom: hallados ? 8 : 0 }} value={consulta} onChange={e => setConsulta(e.target.value)} placeholder="Ej: asad elixir" autoComplete="off" />
+            </div>
+            {buscando && <div style={{ fontSize: 12.5, color: GRAY3, marginTop: 6 }}>Buscando…</div>}
+            {hallados && hallados.length === 0 && !buscando && <div style={{ fontSize: 13, color: GRAY3, marginTop: 8 }}>No hay productos con ese nombre.</div>}
+            {hallados && hallados.length > 0 && (
+              <div style={{ border: `1px solid ${GRAY2}`, borderRadius: 10, overflow: "hidden" }}>
+                {hallados.map(f => (
+                  <button key={f.ref} onClick={() => elegirHallado(f)} className="oft-btn-press" style={{ display: "block", width: "100%", textAlign: "left", padding: "10px 12px", border: "none", borderBottom: `1px solid ${GRAY}`, background: WHITE, cursor: "pointer", fontFamily: "inherit", color: BLACK }}>
+                    <FichaMuestra f={f} compacto />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {sesion.length > 0 && (
+            <div style={{ background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 14, padding: 14, marginBottom: 14 }}>
+              <div style={{ fontWeight: 800, fontSize: 13.5, marginBottom: 8 }}>Registradas en esta sesión</div>
+              {sesion.slice(0, 8).map(x => (
+                <div key={x.key} style={{ display: "flex", gap: 10, alignItems: "center", padding: "6px 0", borderBottom: `1px solid ${GRAY}`, fontSize: 13, opacity: x.deshecho ? 0.45 : 1, textDecoration: x.deshecho ? "line-through" : "none" }}>
+                  <span style={{ fontWeight: 900, minWidth: 26, color: x.delta > 0 ? "#155724" : BLACK }}>{x.delta > 0 ? "+1" : "−1"}</span>
+                  <span style={{ flex: 1, minWidth: 0 }}>{x.nombre}</span>
+                  <span style={{ color: GRAY3, fontSize: 12, whiteSpace: "nowrap" }}>{x.hora.toLocaleTimeString("es-PA", { hour: "2-digit", minute: "2-digit" })}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div style={{ fontSize: 12.5, color: GRAY3, background: GRAY, borderRadius: 10, padding: "10px 12px", lineHeight: 1.6 }}>
+            <b style={{ color: BLACK }}>Cómo cuadra el conteo:</b> Odoo cuenta todas las piezas, abiertas o selladas. En el estante deberían estar <b style={{ color: BLACK }}>stock de Odoo − muestras abiertas</b> selladas, más las abiertas. Esto <b style={{ color: BLACK }}>no cambia el inventario de Odoo</b>; solo hace que la web deje de vender la pieza abierta. Cada registro guarda quién lo hizo y cuándo.
+            {esAdmin && (
+              <div style={{ marginTop: 8 }}>
+                <button onClick={actualizarCodigos} disabled={actualizandoCodigos} className="oft-btn-press" style={{ background: WHITE, border: `1.5px solid ${GRAY2}`, borderRadius: 8, padding: "7px 12px", fontWeight: 700, fontSize: 12.5, cursor: "pointer", fontFamily: "inherit", color: BLACK, display: "inline-flex", alignItems: "center", gap: 6, opacity: actualizandoCodigos ? 0.6 : 1 }}><RefreshCw size={14} /> {actualizandoCodigos ? "Actualizando…" : "Actualizar códigos de barra desde Odoo"}</button>
+                <span style={{ marginLeft: 8 }}>Se actualizan solos cada día; usa el botón si acabas de crear un producto.</span>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+
+      {/* ════════ ABIERTAS AHORA ════════ */}
+      {vista === "abiertas" && (
+        <>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 12 }}>
+            <div style={{ background: "#FFF3CD", color: "#856404", borderRadius: 12, padding: "10px 16px", fontWeight: 900, fontSize: 14 }}>{numMuestra(totales.piezas)} pieza{Number(totales.piezas) === 1 ? "" : "s"} abierta{Number(totales.piezas) === 1 ? "" : "s"} en {numMuestra(totales.productos)} perfume{Number(totales.productos) === 1 ? "" : "s"}</div>
+            <div style={{ position: "relative", flex: 1, minWidth: 200 }}>
+              <Search size={16} color={GRAY3} style={{ position: "absolute", left: 12, top: 12 }} />
+              <input style={{ ...S.input, paddingLeft: 36, marginBottom: 0 }} placeholder="Buscar por nombre o código…" value={filtro} onChange={e => setFiltro(e.target.value)} />
+            </div>
+            <button onClick={bajarCsv} disabled={abiertas.length === 0} className="oft-btn-press" style={{ ...S.btnOutline, display: "inline-flex", alignItems: "center", gap: 6, opacity: abiertas.length === 0 ? 0.5 : 1 }}><Download size={15} /> Descargar para el conteo</button>
+          </div>
+          {!datos && !errCarga && <div style={{ padding: 30, textAlign: "center" }}><Spinner /></div>}
+          {datos && lista.length === 0 && <div style={{ padding: 28, textAlign: "center", color: GRAY3, background: WHITE, borderRadius: 14, border: `1px solid ${GRAY2}`, fontSize: 14 }}>{abiertas.length === 0 ? "No hay muestras abiertas. Cuando abras un perfume, pistoléalo en la pestaña Escanear." : "Ningún perfume coincide con la búsqueda."}</div>}
+          {lista.map(f => {
+            const stock = f.stock === null || f.stock === undefined ? null : Number(f.stock);
+            const sobra = stock !== null && Number(f.abiertas) > stock;
+            return (
+              <div key={f.ref} style={{ background: WHITE, border: `1px solid ${sobra ? "#B71C1C" : GRAY2}`, borderRadius: 14, padding: 14, marginBottom: 10 }}>
+                <FichaMuestra f={f} />
+                {f.ultima_at && <div style={{ fontSize: 12, color: GRAY3, marginTop: 8 }}>Última apertura: {horaMuestra(f.ultima_at)}{f.ultima_por ? ` · ${f.ultima_por}` : ""}</div>}
+                {sobra && <div style={{ fontSize: 12.5, color: "#B71C1C", fontWeight: 700, marginTop: 6 }}>Revisar: hay más muestras abiertas que stock en Odoo.</div>}
+                <button onClick={() => setPregunta({ tipo: "cerrar", ficha: f, codigo: null })} className="oft-btn-press" style={{ ...S.btnOutline, marginTop: 10, padding: "7px 14px", fontSize: 13 }}>Cerrar 1 muestra</button>
+              </div>
+            );
+          })}
+        </>
+      )}
+
+      {/* ════════ HISTORIAL (solo administrador) ════════ */}
+      {vista === "bitacora" && esAdmin && (
+        <>
+          <div style={{ fontSize: 13, color: GRAY3, marginBottom: 10 }}>Últimos {movs.length} movimientos. Incluye los cambios hechos en la ficha del producto y los automáticos (cuando un producto se agota, sus muestras vuelven a 0).</div>
+          {!datos && !errCarga && <div style={{ padding: 30, textAlign: "center" }}><Spinner /></div>}
+          {datos && movs.length === 0 && <div style={{ padding: 28, textAlign: "center", color: GRAY3, background: WHITE, borderRadius: 14, border: `1px solid ${GRAY2}`, fontSize: 14 }}>Todavía no hay movimientos.</div>}
+          {movs.map(m => (
+            <div key={m.id} style={{ display: "flex", gap: 12, alignItems: "flex-start", background: WHITE, border: `1px solid ${GRAY2}`, borderRadius: 12, padding: "10px 12px", marginBottom: 8 }}>
+              <span style={{ fontWeight: 900, fontSize: 15, minWidth: 30, color: m.delta > 0 ? "#155724" : "#B71C1C" }}>{m.delta > 0 ? `+${m.delta}` : `−${Math.abs(m.delta)}`}</span>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontWeight: 800, fontSize: 13.5, lineHeight: 1.3 }}>{m.nombre || m.ref}</div>
+                <div style={{ fontSize: 12, color: GRAY3, lineHeight: 1.5 }}>
+                  {TXT_MOV_MUESTRA[m.tipo] || m.tipo}{TXT_MOTIVO_MUESTRA[m.motivo] ? ` · ${TXT_MOTIVO_MUESTRA[m.motivo]}` : (m.motivo && (m.tipo === "automatico" || m.tipo === "ajuste_manual" || m.tipo === "inicial") ? ` · ${m.motivo}` : "")} · {m.usuario_nombre || "Sistema"} · {horaMuestra(m.created_at)} · quedaron {m.abiertas_despues}
+                </div>
+              </div>
+            </div>
+          ))}
+        </>
+      )}
+
+      {/* ════════ PREGUNTAS DE SEGURIDAD ════════ */}
+      {pregunta && pregunta.tipo === "doble" && (
+        <ModalMuestras titulo="¿Otra pieza del mismo perfume?" icono={<AlertTriangle size={20} color="#856404" />} onClose={() => { setPregunta(null); refocar(); }}>
+          <div style={{ fontSize: 14, lineHeight: 1.55, marginBottom: 14 }}>Acabas de registrar <b>"{pregunta.ficha.nombre}"</b> hace {pregunta.hace} segundo{pregunta.hace === 1 ? "" : "s"}. Puede ser una doble lectura de la pistola.</div>
+          <div style={{ display: "flex", gap: 10, flexDirection: "column" }}>
+            <button onClick={() => { setPregunta(null); refocar(); }} className="oft-btn-press" style={{ ...S.btnBlack, padding: "13px 16px" }}>No, fue doble lectura</button>
+            <button onClick={() => { const p = pregunta; setPregunta(null); registrar(p.ficha, 1, p.motivo || "escaneo", p.codigo); }} className="oft-btn-press" style={{ ...S.btnOutline, padding: "11px 16px" }}>Sí, es otra pieza abierta</button>
+          </div>
+        </ModalMuestras>
+      )}
+      {pregunta && pregunta.tipo === "muchas" && (
+        <ModalMuestras titulo={`Ya tiene ${pregunta.ficha.abiertas} abiertas`} icono={<AlertTriangle size={20} color="#856404" />} onClose={() => { setPregunta(null); refocar(); }}>
+          <div style={{ fontSize: 14, lineHeight: 1.55, marginBottom: 14 }}><b>"{pregunta.ficha.nombre}"</b> ya tiene {pregunta.ficha.abiertas} muestras abiertas. Lo normal es 1. ¿Seguro que abriste otra pieza?</div>
+          <div style={{ display: "flex", gap: 10, flexDirection: "column" }}>
+            <button onClick={() => { setPregunta(null); refocar(); }} className="oft-btn-press" style={{ ...S.btnBlack, padding: "13px 16px" }}>No, cancelar</button>
+            <button onClick={() => { const p = pregunta; setPregunta(null); registrar(p.ficha, 1, p.motivo || "escaneo", p.codigo); }} className="oft-btn-press" style={{ ...S.btnOutline, padding: "11px 16px" }}>Sí, registrar otra</button>
+          </div>
+        </ModalMuestras>
+      )}
+      {pregunta && pregunta.tipo === "cerrar" && (
+        <ModalMuestras titulo="Cerrar una muestra" icono={<Droplets size={20} color={RED} />} onClose={() => { setPregunta(null); refocar(); }}>
+          <div style={{ marginBottom: 12 }}><FichaMuestra f={pregunta.ficha} /></div>
+          <div style={{ fontSize: 13.5, marginBottom: 10 }}>¿Qué pasó con la pieza abierta?</div>
+          <div style={{ display: "flex", gap: 8, flexDirection: "column", marginBottom: 10 }}>
+            {MOTIVOS_CIERRE_MUESTRA.map(([k, t, d]) => (
+              <button key={k} onClick={() => { const p = pregunta; setPregunta(null); registrar(p.ficha, -1, k, p.codigo); }} className="oft-btn-press" style={{ textAlign: "left", border: `1.5px solid ${GRAY2}`, background: WHITE, borderRadius: 10, padding: "11px 14px", cursor: "pointer", fontFamily: "inherit", color: BLACK }}>
+                <div style={{ fontWeight: 800, fontSize: 14 }}>{t}</div><div style={{ fontSize: 12, color: GRAY3 }}>{d}</div>
+              </button>
+            ))}
+          </div>
+          <button onClick={() => { setPregunta(null); refocar(); }} className="oft-btn-press" style={{ ...S.btnOutline, width: "100%", padding: "10px 16px" }}>Cancelar</button>
+        </ModalMuestras>
+      )}
+      {pregunta && pregunta.tipo === "vincular" && (
+        <ModalMuestras titulo="¿Es este perfume?" icono={<ScanLine size={20} color={RED} />} onClose={() => { setPregunta(null); refocar(); }}>
+          <div style={{ marginBottom: 12 }}><FichaMuestra f={pregunta.ficha} /></div>
+          <div style={{ fontSize: 13.5, lineHeight: 1.55, marginBottom: 14 }}>El código leído es <b style={{ wordBreak: "break-all" }}>{pregunta.codigo}</b>. Si vinculas el código a este perfume, la próxima vez la pistola lo reconocerá sola. Revisa bien que sea el correcto: queda registrado quién lo vinculó.</div>
+          <div style={{ display: "flex", gap: 10, flexDirection: "column" }}>
+            <button onClick={() => vincularYSeguir(true)} className="oft-btn-press" style={{ ...S.btnRed, padding: "13px 16px", justifyContent: "center" }}>Sí, vincular el código y continuar</button>
+            <button onClick={() => vincularYSeguir(false)} className="oft-btn-press" style={{ ...S.btnOutline, padding: "11px 16px" }}>Solo continuar esta vez, sin vincular</button>
+            <button onClick={() => { setPregunta(null); refocar(); }} className="oft-btn-press" style={{ background: "none", border: "none", color: GRAY3, fontWeight: 700, cursor: "pointer", fontFamily: "inherit", padding: 8 }}>Cancelar</button>
+          </div>
+        </ModalMuestras>
+      )}
+    </div>
+  );
+}
+
+// ═══════════ REPORTE DE VENTAS CONCILIADO CON ODOO (web · tienda · unificado) ═══════════
+// Toda la información sale de Odoo: las ventas de la tienda (punto de venta) y las ventas web (órdenes de venta
+// confirmadas). Se copian cada 10 minutos a tablas privadas. La función reporte_ventas_odoo las agrupa por referencia.
+// "Precio unificado" = promedio ponderado (importe total ÷ piezas vendidas) de todos los precios de esa referencia.
+const RV_CANALES = [["web", "Web"], ["tienda", "Tienda física"], ["uni", "Web + Tienda"]];
+const RV_MODOS = [["exacto", "Precios exactos"], ["unificado", "Precio unificado"], ["contraste", "Contraste"]];
+const RV_AYUDA = {
+  exacto: "Cada venta con el precio al que realmente se cobró. Si una referencia se vendió a $2.50, $3.00 y $3.50, verás las tres líneas con sus piezas.",
+  unificado: "Un solo precio por referencia: el promedio de todo lo vendido (importe total ÷ piezas). Es el precio que puedes poner una sola vez al liquidar la mercancía.",
+  contraste: "Cuánto cambia la venta total si cada referencia se liquida a su precio unificado. La diferencia viene solo del redondeo a centavos del promedio.",
+};
+const rvN = (v, d = 2) => Number(v || 0).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const rvQ = (v) => Number(v || 0).toLocaleString("en-US", { maximumFractionDigits: 2 });
+const rvUsd = (v) => (Number(v) < 0 ? "-$" : "$") + rvN(Math.abs(Number(v) || 0));
+const rvDif = (v) => { const x = Math.round((Number(v) || 0) * 100) / 100; return (x > 0 ? "+" : x < 0 ? "-" : "") + rvN(Math.abs(x)); };
+const rvR2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+
+// Arma la tabla (la misma para la pantalla, el Excel y el PDF) según canal y vista.
+function rvArmarTabla(datos, canal, modo, filtro) {
+  const esUni = canal === "uni";
+  const todas = (datos?.filas || []).filter(x => x[canal]).map(x => ({ ...x, b: x[canal] }));
+  todas.sort((a, b) => Number(b.b.i) - Number(a.b.i));
+  const t = sinTildes(filtro).trim();
+  const vis = t ? todas.filter(x => sinTildes(`${x.ref || ""} ${x.nombre || ""}`).includes(t)) : todas;
+  const refTxt = (x) => x.ref || "(sin ref.)";
+  const mapaPr = (blk) => new Map(((blk && blk.pr) || []).map(p => [Number(p.p), Number(p.q)]));
+  let cols; const filas = []; const csv = [];
+  let sumQ = 0, sumI = 0, sumIU = 0;
+  vis.forEach(x => { sumQ += Number(x.b.q) || 0; sumI += Number(x.b.i) || 0; sumIU += Number(x.b.iu) || 0; });
+  if (modo === "exacto") {
+    cols = esUni
+      ? [{ t: "Referencia", w: 26 }, { t: "Producto", w: 58 }, { t: "Precio", w: 18, a: "r" }, { t: "Cant.", w: 18, a: "r" }, { t: "Cant. web", w: 18, a: "r" }, { t: "Cant. tienda", w: 20, a: "r" }, { t: "Importe", w: 28, a: "r" }]
+      : [{ t: "Referencia", w: 30 }, { t: "Producto", w: 86 }, { t: "Precio", w: 22, a: "r" }, { t: "Cant.", w: 22, a: "r" }, { t: "Importe", w: 26, a: "r" }];
+    vis.forEach(x => {
+      const pr = x.b.pr && x.b.pr.length ? x.b.pr : [{ p: x.b.pp, q: x.b.q, i: x.b.i }];
+      const mw = esUni ? mapaPr(x.web) : null, mt = esUni ? mapaPr(x.tienda) : null;
+      pr.forEach((p, k) => {
+        const extra = esUni ? [rvQ(mw.get(Number(p.p)) || 0), rvQ(mt.get(Number(p.p)) || 0)] : [];
+        filas.push({ t: k === 0 ? "ref" : "precio", c: [k === 0 ? refTxt(x) : "", k === 0 ? x.nombre : "", rvN(p.p), rvQ(p.q), ...extra, rvN(p.i)] });
+        csv.push([refTxt(x), x.nombre, rvR2(p.p), Number(p.q), ...(esUni ? [mw.get(Number(p.p)) || 0, mt.get(Number(p.p)) || 0] : []), rvR2(p.i)]);
+      });
+      if (pr.length > 1) filas.push({ t: "sub", c: ["", `Total ${refTxt(x)} (promedio $${rvN(x.b.pp)})`, "", rvQ(x.b.q), ...(esUni ? [rvQ(x.web ? x.web.q : 0), rvQ(x.tienda ? x.tienda.q : 0)] : []), rvN(x.b.i)] });
+    });
+    const sw = esUni ? vis.reduce((s, x) => s + (x.web ? Number(x.web.q) : 0), 0) : 0, st = esUni ? vis.reduce((s, x) => s + (x.tienda ? Number(x.tienda.q) : 0), 0) : 0;
+    const tot = ["", "TOTAL MERCANCÍA", "", rvQ(sumQ), ...(esUni ? [rvQ(sw), rvQ(st)] : []), rvN(sumI)];
+    return { cols, filas, tot, csvCab: ["Referencia", "Producto", "Precio", "Cantidad", ...(esUni ? ["Cant. web", "Cant. tienda"] : []), "Importe"], csv, csvTot: ["", "TOTAL MERCANCÍA", "", rvR2(sumQ), ...(esUni ? [rvR2(sw), rvR2(st)] : []), rvR2(sumI)], total: { q: sumQ, i: sumI, iu: sumIU }, n: vis.length, nTodas: todas.length };
+  }
+  if (modo === "unificado") {
+    cols = esUni
+      ? [{ t: "Referencia", w: 26 }, { t: "Producto", w: 58 }, { t: "Cant.", w: 18, a: "r" }, { t: "Cant. web", w: 18, a: "r" }, { t: "Cant. tienda", w: 20, a: "r" }, { t: "Precio unif.", w: 22, a: "r" }, { t: "Importe unif.", w: 24, a: "r" }]
+      : [{ t: "Referencia", w: 30 }, { t: "Producto", w: 80 }, { t: "Cant.", w: 24, a: "r" }, { t: "Precio unif.", w: 24, a: "r" }, { t: "Importe unif.", w: 28, a: "r" }];
+    vis.forEach(x => {
+      const pp = x.b.pp === null || x.b.pp === undefined ? "-" : rvN(x.b.pp);
+      const np = Number(x.b.np) || 0;
+      filas.push({ t: "ref", c: [refTxt(x), x.nombre + (np > 1 ? `  (${np} precios)` : ""), rvQ(x.b.q), ...(esUni ? [rvQ(x.web ? x.web.q : 0), rvQ(x.tienda ? x.tienda.q : 0)] : []), pp, rvN(x.b.iu)] });
+      csv.push([refTxt(x), x.nombre, Number(x.b.q), ...(esUni ? [x.web ? Number(x.web.q) : 0, x.tienda ? Number(x.tienda.q) : 0] : []), x.b.pp === null || x.b.pp === undefined ? "" : rvR2(x.b.pp), rvR2(x.b.iu)]);
+    });
+    const sw = esUni ? vis.reduce((s, x) => s + (x.web ? Number(x.web.q) : 0), 0) : 0, st = esUni ? vis.reduce((s, x) => s + (x.tienda ? Number(x.tienda.q) : 0), 0) : 0;
+    const tot = ["", "TOTAL MERCANCÍA (precio unificado)", rvQ(sumQ), ...(esUni ? [rvQ(sw), rvQ(st)] : []), "", rvN(sumIU)];
+    return { cols, filas, tot, csvCab: ["Referencia", "Producto", "Cantidad", ...(esUni ? ["Cant. web", "Cant. tienda"] : []), "Precio unificado", "Importe unificado"], csv, csvTot: ["", "TOTAL MERCANCÍA (precio unificado)", rvR2(sumQ), ...(esUni ? [rvR2(sw), rvR2(st)] : []), "", rvR2(sumIU)], total: { q: sumQ, i: sumI, iu: sumIU }, n: vis.length, nTodas: todas.length };
+  }
+  // contraste
+  cols = [{ t: "Referencia", w: 28 }, { t: "Producto", w: 62 }, { t: "Cant.", w: 16, a: "r" }, { t: "N° precios", w: 16, a: "r" }, { t: "Importe exacto", w: 22, a: "r" }, { t: "Importe unif.", w: 22, a: "r" }, { t: "Diferencia", w: 20, a: "r" }];
+  vis.forEach(x => {
+    filas.push({ t: "ref", c: [refTxt(x), x.nombre, rvQ(x.b.q), String(x.b.np || 0), rvN(x.b.i), rvN(x.b.iu), rvDif(x.b.d)], dif: Number(x.b.d) || 0 });
+    csv.push([refTxt(x), x.nombre, Number(x.b.q), Number(x.b.np) || 0, rvR2(x.b.i), rvR2(x.b.iu), rvR2(x.b.d)]);
+  });
+  const tot = ["", "TOTAL MERCANCÍA", rvQ(sumQ), "", rvN(sumI), rvN(sumIU), rvDif(sumIU - sumI)];
+  return { cols, filas, tot, csvCab: ["Referencia", "Producto", "Cantidad", "N° de precios", "Importe exacto", "Importe unificado", "Diferencia"], csv, csvTot: ["", "TOTAL MERCANCÍA", rvR2(sumQ), "", rvR2(sumI), rvR2(sumIU), rvR2(sumIU - sumI)], total: { q: sumQ, i: sumI, iu: sumIU }, n: vis.length, nTodas: todas.length };
+}
+
+// Extras del canal (descuentos y ajustes de caja, envíos): líneas que no son una referencia pero suman al total de Odoo.
+function rvExtras(datos, canal) {
+  const m = new Map();
+  (datos?.extras || []).filter(e => canal === "uni" || e.canal === canal).forEach(e => {
+    const k = e.concepto; const a = m.get(k) || { concepto: k, importe: 0, lineas: 0 };
+    a.importe += Number(e.importe) || 0; a.lineas += Number(e.lineas) || 0; m.set(k, a);
+  });
+  return [...m.values()].map(e => ({ ...e, importe: rvR2(e.importe) }));
+}
+
+// PDF de la tabla actual escrito con texto (nítido y sin límite de largo): una tabla que se parte en páginas.
+async function rvDescargarPdf({ titulo, sub, cols, filas, tot, extras, totalOdoo, nombre }) {
+  if (!(await asegurarLibsPdf())) return false;
+  const { jsPDF } = window.jspdf;
+  const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const M = 12, W = 210, H = 297, rh = 5.2;
+  const limpia = (s) => String(s ?? "").replace(/[^\u0000-ÿ]/g, "");
+  let y = 0;
+  const encabezadoTabla = () => {
+    pdf.setFillColor(20, 20, 20); pdf.rect(M, y - 3.8, W - 2 * M, rh + 0.4, "F");
+    pdf.setTextColor(255, 255, 255); pdf.setFont("helvetica", "bold"); pdf.setFontSize(7.5);
+    let x = M; cols.forEach(c => { if (c.a === "r") pdf.text(limpia(c.t), x + c.w - 1.2, y, { align: "right" }); else pdf.text(limpia(c.t), x + 1.2, y); x += c.w; });
+    y += rh + 0.4;
+  };
+  const cabecera = () => {
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(15); pdf.setTextColor(237, 28, 36); pdf.text("OFERTODO", M, 15);
+    pdf.setTextColor(20, 20, 20); pdf.setFontSize(10); pdf.text(limpia(titulo), M, 21);
+    pdf.setFont("helvetica", "normal"); pdf.setFontSize(8); pdf.setTextColor(100, 100, 100);
+    pdf.text(limpia(sub), W - M, 15, { align: "right" }); pdf.text("Generado: " + new Date().toLocaleDateString("es-PA"), W - M, 20, { align: "right" });
+    pdf.setDrawColor(237, 28, 36); pdf.setLineWidth(0.6); pdf.line(M, 24, W - M, 24);
+    y = 31; encabezadoTabla();
+  };
+  const dibujaFila = (c, tipo, dif) => {
+    if (y > H - 16) { pdf.addPage(); cabecera(); }
+    if (tipo === "sub") { pdf.setFillColor(238, 238, 238); pdf.rect(M, y - 3.8, W - 2 * M, rh, "F"); }
+    if (tipo === "tot") { pdf.setDrawColor(20, 20, 20); pdf.setLineWidth(0.4); pdf.line(M, y - 3.8, W - M, y - 3.8); }
+    pdf.setFont("helvetica", tipo === "sub" || tipo === "tot" ? "bold" : "normal"); pdf.setFontSize(7.5);
+    let x = M;
+    cols.forEach((col, i) => {
+      const txt = limpia(c[i]);
+      if (dif !== undefined && i === cols.length - 1) pdf.setTextColor(dif > 0 ? 15 : dif < 0 ? 183 : 20, dif > 0 ? 110 : dif < 0 ? 28 : 20, dif > 0 ? 86 : dif < 0 ? 28 : 20); else pdf.setTextColor(20, 20, 20);
+      const corto = pdf.splitTextToSize(txt, col.w - 2.4)[0] || "";
+      if (col.a === "r") pdf.text(corto, x + col.w - 1.2, y, { align: "right" }); else pdf.text(corto, x + 1.2, y);
+      x += col.w;
+    });
+    if (tipo !== "sub" && tipo !== "tot") { pdf.setDrawColor(225, 225, 225); pdf.setLineWidth(0.1); pdf.line(M, y + 1.3, W - M, y + 1.3); }
+    y += rh;
+  };
+  cabecera();
+  filas.forEach(f => dibujaFila(f.c, f.t, f.dif));
+  dibujaFila(tot, "tot");
+  if (extras.length) {
+    y += 3; if (y > H - 30) { pdf.addPage(); cabecera(); }
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(8); pdf.setTextColor(20, 20, 20);
+    pdf.text("Cargos y ajustes que no son una referencia (suman al total de Odoo)", M, y); y += rh;
+    extras.forEach(e => {
+      if (y > H - 16) { pdf.addPage(); cabecera(); }
+      pdf.setFont("helvetica", "normal"); pdf.setFontSize(7.5); pdf.text(limpia(`${e.concepto} (${e.lineas} lineas)`), M + 1.2, y); pdf.text(limpia(rvUsd(e.importe)), W - M - 1.2, y, { align: "right" }); y += rh;
+    });
+  }
+  y += 2; if (y > H - 16) { pdf.addPage(); cabecera(); }
+  pdf.setDrawColor(20, 20, 20); pdf.setLineWidth(0.4); pdf.line(M, y - 3.8, W - M, y - 3.8);
+  pdf.setFont("helvetica", "bold"); pdf.setFontSize(9); pdf.setTextColor(237, 28, 36);
+  pdf.text("TOTAL VENTAS SEGUN ODOO", M + 1.2, y + 0.5); pdf.text(limpia(rvUsd(totalOdoo)), W - M - 1.2, y + 0.5, { align: "right" });
+  const n = pdf.getNumberOfPages();
+  for (let i = 1; i <= n; i++) { pdf.setPage(i); pdf.setFont("helvetica", "normal"); pdf.setFontSize(7); pdf.setTextColor(130, 130, 130); pdf.text(`Pagina ${i} de ${n}`, W / 2, H - 7, { align: "center" }); }
+  pdf.save(`${nombre}.pdf`);
+  return true;
+}
+
+function ReporteVentasOdoo({ desde, hasta, genId }) {
+  const { showToast } = useApp();
+  const [datos, setDatos] = useState(null);
+  const [cuadre, setCuadre] = useState(null);
+  const [error, setError] = useState("");
+  const [cargando, setCargando] = useState(false);
+  const [canal, setCanal] = useState("uni");
+  const [modo, setModo] = useState("exacto");
+  const [filtro, setFiltro] = useState("");
+  const [sincro, setSincro] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [rango, setRango] = useState({ desde, hasta });
+  const reqId = useRef(0);
+
+  const cargar = async (d, h) => {
+    const n = ++reqId.current;
+    setCargando(true); setError("");
+    try {
+      const [r, c] = await Promise.all([
+        rpcConReintento("reporte_ventas_odoo", { p_desde: d, p_hasta: h }),
+        rpcConReintento("ventas_cuadre_web", { p_desde: d, p_hasta: h }).catch(() => null),
+      ]);
+      if (n !== reqId.current) return;
+      setDatos(r); setCuadre(c); setRango({ desde: d, hasta: h });
+    } catch (e) { if (n === reqId.current) setError(String(e.message || e).slice(0, 220)); }
+    if (n === reqId.current) setCargando(false);
+  };
+  useEffect(() => { cargar(desde, hasta); }, [genId]);
+
+  const sincronizar = async () => {
+    setSincro(true);
+    try {
+      await sb.ensureFreshToken();
+      const lanzar = async (fn) => {
+        const resp = await fetch(`${SUPABASE_URL}/functions/v1/${fn}`, { method: "POST", headers: sb.functionHeaders(), body: "{}" });
+        const j = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(j.detalle || j.error || "Error");
+        return j;
+      };
+      const res = await Promise.allSettled([lanzar("sync-odoo-ventas-web"), lanzar("sync-odoo-pos")]);
+      const fallos = res.filter(x => x.status === "rejected");
+      await cargar(rango.desde, rango.hasta);
+      showToast(fallos.length ? "No se pudo actualizar todo desde Odoo: " + String(fallos[0].reason?.message || fallos[0].reason).slice(0, 120) : "Reporte actualizado con lo último de Odoo");
+    } catch (e) { showToast("No se pudo actualizar desde Odoo: " + String(e.message || e).slice(0, 140)); }
+    setSincro(false);
+  };
+
+  const T = datos ? rvArmarTabla(datos, canal, modo, filtro) : null;
+  const extras = datos ? rvExtras(datos, canal) : [];
+  const nombreCanal = (RV_CANALES.find(c => c[0] === canal) || [])[1] || "";
+  const nombreModo = (RV_MODOS.find(m => m[0] === modo) || [])[1] || "";
+  // Totales del canal completo (sin filtro) para los cuadros de arriba y el cuadre con Odoo
+  const Tfull = datos ? rvArmarTabla(datos, canal, "contraste", "") : null;
+  const mercTotal = Tfull ? Tfull.total.i : 0;
+  const extrasTotal = extras.reduce((s, e) => s + e.importe, 0);
+  const totalOdoo = rvR2(mercTotal + extrasTotal);
+  const cu = datos?.cuadre || {};
+  const odooCanal = canal === "web" ? Number(cu.web_odoo_subtotal) : canal === "tienda" ? Number(cu.tienda_odoo_sin_impuesto) : Number(cu.web_odoo_subtotal) + Number(cu.tienda_odoo_sin_impuesto);
+  const cuadra = Math.abs(totalOdoo - odooCanal) < 0.015;
+  const sync = datos?.sync || {};
+  const minViejo = (iso) => iso ? (Date.now() - new Date(iso).getTime()) / 60000 : Infinity;
+  const desactualizado = Math.max(minViejo(sync.web), minViejo(sync.tienda)) > 60;
+  const nom = `reporte-ventas-${canal === "uni" ? "web-y-tienda" : canal}-${modo}-${rango.desde}-a-${rango.hasta}`;
+
+  const bajarCsv = () => {
+    if (!T) return;
+    const filasCsv = [...T.csv, T.csvTot, [], ...extras.map(e => ["", `${e.concepto} (cargo o ajuste, no es una referencia)`, ...Array(T.csvCab.length - 3).fill(""), rvR2(e.importe)]), ["", "TOTAL VENTAS SEGÚN ODOO", ...Array(T.csvCab.length - 3).fill(""), rvR2(totalOdoo)]];
+    descargarCsvEvo(nom, T.csvCab, filasCsv);
+  };
+  const bajarPdf = async () => {
+    if (!T) return;
+    setPdfBusy(true);
+    try {
+      await rvDescargarPdf({ titulo: `Reporte de ventas - ${nombreCanal} - ${nombreModo}`, sub: `Periodo: ${rango.desde} a ${rango.hasta}`, cols: T.cols, filas: T.filas, tot: T.tot, extras, totalOdoo, nombre: nom });
+    } catch (e) { showToast("No se pudo crear el PDF: " + String(e.message || e).slice(0, 120)); }
+    setPdfBusy(false);
+  };
+
+  const chip = (activo) => ({ padding: "9px 16px", borderRadius: 10, border: `1.5px solid ${activo ? BLACK : GRAY2}`, background: activo ? BLACK : WHITE, color: activo ? WHITE : BLACK, fontWeight: 800, fontSize: 13, cursor: "pointer", fontFamily: "inherit" });
+  const tarjeta = { background: WHITE, borderRadius: 16, border: `1px solid ${GRAY2}`, padding: 20, marginBottom: 16 };
+  const kpi = (etq, val, nota, color) => (
+    <div style={{ background: GRAY, borderRadius: 12, padding: "14px 16px" }}>
+      <div style={{ fontSize: 11.5, color: GRAY3, fontWeight: 700, marginBottom: 4 }}>{etq}</div>
+      <div style={{ fontSize: 21, fontWeight: 900, color: color || BLACK }}>{val}</div>
+      {nota && <div style={{ fontSize: 11.5, color: GRAY3, marginTop: 3 }}>{nota}</div>}
+    </div>
+  );
+
+  if (error && !datos) return <div style={{ ...tarjeta, borderColor: "#F5B5B5", background: "#FDE8E8", color: "#B71C1C", fontSize: 14 }}>No se pudo cargar el reporte: {error}</div>;
+  if (!datos) return <div style={{ ...tarjeta, textAlign: "center", color: GRAY3, padding: "40px 20px" }}>Cargando el reporte desde Odoo…</div>;
+
+  const hayCuadreWeb = cuadre && ((cuadre.solo_web || []).length + (cuadre.solo_odoo || []).length + (cuadre.monto_distinto || []).length) > 0;
+  const celda = (c, i, fila) => ({ padding: "7px 8px", textAlign: c.a === "r" ? "right" : "left", fontWeight: fila.t === "sub" || fila.t === "tot" ? 800 : (i === 0 ? 700 : 500), whiteSpace: i === 1 ? "normal" : "nowrap", color: fila.dif !== undefined && i === T.cols.length - 1 ? (fila.dif > 0 ? "#0F6E56" : fila.dif < 0 ? "#B71C1C" : BLACK) : BLACK });
+
+  return (
+    <div style={{ opacity: cargando ? 0.75 : 1, transition: "opacity .2s" }}>
+      {/* Estado de la copia de Odoo */}
+      <div style={{ ...tarjeta, display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", justifyContent: "space-between", background: desactualizado ? "#FFF8E1" : WHITE }}>
+        <div style={{ fontSize: 13, color: GRAY3, lineHeight: 1.5 }}>
+          <div style={{ fontWeight: 800, color: BLACK, fontSize: 14, marginBottom: 2 }}>Datos tomados de Odoo</div>
+          Ventas web: {sync.web ? haceCuanto(sync.web) : "sin copia"} · Tienda física: {sync.tienda ? haceCuanto(sync.tienda) : "sin copia"}{sync.tienda_ultima_venta ? ` (última venta de caja ${haceCuanto(sync.tienda_ultima_venta)})` : ""}
+          {desactualizado && <div style={{ color: "#8A5A00", fontWeight: 700 }}>La copia tiene más de 1 hora: pulsa “Actualizar desde Odoo” para traer lo último.</div>}
+        </div>
+        <button onClick={sincronizar} disabled={sincro} className="oft-btn-press" style={{ ...S.btnOutline, padding: "9px 16px", height: 40, opacity: sincro ? 0.7 : 1 }}>
+          <RefreshCw size={15} /> {sincro ? "Actualizando…" : "Actualizar desde Odoo"}
+        </button>
+      </div>
+
+      {/* Canal y vista */}
+      <div style={tarjeta}>
+        <div style={{ fontSize: 12, fontWeight: 800, color: GRAY3, marginBottom: 8 }}>¿Qué ventas quieres ver?</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
+          {RV_CANALES.map(([k, t]) => <button key={k} onClick={() => setCanal(k)} className="oft-btn-press" style={chip(canal === k)}>{t}</button>)}
+        </div>
+        <div style={{ fontSize: 12, fontWeight: 800, color: GRAY3, marginBottom: 8 }}>¿Cómo quieres ver los precios?</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+          {RV_MODOS.map(([k, t]) => <button key={k} onClick={() => setModo(k)} className="oft-btn-press" style={chip(modo === k)}>{t}</button>)}
+        </div>
+        <div style={{ fontSize: 13, color: GRAY3, lineHeight: 1.5 }}>{RV_AYUDA[modo]}</div>
+      </div>
+
+      {/* Cifras */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10, marginBottom: 16 }}>
+        {kpi("Referencias vendidas", rvQ(Tfull.nTodas))}
+        {kpi("Piezas vendidas", rvQ(Tfull.total.q))}
+        {kpi("Venta a precios exactos", rvUsd(Tfull.total.i), "Solo mercancía")}
+        {kpi("Venta con precio unificado", rvUsd(Tfull.total.iu), `Diferencia: ${rvDif(Tfull.total.iu - Tfull.total.i)}`, RED)}
+      </div>
+
+      {/* Tabla */}
+      <div style={tarjeta}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+          <div style={{ position: "relative", flex: "1 1 220px", maxWidth: 340 }}>
+            <Search size={15} color={GRAY3} style={{ position: "absolute", left: 11, top: 13 }} />
+            <input value={filtro} onChange={e => setFiltro(e.target.value)} placeholder="Buscar referencia o producto" style={{ ...S.input, paddingLeft: 34, height: 41 }} />
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button onClick={bajarCsv} disabled={!T.n} className="oft-btn-press" style={{ ...S.btnOutline, padding: "9px 16px", height: 40, opacity: T.n ? 1 : 0.5 }}><FileSpreadsheet size={15} /> Descargar Excel</button>
+            <button onClick={bajarPdf} disabled={!T.n || pdfBusy} className="oft-btn-press" style={{ ...S.btnOutline, padding: "9px 16px", height: 40, opacity: !T.n || pdfBusy ? 0.5 : 1 }}><Download size={15} /> {pdfBusy ? "Generando…" : "Descargar PDF"}</button>
+          </div>
+        </div>
+        <div style={{ fontSize: 12.5, color: GRAY3, marginBottom: 10 }}>
+          <b style={{ color: BLACK }}>{nombreCanal} · {nombreModo}</b> · Periodo {rango.desde} a {rango.hasta}
+          {filtro.trim() && <> · mostrando {T.n} de {T.nTodas} referencias</>}
+        </div>
+        {T.n === 0 ? (
+          <div style={{ textAlign: "center", color: GRAY3, padding: "30px 0", fontWeight: 700 }}>{T.nTodas === 0 ? "No hubo ventas de este tipo en el periodo." : "Ninguna referencia coincide con la búsqueda."}</div>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 560 }}>
+              <thead>
+                <tr style={{ background: BLACK, color: WHITE }}>
+                  {T.cols.map((c, i) => <th key={i} style={{ textAlign: c.a === "r" ? "right" : "left", padding: "9px 8px", whiteSpace: "nowrap" }}>{c.t}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {T.filas.map((f, ri) => (
+                  <tr key={ri} style={{ borderBottom: `1px solid ${GRAY2}`, background: f.t === "sub" ? "#F1F1F1" : f.t === "precio" ? "#FAFAFA" : WHITE }}>
+                    {f.c.map((v, i) => <td key={i} style={celda(T.cols[i], i, f)}>{v}</td>)}
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr style={{ borderTop: `2px solid ${BLACK}` }}>
+                  {T.tot.map((v, i) => <td key={i} style={{ ...celda(T.cols[i], i, { t: "tot" }), padding: "10px 8px" }}>{v}</td>)}
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
+
+        {/* Lo que no es una referencia pero suma al total de Odoo */}
+        <div style={{ marginTop: 18, borderTop: `1px solid ${GRAY2}`, paddingTop: 14, fontSize: 13.5 }}>
+          {extras.length > 0 && <div style={{ fontWeight: 800, marginBottom: 6 }}>Cargos y ajustes que no son una referencia</div>}
+          {extras.map(e => (
+            <div key={e.concepto} style={{ display: "flex", justifyContent: "space-between", padding: "3px 0", color: GRAY3 }}>
+              <span>{e.concepto} <span style={{ fontSize: 11.5 }}>({e.lineas} línea{e.lineas === 1 ? "" : "s"})</span></span>
+              <b style={{ color: e.importe < 0 ? "#B71C1C" : BLACK }}>{rvUsd(e.importe)}</b>
+            </div>
+          ))}
+          <div style={{ display: "flex", justifyContent: "space-between", padding: "8px 0 0", fontSize: 16, fontWeight: 900 }}>
+            <span>Total de ventas según Odoo</span><span style={{ color: RED }}>{rvUsd(totalOdoo)}</span>
+          </div>
+          <div style={{ marginTop: 6, fontSize: 12.5, fontWeight: 700, color: cuadra ? "#0F6E56" : "#B71C1C", display: "flex", alignItems: "center", gap: 6 }}>
+            {cuadra ? <><CheckCircle2 size={15} /> Cuadra con Odoo: {rvUsd(odooCanal)} en {canal === "uni" ? "sus ventas web y de caja" : canal === "web" ? "las órdenes de venta web" : "el punto de venta"}</> : <><AlertTriangle size={15} /> No cuadra: Odoo muestra {rvUsd(odooCanal)} y este reporte {rvUsd(totalOdoo)} (diferencia {rvDif(totalOdoo - odooCanal)}). Pulsa “Actualizar desde Odoo” y vuelve a revisar.</>}
+          </div>
+        </div>
+      </div>
+
+      {/* Cuadre de la web contra Odoo */}
+      <div style={tarjeta}>
+        <div style={{ fontWeight: 800, fontSize: 15, marginBottom: 6 }}>¿La web y Odoo dicen lo mismo? (ventas web del periodo)</div>
+        {!cuadre ? <div style={{ fontSize: 13, color: GRAY3 }}>No se pudo hacer la comparación en este momento.</div> : !hayCuadreWeb ? (
+          <div style={{ fontSize: 13.5, color: "#0F6E56", fontWeight: 700, display: "flex", alignItems: "center", gap: 6 }}><CheckCircle2 size={16} /> Todos los pedidos web pagados del periodo ({cuadre.web_pagados_n}, {rvUsd(cuadre.web_pagados_monto)}) están en Odoo con el mismo monto.</div>
+        ) : (
+          <div style={{ fontSize: 13, color: GRAY3, lineHeight: 1.55 }}>
+            <div style={{ marginBottom: 8 }}>La web registró <b style={{ color: BLACK }}>{cuadre.web_pagados_n}</b> pedidos pagados ({rvUsd(cuadre.web_pagados_monto)}). Este reporte usa lo que dice Odoo; estas diferencias explican por qué la web podría mostrar otra cifra:</div>
+            {(cuadre.solo_web || []).length > 0 && (
+              <details style={{ marginBottom: 8 }}><summary style={{ cursor: "pointer", fontWeight: 800, color: BLACK }}>{cuadre.solo_web.length} pedido(s) pagados en la web que NO son una venta en Odoo ({rvUsd(cuadre.solo_web.reduce((s, x) => s + Number(x.total), 0))})</summary>
+                <div style={{ padding: "6px 0 0 4px" }}>No salen en este reporte ni descontaron inventario en Odoo (por ejemplo, ventas de antes de conectar Odoo, pruebas o pedidos cancelados allá).
+                  {cuadre.solo_web.map(x => <div key={x.codigo} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "2px 0" }}><span>{x.codigo} · {x.dia} · {x.motivo}</span><b style={{ color: BLACK }}>{rvUsd(x.total)}</b></div>)}</div></details>)}
+            {(cuadre.solo_odoo || []).length > 0 && (
+              <details style={{ marginBottom: 8 }}><summary style={{ cursor: "pointer", fontWeight: 800, color: BLACK }}>{cuadre.solo_odoo.length} venta(s) en Odoo sin pedido pagado en la web ({rvUsd(cuadre.solo_odoo.reduce((s, x) => s + Number(x.total), 0))})</summary>
+                <div style={{ padding: "6px 0 0 4px" }}>Sí salen en este reporte porque Odoo las tiene como venta confirmada.
+                  {cuadre.solo_odoo.map(x => <div key={x.codigo} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "2px 0" }}><span>{x.codigo} · {x.dia}</span><b style={{ color: BLACK }}>{rvUsd(x.total)}</b></div>)}</div></details>)}
+            {(cuadre.monto_distinto || []).length > 0 && (
+              <details style={{ marginBottom: 8 }}><summary style={{ cursor: "pointer", fontWeight: 800, color: BLACK }}>{cuadre.monto_distinto.length} pedido(s) con monto distinto entre la web y Odoo</summary>
+                <div style={{ padding: "6px 0 0 4px" }}>Suele ser un retorno parcial, un cambio hecho a mano en Odoo o un descuento que Odoo no recibió. El reporte usa el monto de Odoo.
+                  {cuadre.monto_distinto.map(x => <div key={x.codigo} style={{ padding: "2px 0" }}>{x.codigo} · {x.dia}: mercancía web {rvUsd(x.web_mercancia)} / Odoo {rvUsd(x.odoo_mercancia)}{Math.abs(Number(x.web_envio) - Number(x.odoo_envio)) > 0.011 ? ` · envío web ${rvUsd(x.web_envio)} / Odoo ${rvUsd(x.odoo_envio)}` : ""}</div>)}</div></details>)}
+          </div>
+        )}
+        {Number(cu.web_sin_codigo_n) > 0 && <div style={{ marginTop: 10, fontSize: 12.5, color: GRAY3 }}>Nota: {cu.web_sin_codigo_n} venta(s) de Odoo sin código de pedido web ({rvUsd(cu.web_sin_codigo_monto)}) no se cuentan como ventas web (son pruebas o ventas hechas directo en Odoo).</div>}
+      </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  DESPACHO DEL DÍA — el empacador pistolea el código de barras de cada paquete antes de
+//  entregarlo a la transportadora. El panel compara lo escaneado contra los pedidos que
+//  están "Listo para envío" y avisa de lo que falta o de lo que no debería salir.
+//  Los escaneos se guardan en la tabla despacho_escaneos (quién, cuándo, resultado).
+//  NO cambia el estado de ningún pedido y no toca Odoo: es solo una verificación.
+// ═══════════════════════════════════════════════════════════════
+const DESPACHO_CAMPOS = "id,codigo,nombre_cliente,estado,retiro_local,pagado,tipo,empresa_envio_nombre,sucursal_nombre,empaque_con_id";
+const DESPACHO_RESULTADOS = {
+  ok: { t: "Verificado", bg: "#D4EDDA", c: "#155724" },
+  repetido: { t: "Repetido", bg: "#E0ECFF", c: "#1D4ED8" },
+  no_listo: { t: "Aún no está listo", bg: "#FFF3CD", c: "#856404" },
+  ya_enviado: { t: "Ya figuraba enviado", bg: "#FFF3CD", c: "#856404" },
+  retiro: { t: "Es retiro en local", bg: "#FFF3CD", c: "#856404" },
+  no_encontrado: { t: "No encontrado", bg: "#F8D7DA", c: "#721C24" },
+};
+function DespachoPanel() {
+  const { showToast, user } = useApp();
+  const hoy = fechaPanama();
+  const [dia, setDia] = useState(hoy);
+  const esHoy = dia === hoy;
+  const [pend, setPend] = useState([]);              // pedidos "Listo para envío" (estado 2) por salir
+  const [escaneos, setEscaneos] = useState([]);      // escaneos del día elegido
+  const [previos, setPrevios] = useState({});        // pedido_id -> día en que se escaneó antes (y sigue sin marcarse enviado)
+  const [cargando, setCargando] = useState(true);
+  const [errorCarga, setErrorCarga] = useState("");
+  const [texto, setTexto] = useState("");
+  const [aviso, setAviso] = useState(null);          // último resultado, grande y a la vista
+  const [verPendientes, setVerPendientes] = useState(true);
+  const [camaraOn, setCamaraOn] = useState(false);
+  const [flashCam, setFlashCam] = useState("");
+  const [errorCam, setErrorCam] = useState("");
+  const videoRef = useRef(null);
+  const camaraDisponible = typeof navigator !== "undefined" && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  const inputRef = useRef(null);
+  const escRef = useRef([]);
+  const pendRef = useRef([]);
+  const colaRef = useRef([]);
+  const ocupadoRef = useRef(false);
+  const audioRef = useRef(null);
+
+  const pitar = (tipo) => {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!audioRef.current) audioRef.current = new AC();
+      const ac = audioRef.current;
+      const nota = (f, ini, dur, vol = 0.25) => {
+        const o = ac.createOscillator(); const g = ac.createGain();
+        o.type = "square"; o.frequency.value = f; g.gain.value = vol;
+        o.connect(g); g.connect(ac.destination);
+        o.start(ac.currentTime + ini); o.stop(ac.currentTime + ini + dur);
+      };
+      if (tipo === "ok") nota(1100, 0, 0.12);
+      else if (tipo === "repetido") { nota(700, 0, 0.1); nota(700, 0.16, 0.1); }
+      else { nota(220, 0, 0.35, 0.35); nota(180, 0.4, 0.35, 0.35); }
+    } catch (_e) { /* el sonido es solo una ayuda */ }
+  };
+
+  const cargar = async (silencioso = false) => {
+    if (!silencioso) setCargando(true);
+    try {
+      const [lista, escs] = await Promise.all([
+        sb.get("pedidos", `?estado=eq.2&or=(tipo.is.null,tipo.neq.cotizacion)&select=${DESPACHO_CAMPOS}&order=id.asc&limit=1000`),
+        sb.get("despacho_escaneos", `?dia=eq.${dia}&order=created_at.desc&limit=2000`),
+      ]);
+      const envios = (lista || []).filter(o => !o.retiro_local && o.pagado !== false);
+      pendRef.current = envios; setPend(envios);
+      escRef.current = escs || []; setEscaneos(escRef.current);
+      setErrorCarga("");
+      // ¿Alguno de los que siguen "listos" ya se había escaneado en un día anterior? (se escaneó pero nunca se marcó como enviado)
+      if (dia === hoy && envios.length && envios.length <= 300) {
+        try {
+          const ant = await sb.get("despacho_escaneos", `?resultado=eq.ok&anulado_at=is.null&dia=lt.${dia}&pedido_id=in.(${envios.map(o => o.id).join(",")})&select=pedido_id,dia&order=dia.desc&limit=1000`);
+          const m = {}; (ant || []).forEach(r => { if (!m[r.pedido_id]) m[r.pedido_id] = r.dia; });
+          setPrevios(m);
+        } catch (_e) { setPrevios({}); }
+      } else setPrevios({});
+    } catch (e) {
+      setErrorCarga("No se pudo cargar el despacho. " + (e?.message || "").slice(0, 120));
+    }
+    setCargando(false);
+  };
+  useEffect(() => { cargar(); /* eslint-disable-next-line */ }, [dia]);
+  useEffect(() => {
+    if (!esHoy) return undefined;
+    const t = setInterval(() => { if (!ocupadoRef.current && !colaRef.current.length) cargar(true); }, 60000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line
+  }, [dia]);
+  useEffect(() => { if (esHoy && !camaraOn) inputRef.current?.focus(); }, [esHoy, cargando, camaraOn]);
+  // Si la pistola "escribe" con el cursor fuera del campo, el texto igual llega al campo.
+  useEffect(() => {
+    if (!esHoy) return undefined;
+    const h = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
+      const a = document.activeElement;
+      if (a && a !== document.body && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return;
+      inputRef.current?.focus();
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [esHoy]);
+
+  const nombreUsuario = user?.nombre || "equipo";
+  const hora = (iso) => { try { return new Date(iso).toLocaleTimeString("es-PA", { timeZone: "America/Panama", hour: "2-digit", minute: "2-digit", second: "2-digit" }); } catch (_e) { return ""; } };
+  const fechaCorta = (d) => (d ? String(d).split("-").reverse().slice(0, 2).join("/") : "");
+
+  // Lo verificado hoy, por pedido (varias cajas: el pedido queda completo cuando se escanearon todas)
+  const verif = useMemo(() => {
+    const m = new Map();
+    [...escaneos].reverse().forEach(e => {
+      if (e.anulado_at || e.resultado !== "ok" || !e.pedido_id) return;
+      const v = m.get(e.pedido_id) || { id: e.pedido_id, codigo: e.pedido_codigo, cajas: new Set(), total: null, ultima: e.created_at, mismaCaja: false };
+      v.cajas.add(e.caja || 1);
+      if (e.cajas_total) v.total = Math.max(v.total || 0, e.cajas_total);
+      if (/misma caja/i.test(e.detalle || "")) v.mismaCaja = true;
+      v.ultima = e.created_at;
+      m.set(e.pedido_id, v);
+    });
+    return m;
+  }, [escaneos]);
+  const completo = (v) => !!v && (v.total ? v.cajas.size >= v.total : true);
+  const faltanCajas = (v) => { if (!v || !v.total) return []; const f = []; for (let i = 1; i <= v.total; i++) if (!v.cajas.has(i)) f.push(i); return f; };
+
+  const porId = useMemo(() => { const m = new Map(); pend.forEach(o => m.set(o.id, o)); return m; }, [pend]);
+  const verificados = [...verif.values()].filter(completo);
+  const faltan = useMemo(() => {
+    const filas = pend.filter(o => !completo(verif.get(o.id))).map(o => ({ ...o, v: verif.get(o.id) || null }));
+    verif.forEach((v, id) => { if (!porId.has(id) && !completo(v)) filas.push({ id, codigo: v.codigo, nombre_cliente: "", v }); });
+    return filas;
+  }, [pend, verif, porId]);
+  const totalDia = new Set([...pend.map(o => o.id), ...verificados.map(v => v.id)]).size;
+  const alertas = escaneos.filter(e => !e.anulado_at && !["ok", "repetido"].includes(e.resultado));
+  const pct = totalDia ? Math.round((verificados.length / totalDia) * 100) : 0;
+
+  const procesarUno = async (crudo) => {
+    const leido = String(crudo || "").trim().toUpperCase().replace(/\s+/g, "");
+    if (!leido) return;
+    const m = leido.match(/^(.+?)-C(\d+)-(\d+)$/);
+    const base = m ? m[1] : leido;
+    const caja = m ? Number(m[2]) : null;
+    const total = m ? Number(m[3]) : null;
+    let res = "ok", detalle = "", o = null;
+    if (!/^[A-Z0-9-]{3,40}$/.test(base)) {
+      res = "no_encontrado"; detalle = "El código leído no es de un pedido (revisa la pistola o la etiqueta).";
+    } else {
+      o = pendRef.current.find(x => String(x.codigo || "").toUpperCase() === base) || null;
+      if (!o) {
+        try { const r = await sb.get("pedidos", `?codigo=ilike.${encodeURIComponent(base)}&select=${DESPACHO_CAMPOS}&limit=1`); o = (r && r[0]) || null; } catch (_e) { o = null; }
+      }
+      if (!o) { res = "no_encontrado"; detalle = "No existe un pedido con ese código."; }
+      else if (o.tipo === "cotizacion") { res = "no_encontrado"; detalle = "Es una cotización, no un pedido para enviar."; }
+      else if (o.retiro_local) { res = "retiro"; detalle = "Es un pedido de retiro en el local: no sale por envío."; }
+      else if (o.estado >= 3) { res = "ya_enviado"; detalle = "En el sistema ya figura como enviado."; }
+      else if (o.estado < 2) { res = "no_listo"; detalle = `Todavía está en «${estadosDe(o)[o.estado] || "proceso"}», no en «Listo para envío».`; }
+      else if (o.pagado === false) { res = "no_listo"; detalle = "El pedido está SIN PAGAR."; }
+      else {
+        const dup = escRef.current.find(e => !e.anulado_at && e.resultado === "ok" && e.pedido_id === o.id && (e.caja || 1) === (caja || 1));
+        if (dup) { res = "repetido"; detalle = /misma caja/i.test(dup.detalle || "") ? "Ya se había verificado junto con otro pedido de la misma caja." : "Este paquete ya se había escaneado."; }
+      }
+    }
+    const fila = { codigo_leido: leido, pedido_id: o?.id || null, pedido_codigo: o?.codigo || base, caja, cajas_total: total, resultado: res, detalle: detalle || null, escaneado_por_nombre: nombreUsuario };
+    const filas = [fila];
+    let avisoExtra = "";
+    if (res === "ok") {
+      // Pedidos que viajan en la MISMA CAJA: al verificar uno, quedan verificados los demás del grupo
+      try {
+        const raiz = o.empaque_con_id || o.id;
+        const grupo = await sb.get("pedidos", `?or=(id.eq.${raiz},empaque_con_id.eq.${raiz})&select=${DESPACHO_CAMPOS}`);
+        (grupo || []).filter(g => g.id !== o.id && g.tipo !== "cotizacion").forEach(g => {
+          if (g.estado === 2 && !g.retiro_local && g.pagado !== false) {
+            if (!escRef.current.some(e => !e.anulado_at && e.resultado === "ok" && e.pedido_id === g.id)) {
+              filas.push({ codigo_leido: leido, pedido_id: g.id, pedido_codigo: g.codigo, caja: 1, cajas_total: 1, resultado: "ok", detalle: `Misma caja que ${o.codigo}`, escaneado_por_nombre: nombreUsuario });
+              avisoExtra += (avisoExtra ? ", " : "") + g.codigo;
+            }
+          } else if (g.estado < 2) {
+            avisoExtra += ` · Ojo: ${g.codigo} (misma caja) aún no está listo`;
+          }
+        });
+      } catch (_e) { /* si falla, se verifica solo el pedido escaneado */ }
+    }
+    try {
+      const guardadas = await sb.post("despacho_escaneos", filas);
+      escRef.current = [...(guardadas || []).slice().reverse(), ...escRef.current];
+      setEscaneos(escRef.current);
+    } catch (e) {
+      pitar("error");
+      setAviso({ tipo: "error", titulo: "No se pudo guardar el escaneo", detalle: `${leido}: revisa la conexión y vuelve a pistolear.` });
+      return;
+    }
+    const nombre = o?.nombre_cliente ? ` · ${o.nombre_cliente}` : "";
+    if (res === "ok") {
+      pitar("ok");
+      const v = (() => { const c = new Set(); escRef.current.forEach(e => { if (!e.anulado_at && e.resultado === "ok" && e.pedido_id === o.id) c.add(e.caja || 1); }); return c; })();
+      const falt = total && v.size < total ? `Faltan ${total - v.size} caja(s) de este pedido.` : "";
+      setAviso({ tipo: "ok", titulo: `${o.codigo}${caja && total ? ` · CAJA ${caja}/${total}` : ""}${nombre}`, detalle: [falt || "Verificado", avisoExtra && (avisoExtra.startsWith(" ·") ? avisoExtra.slice(3) : `También verificado (misma caja): ${avisoExtra}`)].filter(Boolean).join(" — "), amarillo: !!falt || /Ojo:/.test(avisoExtra) });
+    } else if (res === "repetido") {
+      pitar("repetido");
+      setAviso({ tipo: "info", titulo: `${o.codigo}${nombre}`, detalle: detalle });
+    } else {
+      pitar("error");
+      setAviso({ tipo: "error", titulo: `${DESPACHO_RESULTADOS[res].t.toUpperCase()}: ${o?.codigo || leido}${nombre}`, detalle });
+    }
+  };
+
+  // Cola: si la pistola manda varios códigos muy seguidos, se procesan uno por uno y en orden
+  const procesarCola = async () => {
+    if (ocupadoRef.current) return;
+    ocupadoRef.current = true;
+    try { while (colaRef.current.length) await procesarUno(colaRef.current.shift()); }
+    finally { ocupadoRef.current = false; }
+  };
+  const enviar = () => {
+    const t = texto.trim();
+    setTexto("");
+    if (t) { colaRef.current.push(t); procesarCola(); }
+    inputRef.current?.focus();
+  };
+
+  // Cámara del celular o la computadora: lee el código de barras de la etiqueta y lo manda por la misma cola que la pistola.
+  // Usa el lector del navegador si lo tiene; si no, descarga uno de respaldo (igual que en Muestras).
+  useEffect(() => {
+    if (!camaraOn || !esHoy) return undefined;
+    let parar = false, stream = null, timer = null, lector = null, ultCod = "", ultT = 0;
+    const leido = (cod) => {
+      if (!cod || parar) return;
+      const c = String(cod).trim();
+      const ahora = Date.now();
+      // Mientras el mismo código siga enfrente de la cámara NO es una lectura nueva: hay que sacarlo de cuadro (más de 2.5 s) para volver a leerlo
+      const mismo = c === ultCod; const hace = ahora - ultT;
+      ultCod = c; ultT = ahora;
+      if (mismo && hace < 2500) return;
+      try { if (navigator.vibrate) navigator.vibrate(60); } catch (_e) { /* no todos vibran */ }
+      setFlashCam(c); setTimeout(() => setFlashCam(f => (f === c ? "" : f)), 1200);
+      colaRef.current.push(c); procesarCola();
+    };
+    const fallar = (e) => {
+      if (parar) return;
+      setCamaraOn(false);
+      const nombre = e && e.name;
+      setErrorCam(nombre === "NotAllowedError" || nombre === "SecurityError"
+        ? "El navegador no dio permiso a la cámara. Toca el candado de la barra de direcciones, permite la cámara y vuelve a intentar."
+        : nombre === "NotFoundError" || nombre === "OverconstrainedError" ? "Este equipo no tiene una cámara disponible."
+        : (e && /lector|descargar/.test(String(e.message))) ? "No se pudo cargar el lector de códigos. Revisa tu conexión a internet o usa la pistola."
+        : "No se pudo abrir la cámara. Usa la pistola o escribe el código.");
+    };
+    (async () => {
+      try {
+        let det = null;
+        if (typeof window !== "undefined" && "BarcodeDetector" in window) { try { det = new window.BarcodeDetector({ formats: ["code_128"] }); } catch (_e) { det = null; } }
+        const v = videoRef.current; if (!v) return;
+        if (det) {
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+          if (parar) { stream.getTracks().forEach(t => t.stop()); return; }
+          v.srcObject = stream; await v.play();
+          timer = setInterval(async () => {
+            if (parar || v.readyState < 2) return;
+            try { const r = await det.detect(v); if (r && r[0] && r[0].rawValue) leido(r[0].rawValue); } catch (_e) { /* un cuadro sin código */ }
+          }, 300);
+        } else {
+          // Lector de respaldo: se toma un cuadro del video cada 250 ms y se busca el código en la imagen.
+          const Z = await cargarZxing();
+          if (parar) return;
+          const hints = new Map();
+          hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.CODE_128]);
+          hints.set(Z.DecodeHintType.TRY_HARDER, true);
+          lector = new Z.MultiFormatReader(); lector.setHints(hints);
+          stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+          if (parar) { stream.getTracks().forEach(t => t.stop()); return; }
+          v.srcObject = stream; await v.play();
+          const lienzo = document.createElement("canvas");
+          timer = setInterval(() => {
+            if (parar || v.readyState < 2 || !v.videoWidth) return;
+            try {
+              lienzo.width = v.videoWidth; lienzo.height = v.videoHeight;
+              lienzo.getContext("2d", { willReadFrequently: true }).drawImage(v, 0, 0);
+              const res = lector.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(lienzo))));
+              if (res) leido(res.getText());
+            } catch (_e) { /* un cuadro sin código */ }
+          }, 250);
+        }
+      } catch (e) { fallar(e); }
+    })();
+    return () => {
+      parar = true;
+      if (timer) clearInterval(timer);
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      lector = null;
+    };
+    // eslint-disable-next-line
+  }, [camaraOn, esHoy]);
+
+  const anular = async (e) => {
+    if (!window.confirm(`¿Anular el escaneo de ${e.pedido_codigo || e.codigo_leido} (${hora(e.created_at)})? Quedará registrado como anulado.`)) return;
+    try {
+      await rpcConReintento("despacho_anular", { p_id: e.id }, { soloTimeout: true });
+      escRef.current = escRef.current.map(x => x.id === e.id ? { ...x, anulado_at: new Date().toISOString(), anulado_por_nombre: nombreUsuario } : x);
+      setEscaneos(escRef.current);
+      showToast("Escaneo anulado");
+    } catch (er) { showToast("No se pudo anular: " + (er.message || "error")); }
+  };
+
+  const bajarCsv = () => {
+    descargarCsvEvo(`despacho-${dia}`, ["Hora", "Código leído", "Pedido", "Caja", "Resultado", "Detalle", "Escaneó", "Anulado"],
+      [...escaneos].reverse().map(e => [hora(e.created_at), e.codigo_leido, e.pedido_codigo || "", e.caja ? `${e.caja}/${e.cajas_total || ""}` : "", DESPACHO_RESULTADOS[e.resultado]?.t || e.resultado, e.detalle || "", e.escaneado_por_nombre || "", e.anulado_at ? `Sí (${e.anulado_por_nombre || ""})` : ""]));
+  };
+
+  const avisoEstilo = !aviso ? null : aviso.tipo === "ok" && !aviso.amarillo ? { bg: "#155724", c: "#fff" } : aviso.tipo === "ok" ? { bg: "#B45309", c: "#fff" } : aviso.tipo === "info" ? { bg: "#1D4ED8", c: "#fff" } : { bg: "#B91C1C", c: "#fff" };
+  const tarjeta = (valor, etiqueta, color) => (
+    <div style={{ ...S.statCard, minWidth: 150 }}><div style={{ fontSize: 30, fontWeight: 900, color }}>{valor}</div><div style={{ fontSize: 13, color: GRAY3 }}>{etiqueta}</div></div>
+  );
+
+  return (
+    <div onClick={(ev) => { if (esHoy && !camaraOn && !/INPUT|BUTTON|SELECT|A|TEXTAREA|VIDEO/.test(ev.target.tagName)) inputRef.current?.focus(); }}>
+      <div style={{ fontSize: 22, fontWeight: 900, marginBottom: 6, display: "flex", alignItems: "center", gap: 10 }}><ScanLine size={24} color={RED} /> Despacho del día</div>
+      <div style={{ fontSize: 13, color: GRAY3, marginBottom: 18, maxWidth: 720 }}>
+        Antes de entregar los paquetes a la transportadora, pistolea el código de barras de cada etiqueta. Aquí ves cuántos pedidos «Listos para envío» ya fueron verificados y cuáles faltan. Esto solo verifica: no cambia el estado de los pedidos.
+      </div>
+
+      <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 16 }}>
+        <input type="date" value={dia} max={hoy} onChange={e => e.target.value && setDia(e.target.value)} style={{ ...S.input, width: "auto", marginBottom: 0 }} aria-label="Día a revisar" />
+        {!esHoy && <button onClick={() => setDia(hoy)} className="oft-btn-press" style={{ ...S.btnRed, fontSize: 13, padding: "9px 14px" }}>Volver a hoy</button>}
+        <button onClick={() => cargar()} className="oft-btn-press" style={{ ...S.btnOutline, fontSize: 13, padding: "7px 14px", display: "inline-flex", alignItems: "center", gap: 6 }}><RefreshCw size={14} /> Actualizar</button>
+        <button onClick={bajarCsv} disabled={!escaneos.length} className="oft-btn-press" style={{ ...S.btnOutline, fontSize: 13, padding: "7px 14px", display: "inline-flex", alignItems: "center", gap: 6, opacity: escaneos.length ? 1 : 0.5 }}><Download size={14} /> Descargar escaneos (Excel)</button>
+        {!esHoy && <span style={{ fontSize: 12.5, color: GRAY3 }}>Estás viendo un día anterior: solo se puede consultar.</span>}
+      </div>
+
+      {errorCarga && <div role="alert" style={{ background: "#F8D7DA", color: "#721C24", borderRadius: 10, padding: "10px 14px", marginBottom: 14, fontSize: 13.5, fontWeight: 700 }}>{errorCarga} <button onClick={() => cargar()} style={{ marginLeft: 8, fontWeight: 800, cursor: "pointer" }}>Reintentar</button></div>}
+
+      {esHoy && (
+        <div style={{ marginBottom: 18 }}>
+          <div style={{ display: "flex", gap: 10, alignItems: "stretch" }}>
+            <input
+              ref={inputRef} value={texto} autoFocus autoComplete="off" spellCheck={false}
+              onChange={e => setTexto(e.target.value)}
+              onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); enviar(); } }}
+              placeholder="Pistolea el código de barras aquí…"
+              aria-label="Código de barras"
+              style={{ ...S.input, marginBottom: 0, fontSize: 22, fontWeight: 800, padding: "14px 16px", letterSpacing: 1, border: `2.5px solid ${BLACK}` }}
+            />
+            <button onClick={enviar} className="oft-btn-press" style={{ ...S.btnBlack, padding: "0 22px", fontSize: 15 }}>Verificar</button>
+          </div>
+          {camaraDisponible && (
+            <div style={{ marginTop: 10 }}>
+              <button onClick={() => { setErrorCam(""); setFlashCam(""); setCamaraOn(v => !v); }} className="oft-btn-press" aria-pressed={camaraOn}
+                style={{ display: "inline-flex", alignItems: "center", gap: 8, border: `2px solid ${camaraOn ? RED : BLACK}`, background: camaraOn ? RED : WHITE, color: camaraOn ? WHITE : BLACK, borderRadius: 10, padding: "10px 16px", fontWeight: 800, fontSize: 14, cursor: "pointer", fontFamily: "inherit" }}>
+                <Camera size={18} /> {camaraOn ? "Apagar la cámara" : "Escanear con la cámara"}
+              </button>
+              <span style={{ fontSize: 12.5, color: GRAY3, marginLeft: 10 }}>{camaraOn ? "Apunta al código de barras de la etiqueta, a unos 15 cm y con buena luz." : "Para celular o tablet. Con la pistola no hace falta."}</span>
+              {camaraOn && (
+                <div style={{ position: "relative", marginTop: 10, maxWidth: 520 }}>
+                  <video ref={videoRef} playsInline muted data-testid="video-cam" style={{ display: "block", width: "100%", maxHeight: 280, borderRadius: 12, background: "#000", objectFit: "cover" }} />
+                  <div aria-hidden="true" style={{ position: "absolute", left: "8%", right: "8%", top: "50%", height: 2, background: "rgba(237,28,36,0.85)", boxShadow: "0 0 6px rgba(237,28,36,0.8)" }} />
+                  {flashCam && (
+                    <div role="status" aria-live="assertive" style={{ position: "absolute", inset: 0, borderRadius: 12, background: "rgba(21,87,36,0.82)", border: "4px solid #4ADE80", color: WHITE, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 4, textAlign: "center", padding: 10, pointerEvents: "none" }}>
+                      <CheckCircle2 size={40} />
+                      <div style={{ fontWeight: 900, fontSize: 20 }}>¡Código leído!</div>
+                      <div style={{ fontSize: 13, wordBreak: "break-all" }}>{flashCam}</div>
+                    </div>
+                  )}
+                </div>
+              )}
+              {errorCam && <div role="alert" style={{ marginTop: 10, background: "#F8D7DA", color: "#721C24", borderRadius: 10, padding: "10px 14px", fontSize: 13.5, fontWeight: 700 }}>{errorCam}</div>}
+            </div>
+          )}
+          {aviso && avisoEstilo && (
+            <div role="status" data-testid="aviso" style={{ marginTop: 12, background: avisoEstilo.bg, color: avisoEstilo.c, borderRadius: 14, padding: "16px 20px" }}>
+              <div style={{ fontSize: 22, fontWeight: 900, lineHeight: 1.2 }}>{aviso.tipo === "ok" ? "✔ " : aviso.tipo === "info" ? "ℹ " : "✖ "}{aviso.titulo}</div>
+              {aviso.detalle && <div style={{ fontSize: 15, marginTop: 4, opacity: 0.95 }}>{aviso.detalle}</div>}
+            </div>
+          )}
+        </div>
+      )}
+
+      {cargando ? <div style={{ padding: 30, textAlign: "center" }}><Spinner /></div> : (
+        <>
+          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 12 }}>
+            {esHoy && tarjeta(totalDia, "Pedidos por enviar hoy", BLACK)}
+            {tarjeta(verificados.length, "Verificados", "#155724")}
+            {esHoy && tarjeta(faltan.length, "Faltan por escanear", faltan.length ? "#B45309" : "#155724")}
+            {tarjeta(alertas.length, "Alertas", alertas.length ? "#B91C1C" : GRAY3)}
+          </div>
+          {esHoy && (
+            <div style={{ marginBottom: 22 }} aria-label={`Avance ${pct}%`}>
+              <div style={{ height: 12, background: "#E5E5E5", borderRadius: 8, overflow: "hidden" }}><div style={{ width: `${pct}%`, height: "100%", background: pct === 100 ? "#155724" : RED, transition: "width .3s" }} /></div>
+              <div style={{ fontSize: 12.5, color: GRAY3, marginTop: 4 }}>{verificados.length} de {totalDia} verificados{totalDia > 0 && pct === 100 ? " — ¡todo lo que estaba listo ya fue escaneado!" : ""}</div>
+            </div>
+          )}
+
+          {alertas.length > 0 && (
+            <div style={{ border: "2px solid #F5C2C7", borderRadius: 14, padding: 14, marginBottom: 20, background: "#FFF5F5" }}>
+              <div style={{ fontWeight: 900, fontSize: 15, marginBottom: 8, color: "#B91C1C", display: "flex", gap: 6, alignItems: "center" }}><AlertTriangle size={17} /> Alertas ({alertas.length})</div>
+              {alertas.map(e => (
+                <div key={e.id} style={{ display: "flex", gap: 10, alignItems: "center", padding: "7px 0", borderTop: "1px solid #F5C2C7", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 12, color: GRAY3, minWidth: 64 }}>{hora(e.created_at)}</span>
+                  <span style={{ fontWeight: 800, minWidth: 110 }}>{e.pedido_codigo || e.codigo_leido}</span>
+                  <span style={{ background: DESPACHO_RESULTADOS[e.resultado]?.bg, color: DESPACHO_RESULTADOS[e.resultado]?.c, fontSize: 11.5, fontWeight: 800, padding: "2px 8px", borderRadius: 6 }}>{DESPACHO_RESULTADOS[e.resultado]?.t}</span>
+                  <span style={{ fontSize: 12.5, flex: 1, minWidth: 180 }}>{e.detalle}</span>
+                  {esHoy && <button onClick={() => anular(e)} title="Anular este escaneo" className="oft-btn-press" style={{ fontSize: 12, fontWeight: 700, cursor: "pointer", border: `1px solid ${GRAY2}`, background: "#fff", borderRadius: 6, padding: "3px 8px", display: "inline-flex", alignItems: "center", gap: 4 }}><Undo2 size={12} /> Quitar</button>}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {esHoy && (
+            <div style={{ marginBottom: 22 }}>
+              <button onClick={() => setVerPendientes(v => !v)} style={{ fontWeight: 900, fontSize: 16, cursor: "pointer", background: "none", border: "none", padding: 0, marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
+                {verPendientes ? <ChevronUp size={18} /> : <ChevronDown size={18} />} Faltan por escanear ({faltan.length})
+              </button>
+              {verPendientes && (faltan.length === 0
+                ? <div style={{ padding: 16, background: "#D4EDDA", color: "#155724", borderRadius: 10, fontWeight: 700, fontSize: 14 }}>{totalDia ? "No falta ningún pedido: todo lo que está listo para envío ya fue verificado." : "Hoy no hay pedidos «Listos para envío»."}</div>
+                : <div style={{ overflowX: "auto", border: `1px solid ${GRAY2}`, borderRadius: 12 }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13.5 }}>
+                    <thead><tr style={{ background: "#F7F7F7", textAlign: "left" }}>{["Pedido", "Cliente", "Enviar por", "Nota"].map(h => <th key={h} style={{ padding: "9px 12px", fontSize: 12, color: GRAY3 }}>{h}</th>)}</tr></thead>
+                    <tbody>
+                      {faltan.map(o => {
+                        const f = faltanCajas(o.v);
+                        return (
+                          <tr key={o.id} style={{ borderTop: `1px solid ${GRAY2}` }}>
+                            <td style={{ padding: "9px 12px", fontWeight: 800 }}>{o.codigo}</td>
+                            <td style={{ padding: "9px 12px" }}>{o.nombre_cliente || "—"}</td>
+                            <td style={{ padding: "9px 12px" }}>{o.empresa_envio_nombre || "—"}{o.sucursal_nombre ? <div style={{ fontSize: 12, color: GRAY3 }}>{o.sucursal_nombre}</div> : null}</td>
+                            <td style={{ padding: "9px 12px", fontSize: 12.5 }}>
+                              {f.length > 0 && <span style={{ background: "#FFF3CD", color: "#856404", fontWeight: 800, padding: "2px 8px", borderRadius: 6 }}>Faltan cajas: {f.join(", ")} de {o.v.total}</span>}
+                              {previos[o.id] && <span style={{ color: GRAY3 }}> Ya se escaneó el {fechaCorta(previos[o.id])} y sigue como «Listo para envío».</span>}
+                              {o.empaque_con_id && <span style={{ color: GRAY3 }}> Va en la misma caja que otro pedido.</span>}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>)}
+            </div>
+          )}
+
+          <div style={{ fontWeight: 900, fontSize: 16, marginBottom: 8 }}>{esHoy ? "Escaneos de hoy" : `Escaneos del ${dia.split("-").reverse().join("/")}`} ({escaneos.filter(e => !e.anulado_at).length})</div>
+          {escaneos.length === 0
+            ? <div style={{ padding: 16, color: GRAY3, fontSize: 14 }}>Todavía no hay escaneos {esHoy ? "hoy" : "ese día"}.</div>
+            : <div style={{ overflowX: "auto", border: `1px solid ${GRAY2}`, borderRadius: 12 }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
+                <thead><tr style={{ background: "#F7F7F7", textAlign: "left" }}>{["Hora", "Pedido", "Caja", "Resultado", "Escaneó", ""].map(h => <th key={h} style={{ padding: "8px 12px", fontSize: 12, color: GRAY3 }}>{h}</th>)}</tr></thead>
+                <tbody>
+                  {escaneos.map(e => {
+                    const r = DESPACHO_RESULTADOS[e.resultado] || { t: e.resultado, bg: "#eee", c: "#333" };
+                    return (
+                      <tr key={e.id} style={{ borderTop: `1px solid ${GRAY2}`, opacity: e.anulado_at ? 0.45 : 1, textDecoration: e.anulado_at ? "line-through" : "none" }}>
+                        <td style={{ padding: "8px 12px", whiteSpace: "nowrap" }}>{hora(e.created_at)}</td>
+                        <td style={{ padding: "8px 12px", fontWeight: 800 }}>{e.pedido_codigo || e.codigo_leido}</td>
+                        <td style={{ padding: "8px 12px" }}>{e.caja && e.cajas_total ? `${e.caja}/${e.cajas_total}` : "—"}</td>
+                        <td style={{ padding: "8px 12px" }}><span style={{ background: r.bg, color: r.c, fontSize: 11.5, fontWeight: 800, padding: "2px 8px", borderRadius: 6, textDecoration: "none", display: "inline-block" }}>{r.t}</span>{e.detalle && e.resultado === "ok" ? <span style={{ fontSize: 11.5, color: GRAY3 }}> {e.detalle}</span> : null}</td>
+                        <td style={{ padding: "8px 12px", color: GRAY3 }}>{e.escaneado_por_nombre || ""}</td>
+                        <td style={{ padding: "8px 12px", textAlign: "right" }}>
+                          {esHoy && !e.anulado_at && ["ok", "repetido"].includes(e.resultado) && <button onClick={() => anular(e)} title="Anular este escaneo" className="oft-btn-press" style={{ fontSize: 12, fontWeight: 700, cursor: "pointer", border: `1px solid ${GRAY2}`, background: "#fff", borderRadius: 6, padding: "3px 8px", display: "inline-flex", alignItems: "center", gap: 4 }}><Undo2 size={12} /> Quitar</button>}
+                          {e.anulado_at && <span style={{ fontSize: 11, textDecoration: "none" }}>anulado</span>}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>}
+        </>
+      )}
+    </div>
+  );
+}
+
 function AdminView() {
   const { products, setProducts, categories, setCategories, gruposCategorias, setGruposCategorias, banners, setBanners, popups, setPopups, empresas, setEmpresas, sucursales, setSucursales, localesRetiro, setLocalesRetiro, retiroLocalHabilitado, setRetiroLocalHabilitado, showToast, setView, setUser, user } = useApp();
   // Rol del usuario actual: 'admin' = módulo completo, 'operador' = acceso limitado.
@@ -3797,8 +12761,17 @@ function AdminView() {
   // compatibilidad, si es_admin es true y no tiene rol, se trata como admin completo.
   const esAdminCompleto = user?.rol === "admin" || (user?.es_admin && !user?.rol);
   const esOperador = user?.rol === "operador";
-  const [tab, setTab] = useState("dashboard");
-  const [orders, setOrders] = useState([]);
+  // Empacador (despachos): solo ve los pedidos pendientes y el módulo de Despacho. Nada de ventas, clientes, costos ni configuración.
+  const esEmpacador = user?.rol === "empacador";
+  const [tabSel, setTab] = useState(esEmpacador ? "orders" : "dashboard");
+  const tab = esEmpacador && !["orders", "despacho"].includes(tabSel) ? "orders" : tabSel;
+  const [, setCostosVer] = useState(0); // fuerza redibujar cuando cambian los costos privados (Finanzas)
+  useEffect(() => { if (esAdminCompleto) finCargarCostos().then(() => setCostosVer(v => v + 1)).catch(() => {}); }, [esAdminCompleto]);
+  // "created_at" de los pedidos se guarda en la base como UTC pero SIN la "Z" al final, y el navegador lo leía
+  // como hora local de Panamá (5 horas más tarde de lo real). Resultado: un pedido hecho a las 9:15 pm del lunes
+  // se contaba en el Dashboard como del martes. Aquí se le agrega la "Z" UNA sola vez, para todo el panel.
+  const [ordersCrudo, setOrders] = useState([]);
+  const orders = useMemo(() => ordersCrudo.map(o => (typeof o.created_at === "string" && !/Z$|[+-]\d\d:\d\d$/.test(o.created_at)) ? { ...o, created_at: o.created_at.replace(" ", "T") + "Z" } : o), [ordersCrudo]);
   const [users, setUsers] = useState([]);
   const [loadingData, setLoadingData] = useState(true);
   const [showProdForm, setShowProdForm] = useState(false);
@@ -3836,6 +12809,7 @@ function AdminView() {
   const [bulkEdit, setBulkEdit] = useState(emptyBulkEdit);
   const [shippingLabel, setShippingLabel] = useState(null); // pedido para la guía de envío
   const [pedidoAEliminar, setPedidoAEliminar] = useState(null); // pedido pendiente de eliminar (confirmación)
+  const [pedidoARetornar, setPedidoARetornar] = useState(null); // pedido que se va a retornar (devuelve mercancía a Odoo)
   const eliminandoRef = useRef(false); // candado sincrónico contra doble clic al eliminar
   const [cotizacionAEditar, setCotizacionAEditar] = useState(null); // cotización que se está editando
   const [cotizacionImagen, setCotizacionImagen] = useState(null); // cotización a la que se le está generando la imagen
@@ -3859,6 +12833,7 @@ function AdminView() {
   const [reporteHasta, setReporteHasta] = useState(() => fechaPanama());
   const [reporteFilas, setReporteFilas] = useState(null); // null = todavía no generado
   const [reporteBusy, setReporteBusy] = useState(false);
+  const [repGenId, setRepGenId] = useState(0); // sube cada vez que se pulsa "Generar reporte" (recarga el reporte conciliado con Odoo)
   const [reportePorOperador, setReportePorOperador] = useState(null); // null = todavía no generado
   const [reporteOperadorBusy, setReporteOperadorBusy] = useState(false);
   const [comisionPctReporte, setComisionPctReporte] = useState(1);
@@ -3877,11 +12852,48 @@ function AdminView() {
   const [descuentos, setDescuentos] = useState([]); // lista de códigos de descuento
   const [descForm, setDescForm] = useState(null); // formulario crear/editar descuento o null
   const [guardandoDesc, setGuardandoDesc] = useState(false);
+  const [tarjetaCodigo, setTarjetaCodigo] = useState(null); // descuento para el que se arma la imagen/PDF
+  const [sugCodigos, setSugCodigos] = useState([]); // códigos sugeridos que aún no existen
+  const [semillaSug, setSemillaSug] = useState(0);
+  // Sugiere códigos que NO existen todavía (sin importar mayúsculas), para no duplicar
+  useEffect(() => {
+    if (!descForm || descForm.id) { setSugCodigos([]); return; }
+    const usados = new Set(descuentos.map(x => String(x.codigo || "").toUpperCase()));
+    const L = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const rnd = (n) => Array.from({ length: n }, () => L[Math.floor(Math.random() * L.length)]).join("");
+    const mes = ["ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC"][new Date().getMonth()];
+    const out = [];
+    const add = (c) => { c = c.toUpperCase(); if (!usados.has(c) && !out.includes(c)) out.push(c); };
+    if (descForm.tipo_valor === "monto") {
+      for (let i = 0; i < 30 && out.length < 4; i++) add("NC-" + rnd(6));
+    } else {
+      const pc = Math.round(Number(descForm.porcentaje) || 0);
+      if (pc > 0) { add("OFERTODO" + pc); add(mes + pc); add("PROMO" + pc); }
+      for (let i = 0; i < 30 && out.length < 4; i++) add("OFT" + (pc > 0 ? pc : "") + "-" + rnd(4));
+    }
+    setSugCodigos(out.slice(0, 4));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [descForm && !descForm.id, descForm && descForm.tipo_valor, descForm && descForm.porcentaje, descuentos.length, semillaSug]);
   const [descProductosOpen, setDescProductosOpen] = useState(false); // selector de productos en el form
   const [busquedaCotizacion, setBusquedaCotizacion] = useState(""); // buscar cotización por nombre de cliente
+  const [filtroAbonoCot, setFiltroAbonoCot] = useState("todas"); // todas | parcial | pagado | sin
+  const [abonosMap, setAbonosMap] = useState({}); // { pedido_id: total abonado (sin anulados) }
+  const cargarAbonosMap = async () => {
+    try {
+      const r = await sb.get("reserva_abonos", "?anulado=eq.false&select=pedido_id,monto&limit=5000");
+      const m = {};
+      (Array.isArray(r) ? r : []).forEach(a => { m[a.pedido_id] = (m[a.pedido_id] || 0) + Number(a.monto || 0); });
+      setAbonosMap(m);
+    } catch (e) { /* si falla, el filtro simplemente no muestra abonos; nada más se afecta */ }
+  };
+  useEffect(() => { cargarAbonosMap(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // ── RETORNOS ──
   const [retornos, setRetornos] = useState([]);
   const [proveedores, setProveedores] = useState([]); // proveedores externos (productos que no son propios)
+  // Reparto de compras de Odoo por proveedor/producto (solo dueño). Si falla, la pestaña funciona igual que antes.
+  const [repartoProv, setRepartoProv] = useState(null);
+  const cargarRepartoProv = async () => { try { setRepartoProv(await finRpc("prov_reparto", {})); } catch (_e) { setRepartoProv(null); } };
+  useEffect(() => { if (tab === "proveedores" && esAdminCompleto) cargarRepartoProv(); }, [tab]);
   const [flexpackGrupos, setFlexpackGrupos] = useState([]); // grupos de Flex Pack (precio compartido x3/x6)
   const [grupoFlexpackForm, setGrupoFlexpackForm] = useState(null); // null | {} (crear) | {id,...} (editar)
   const [grupoFlexpackAEliminar, setGrupoFlexpackAEliminar] = useState(null); // grupo a eliminar (confirmación)
@@ -3890,9 +12902,40 @@ function AdminView() {
   const [busquedaRetorno, setBusquedaRetorno] = useState("");
   const [eliminando, setEliminando] = useState(false);
   // Filtro de ventas por periodo en el dashboard
-  const [rangoVentas, setRangoVentas] = useState("todo"); // dia | semana | mes | anio | todo | personalizado | rango
+  const [rangoVentas, setRangoVentas] = useState("mes"); // dia | semana | mes | anio | todo | personalizado | rango
   const [filtroMetodo, setFiltroMetodo] = useState("todos"); // "todos" | "yappy" | "tarjeta" | "transferencia" | "sin" -- filtra la pestaña Pedidos por cómo se pagó
   const [busquedaPedidos, setBusquedaPedidos] = useState(""); // busca por # de pedido o nombre de cliente, en la pestaña Pedidos
+  const [riesgosPedidos, setRiesgosPedidos] = useState({}); // riesgo antifraude por pedido (pedido_id -> fila)
+  const cargarRiesgos = async () => {
+    try {
+      const rs = await sb.get("pedidos_riesgo", "?select=pedido_id,nivel,puntaje,revision_estado,contracargo&order=created_at.desc&limit=500");
+      const m = {}; (rs || []).forEach(r => { m[r.pedido_id] = r; });
+      setRiesgosPedidos(m);
+    } catch (e) { /* si falla, simplemente no se muestran las insignias */ }
+  };
+  useEffect(() => { cargarRiesgos(); }, []);
+  useRefrescoPeriodico(cargarRiesgos, 60000);
+  const fraudePend = Object.values(riesgosPedidos).filter(r => r.revision_estado === "pendiente").length;
+  // Cambios de sucursal de envío (bitácora): para marcar los pedidos cuyo envío se cambió y para el modal de cambio
+  const [cambiarEnvio, setCambiarEnvio] = useState(null); // pedido al que se le va a cambiar el envío
+  const [cambiosEnvio, setCambiosEnvio] = useState([]);
+  const cargarCambiosEnvio = async () => {
+    try {
+      const rs = await sb.get("pedido_cambios_envio", "?select=id,pedido_id,created_at,de_empresa,de_sucursal,a_empresa,a_sucursal,motivo,hecho_por_nombre&order=created_at.desc&limit=1000");
+      setCambiosEnvio(rs || []);
+    } catch (e) { /* si falla, solo no se ven las insignias */ }
+  };
+  useEffect(() => { cargarCambiosEnvio(); }, []);
+  useRefrescoPeriodico(cargarCambiosEnvio, 120000);
+  const cambiosDe = (pedidoId) => cambiosEnvio.filter(c => c.pedido_id === pedidoId);
+  const puedeCambiarEnvio = (o) => !esEmpacador && o.tipo !== "cotizacion" && !o.retiro_local && !!o.sucursal_id; // solo pedidos que van a una sucursal
+  // Pedidos MANUALES (los crea el equipo): se puede pasar de retiro en el local a envío y cambiar quién recibe/retira
+  const [pasarAEnvio, setPasarAEnvio] = useState(null);
+  const [cambiarDest, setCambiarDest] = useState(null);
+  const esManualEditable = (o) => !!o.creado_por_admin && o.tipo !== "cotizacion" && Number(o.estado) < 3;
+  const puedePasarAEnvio = (o) => !esEmpacador && esManualEditable(o) && !!o.retiro_local;
+  const puedeCambiarDest = (o) => !esEmpacador && esManualEditable(o);
+  const fusionarPedido = (act) => setOrders(prev => prev.map(o => o.id === act.id ? { ...o, ...act } : o));
   const [soloSinImprimir, setSoloSinImprimir] = useState(false); // filtro rápido: solo pedidos con la guía pendiente de imprimir
   const [fechaPersonalizada, setFechaPersonalizada] = useState(null); // Date seleccionada en el calendario
   const [mostrarCalendario, setMostrarCalendario] = useState(false);
@@ -3906,10 +12949,17 @@ function AdminView() {
     const load = async () => {
       setLoadingData(true);
       try {
-        const [ordersData, usersData] = await Promise.all([
-          sb.get("pedidos", "?order=created_at.desc"),
+        // Antes se pedían los productos de CADA pedido por separado (unas 800 peticiones a la vez cada vez que
+        // se abría el panel: la base se saturaba y todo se ponía lento). Ahora los pedidos llegan YA con sus
+        // productos en una sola petición. Si por algo esa petición falla, se usa el método de antes como respaldo.
+        const pedidosConItems = sb.getTodo("pedidos", "?select=*,pedido_items(*)&order=created_at.desc&pedido_items.order=id.asc")
+          .then(filas => filas.map(({ pedido_items, ...resto }) => ({ ...resto, items: pedido_items || [] })))
+          .catch(() => null);
+        const [pedidosEmbebidos, usersData] = await Promise.all([
+          pedidosConItems,
           sb.get("usuarios", "?order=created_at.desc").catch(() => []),
         ]);
+        const ordersData = pedidosEmbebidos || await sb.get("pedidos", "?order=created_at.desc");
         // Cargar descuentos (si la tabla existe)
         sb.get("descuentos", "?order=created_at.desc").then(d => setDescuentos(d || [])).catch(() => {});
         // Cargar retornos
@@ -3919,10 +12969,18 @@ function AdminView() {
         // Cargar grupos de Flex Pack
         sb.get("flexpack_grupos", "?order=nombre.asc").then(d => setFlexpackGrupos(d || [])).catch(() => {});
         // Cargar items de cada pedido para estadísticas de mejores productos
-        const ordersWithItems = await Promise.all(ordersData.map(async o => {
-          const items = await sb.get("pedido_items", `?pedido_id=eq.${o.id}`).catch(() => []);
-          return { ...o, items };
-        }));
+        // (si ya vinieron con sus productos no se pide nada más; solo en el respaldo se piden de 25 en 25, no todos juntos)
+        let ordersWithItems = ordersData;
+        if (!pedidosEmbebidos) {
+          ordersWithItems = [];
+          for (let i = 0; i < ordersData.length; i += 25) {
+            const lote = await Promise.all(ordersData.slice(i, i + 25).map(async o => {
+              const items = await sb.get("pedido_items", `?pedido_id=eq.${o.id}`).catch(() => []);
+              return { ...o, items };
+            }));
+            ordersWithItems.push(...lote);
+          }
+        }
         setOrders(ordersWithItems);
         setUsers(usersData);
       } catch(e) { console.error(e); }
@@ -3973,6 +13031,25 @@ function AdminView() {
     }, 500);
   };
   useEffect(() => () => { clearTimeout(timerItemsRef.current); }, []);
+
+  // Antes de abrir una guía, una imagen de factura/cotización, la edición de una cotización o de convertirla en pedido,
+  // se vuelve a leer ESE pedido (datos + productos) directo de la base de datos. Así nunca se imprime ni se envía a Odoo
+  // una copia vieja que haya quedado en pantalla (por ejemplo, la cotización original antes de editarla).
+  // Si no se puede leer, se sigue con lo que ya estaba en pantalla.
+  const pedidoFresco = async (o) => {
+    if (!o?.id) return o;
+    try {
+      const [filas, items] = await Promise.all([
+        sb.get("pedidos", `?id=eq.${o.id}`),
+        sb.get("pedido_items", `?pedido_id=eq.${o.id}&order=id.asc`),
+      ]);
+      const fila = Array.isArray(filas) ? filas[0] : null;
+      if (!fila || !Array.isArray(items) || (items.length === 0 && (o.items || []).length > 0)) return o;
+      setOrders(prev => prev.map(x => x.id === o.id ? { ...x, ...fila, items } : x));
+      return { ...o, ...fila, items };
+    } catch (_) { return o; }
+  };
+  const abrirConDatosFrescos = async (setter, o) => { setter(await pedidoFresco(o)); };
 
   const traerPedidoConItems = async (fila) => {
     const items = await sb.get("pedido_items", `?pedido_id=eq.${fila.id}`).catch(() => []);
@@ -4091,12 +13168,26 @@ function AdminView() {
     } catch (_) { /* no es crítico, se reintenta solo */ }
     reconciliandoRef.current = false;
   };
-  useRefrescoPeriodico(reconciliar, 15000, vivoActivo);
+  // (cada 30 s: el "en vivo" ya avisa al instante; esto es solo un respaldo y cada vuelta baja todos los pedidos y clientes)
+  useRefrescoPeriodico(reconciliar, 30000, vivoActivo);
 
   // ── SEPARAR PEDIDOS REALES DE COTIZACIONES ─────────────────────
   // Las cotizaciones NO cuentan como ventas ni en métricas.
   // Los pedidos SIN PAGAR (pagado === false) tampoco cuentan como ventas (esperan el pago de Yappy).
   const cotizaciones = orders.filter(o => o.tipo === "cotizacion");
+  // Pedidos que se empacan juntos: cada uno muestra con cuáles comparte caja
+  const codigosMismaCaja = (() => {
+    const porId = new Map(); const hijos = {};
+    orders.forEach(x => { porId.set(x.id, x); if (x.empaque_con_id) (hijos[x.empaque_con_id] = hijos[x.empaque_con_id] || []).push(x); });
+    return (o) => {
+      if (!o.empaque_con_id && !hijos[o.id]) return [];
+      const principal = o.empaque_con_id || o.id;
+      const lista = [];
+      if (o.empaque_con_id) { const pr = porId.get(o.empaque_con_id); if (pr) lista.push(pr.codigo); }
+      (hijos[principal] || []).forEach(x => { if (x.id !== o.id) lista.push(x.codigo); });
+      return lista;
+    };
+  })();
   const pedidosRealesTodos = orders.filter(o => o.tipo !== "cotizacion" && o.pagado !== false);
 
   // ── FILTRO POR PERIODO ─────────────────────────────────────────
@@ -4106,8 +13197,8 @@ function AdminView() {
     if (rangoVentas === "todo") return true;
     if (rangoVentas === "dia") return f.toDateString() === hoy.toDateString();
     if (rangoVentas === "semana") {
-      const hace7 = new Date(); hace7.setDate(hoy.getDate() - 7);
-      return f >= hace7;
+      const desde7 = new Date(); desde7.setHours(0, 0, 0, 0); desde7.setDate(desde7.getDate() - 6); // últimos 7 días contando hoy
+      return f >= desde7;
     }
     if (rangoVentas === "mes") return f.getMonth() === hoy.getMonth() && f.getFullYear() === hoy.getFullYear();
     if (rangoVentas === "anio") return f.getFullYear() === hoy.getFullYear();
@@ -4119,7 +13210,21 @@ function AdminView() {
     }
     return true;
   };
-  const pedidosReales = pedidosRealesTodos.filter(o => enRango(o.created_at));
+  // Mismo periodo que enRango, pero como fechas "AAAA-MM-DD" (hora de Panamá) para pedirle datos a la base
+  const rangoFechasDash = (() => {
+    const hoyStr = fechaPanama();
+    const sumaDias = (str, n) => { const d = new Date(str + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+    const aStr = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? null : fechaPanama(d); };
+    if (rangoVentas === "dia") return [hoyStr, hoyStr];
+    if (rangoVentas === "semana") return [sumaDias(hoyStr, -6), hoyStr]; // últimos 7 días contando hoy
+    if (rangoVentas === "mes") return [hoyStr.slice(0, 8) + "01", hoyStr];
+    if (rangoVentas === "anio") return [hoyStr.slice(0, 5) + "01-01", hoyStr];
+    if (rangoVentas === "personalizado" && fechaPersonalizada) { const f = aStr(fechaPersonalizada); if (f) return [f, f]; }
+    if (rangoVentas === "rango" && rangoInicio && rangoFin) { const a = aStr(rangoInicio), b = aStr(rangoFin); if (a && b) return [a, b]; }
+    return ["2000-01-01", hoyStr]; // "todo"
+  })();
+  // El empacador ve todo lo pendiente (sin importar la fecha); el resto del equipo ve el período elegido.
+  const pedidosReales = esEmpacador ? pedidosRealesTodos.filter(o => o.estado < 3) : pedidosRealesTodos.filter(o => enRango(o.created_at));
   // Filtra por # de pedido o nombre de cliente -- solo afecta la lista de la pestaña
   // "Pedidos", no los números del Dashboard ni del Reporte de Ventas
   const pedidosFiltrados = pedidosReales.filter(o => {
@@ -4132,8 +13237,131 @@ function AdminView() {
   const fmtCorta = (d) => new Date(d).toLocaleDateString("es-PA", { day: "2-digit", month: "short" });
   const etiquetaRango = { dia: "Hoy", semana: "Última semana", mes: "Este mes", anio: "Este año", todo: "Todo el tiempo", personalizado: fechaPersonalizada ? new Date(fechaPersonalizada).toLocaleDateString("es-PA", { day: "2-digit", month: "long", year: "numeric" }) : "Fecha específica", rango: (rangoInicio && rangoFin) ? `${fmtCorta(rangoInicio)} → ${fmtCorta(rangoFin)}` : "Rango de fechas" }[rangoVentas];
 
+  // Selector de periodo UNICO: se usa en el Dashboard y en Métricas, comparten el mismo estado
+  const renderFiltroPeriodo = () => (
+    <div style={{ marginBottom: 22 }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        {[["dia","Día"],["semana","Semana"],["mes","Mes"],["anio","Año"],["todo","Todo"]].map(([k,l]) => (
+          <button key={k} onClick={() => { setRangoVentas(k); setMostrarCalendario(false); }} className="oft-btn-press"
+            style={{ padding: "8px 16px", borderRadius: 20, border: `2px solid ${rangoVentas === k ? RED : GRAY2}`, background: rangoVentas === k ? RED : WHITE, color: rangoVentas === k ? WHITE : BLACK, fontWeight: 700, fontSize: 13, cursor: "pointer" }}>
+            {l}
+          </button>
+        ))}
+        <button onClick={() => setMostrarCalendario(v => !v)} className="oft-btn-press"
+          style={{ padding: "8px 14px", borderRadius: 20, border: `2px solid ${(rangoVentas === "personalizado" || rangoVentas === "rango") ? RED : GRAY2}`, background: (rangoVentas === "personalizado" || rangoVentas === "rango") ? RED : WHITE, color: (rangoVentas === "personalizado" || rangoVentas === "rango") ? WHITE : BLACK, fontWeight: 700, fontSize: 13, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <CalendarIcon size={15} /> {rangoVentas === "personalizado" && fechaPersonalizada ? new Date(fechaPersonalizada).toLocaleDateString("es-PA", { day: "2-digit", month: "short" }) : rangoVentas === "rango" && rangoInicio && rangoFin ? `${fmtCorta(rangoInicio)}–${fmtCorta(rangoFin)}` : "Fecha"}
+        </button>
+        <span style={{ fontSize: 13, color: GRAY3, marginLeft: 4 }}>· Mostrando: <strong style={{ color: BLACK }}>{etiquetaRango}</strong></span>
+      </div>
+
+      {/* CALENDARIO ANIMADO */}
+      {mostrarCalendario && (
+        <div className="oft-cal-pop" style={{ marginTop: 12, background: WHITE, border: `2px solid ${GRAY2}`, borderRadius: 16, padding: 16, maxWidth: 320, boxShadow: "0 12px 32px rgba(0,0,0,0.12)" }}>
+          {/* Modo: un día o rango */}
+          <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
+            {[["dia","Un día"],["rango","Rango (X → Y)"]].map(([k,l]) => (
+              <button key={k} onClick={() => { setModoCalendario(k); setRangoInicio(null); setRangoFin(null); }} className="oft-btn-press"
+                style={{ flex: 1, padding: "7px 4px", borderRadius: 8, border: `2px solid ${modoCalendario === k ? RED : GRAY2}`, background: modoCalendario === k ? RED : WHITE, color: modoCalendario === k ? WHITE : BLACK, fontWeight: 700, fontSize: 12, cursor: "pointer" }}>
+                {l}
+              </button>
+            ))}
+          </div>
+          {modoCalendario === "rango" && (
+            <div style={{ fontSize: 12, color: GRAY3, marginBottom: 10, textAlign: "center" }}>
+              {!rangoInicio ? "Toca el día de inicio" : !rangoFin ? "Ahora toca el día final" : `${fmtCorta(rangoInicio)} → ${fmtCorta(rangoFin)}`}
+            </div>
+          )}
+          {/* Cabecera del mes */}
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+            <button onClick={() => setMesCalendario(new Date(mesCalendario.getFullYear(), mesCalendario.getMonth() - 1, 1))} className="oft-btn-press" style={{ background: GRAY, border: "none", borderRadius: 8, width: 32, height: 32, cursor: "pointer", fontSize: 16, fontWeight: 800, color: RED }}>‹</button>
+            <div style={{ fontWeight: 800, fontSize: 15, textTransform: "capitalize" }}>{mesCalendario.toLocaleDateString("es-PA", { month: "long", year: "numeric" })}</div>
+            <button onClick={() => setMesCalendario(new Date(mesCalendario.getFullYear(), mesCalendario.getMonth() + 1, 1))} className="oft-btn-press" style={{ background: GRAY, border: "none", borderRadius: 8, width: 32, height: 32, cursor: "pointer", fontSize: 16, fontWeight: 800, color: RED }}>›</button>
+          </div>
+          {/* Días de la semana */}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 2, marginBottom: 4 }}>
+            {["D","L","M","M","J","V","S"].map((d, i) => <div key={i} style={{ textAlign: "center", fontSize: 11, fontWeight: 700, color: GRAY3, padding: "4px 0" }}>{d}</div>)}
+          </div>
+          {/* Días del mes */}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 2 }}>
+            {(() => {
+              const y = mesCalendario.getFullYear(), m = mesCalendario.getMonth();
+              const primerDia = new Date(y, m, 1).getDay();
+              const diasMes = new Date(y, m + 1, 0).getDate();
+              const celdas = [];
+              for (let i = 0; i < primerDia; i++) celdas.push(<div key={"e"+i} />);
+              for (let d = 1; d <= diasMes; d++) {
+                const fecha = new Date(y, m, d);
+                const esHoy = fecha.toDateString() === new Date().toDateString();
+                const selDia = fechaPersonalizada && new Date(fechaPersonalizada).toDateString() === fecha.toDateString();
+                // Resaltado para modo rango
+                const esInicio = rangoInicio && new Date(rangoInicio).toDateString() === fecha.toDateString();
+                const esFin = rangoFin && new Date(rangoFin).toDateString() === fecha.toDateString();
+                const dentroRango = rangoInicio && rangoFin && fecha >= new Date(new Date(rangoInicio).setHours(0,0,0,0)) && fecha <= new Date(new Date(rangoFin).setHours(23,59,59,999));
+                const sel = modoCalendario === "dia" ? selDia : (esInicio || esFin);
+                const tienePedidos = pedidosRealesTodos.some(o => new Date(o.created_at).toDateString() === fecha.toDateString());
+                const clickDia = () => {
+                  if (modoCalendario === "dia") {
+                    setFechaPersonalizada(fecha); setRangoVentas("personalizado"); setMostrarCalendario(false);
+                  } else {
+                    // Modo rango: primer clic = inicio, segundo = fin
+                    if (!rangoInicio || (rangoInicio && rangoFin)) {
+                      setRangoInicio(fecha); setRangoFin(null);
+                    } else {
+                      // segundo clic: ordena por si elige al revés
+                      if (fecha < new Date(rangoInicio)) { setRangoFin(new Date(rangoInicio)); setRangoInicio(fecha); }
+                      else { setRangoFin(fecha); }
+                      setRangoVentas("rango");
+                    }
+                  }
+                };
+                celdas.push(
+                  <button key={d} onClick={clickDia} className="oft-cal-day oft-btn-press"
+                    style={{ aspectRatio: "1", border: "none", borderRadius: 8, cursor: "pointer", fontSize: 13, fontWeight: sel || esHoy ? 800 : 600, background: sel ? RED : dentroRango ? "#FFD9DB" : esHoy ? "#FFE5E6" : "transparent", color: sel ? WHITE : BLACK, position: "relative" }}>
+                    {d}
+                    {tienePedidos && !sel && <span style={{ position: "absolute", bottom: 3, left: "50%", transform: "translateX(-50%)", width: 4, height: 4, borderRadius: "50%", background: RED }} />}
+                  </button>
+                );
+              }
+              return celdas;
+            })()}
+          </div>
+          {/* Botón aplicar rango */}
+          {modoCalendario === "rango" && rangoInicio && rangoFin && (
+            <button onClick={() => setMostrarCalendario(false)} className="oft-btn-press" style={{ ...S.btnRed, width: "100%", justifyContent: "center", marginTop: 12, padding: 10, fontSize: 13 }}>
+              Aplicar {fmtCorta(rangoInicio)} → {fmtCorta(rangoFin)}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+  const isoLocal = (d) => { const x = new Date(d); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`; };
+  const rangoMetricasISO = (() => {
+    const hoyP = fechaPanama();
+    const [aa, mm] = hoyP.split("-");
+    if (rangoVentas === "dia") return [hoyP, hoyP];
+    if (rangoVentas === "semana") return [sumarDiasISO(hoyP, -6), hoyP]; // últimos 7 días contando hoy (igual que un rango de 7 días)
+    if (rangoVentas === "mes") return [`${aa}-${mm}-01`, hoyP];
+    if (rangoVentas === "anio") return [`${aa}-01-01`, hoyP];
+    if (rangoVentas === "personalizado" && fechaPersonalizada) { const d = isoLocal(fechaPersonalizada); return [d, d]; }
+    if (rangoVentas === "rango" && rangoInicio && rangoFin) return [isoLocal(rangoInicio), isoLocal(rangoFin)];
+    // "Todo" = desde el principio del negocio. La tienda física (Odoo) tiene ventas desde nov-2025 y
+    // la contabilidad desde oct-2025, así que "Todo" arranca el 1-oct-2025 (antes arrancaba el 1-jun-2026
+    // y dejaba fuera ~$84,700 de ventas de la tienda, por eso "Todo" daba MENOS que "Año").
+    return ["2025-10-01", hoyP];
+  })();
+
+  // La tienda física tiene historial desde nov-2025 (antes que la web): "todo el tiempo" arranca allí
+  const rangoTiendaISO = rangoVentas === "todo" ? ["2025-11-01", fechaPanama()] : rangoMetricasISO;
+
   // ── MÉTRICAS (solo pedidos reales) ─────────────────────────────
-  const ingresoTotal = pedidosReales.reduce((s, o) => s + Number(o.total || 0), 0);
+  // Ingresos = lo vendido en pedidos MENOS lo reembolsado por retornos de mercancía (aprobados) en el periodo,
+  // igual que el desglose de ventas y Finanzas. El ticket promedio sigue usando lo vendido en pedidos.
+  const ingresoBruto = pedidosReales.reduce((s, o) => s + Number(o.total || 0), 0);
+  const reembolsosPeriodo = retornos
+    .filter(r => (r.estado === "reembolsado" || r.estado === "aprobado") && enRango(r.created_at))
+    .reduce((s, r) => s + Number(r.monto_reembolso || 0), 0);
+  const ingresoTotal = ingresoBruto - reembolsosPeriodo;
   const ordenesTotal = pedidosReales.length;
   const clientesTotal = users.length;
   const balance = pedidosReales.filter(o => o.estado === 3).reduce((s, o) => s + Number(o.total || 0), 0); // entregados = cobrado
@@ -4163,7 +13391,7 @@ function AdminView() {
   })();
 
   // ── AVERAGE ORDER VALUE OVER TIME (valor + serie para gráfica) ──
-  const aovActual = ordenesTotal > 0 ? ingresoTotal / ordenesTotal : 0;
+  const aovActual = ordenesTotal > 0 ? ingresoBruto / ordenesTotal : 0;
   const aovPorFecha = (() => {
     const map = {};
     pedidosReales.forEach(o => {
@@ -4229,11 +13457,11 @@ function AdminView() {
       // (para no diluir la velocidad de algo que apenas lleva unos días a la venta).
       const diasVentana = Math.min(VENTANA_VELOCIDAD_DIAS, diasDesdeInicio);
       const velocidadDiaria = m.cantidadReciente / diasVentana; // unidades vendidas por día, RECIENTE
-      const costoUnit = Number(prod.costo || 0);
+      const costoUnit = costoProducto(prod);
       const margen = costoUnit > 0 ? m.ingreso - (costoUnit * m.cantidad) : null; // null = sin dato de costo
       // Stock actual (si está sincronizado con Odoo)
       const tieneStock = !!prod.stock_actualizado_at;
-      const stockActual = tieneStock ? Number(prod.stock || 0) : null;
+      const stockActual = tieneStock ? Math.max(0, Number(prod.stock || 0) - Math.min(Number(prod.piezas_muestra) || 0, Math.max(0, Number(prod.stock || 0)))) : null; // sin las piezas de muestra abierta
       // Días hasta agotar stock, según velocidad de venta reciente
       const diasHastaAgotar = (tieneStock && velocidadDiaria > 0) ? Math.floor(stockActual / velocidadDiaria) : null;
       // Sugerencia de compra: cubrir ventas del lead time + un colchón de seguridad (otro lead time)
@@ -4347,7 +13575,11 @@ function AdminView() {
         const ok = confirm(`Estado actualizado a "${estadosDe(order)[newStatus]}".\n\n¿Notificar al cliente por WhatsApp?`);
         if (ok) notifyWhatsApp({ ...order, estado: newStatus }, newStatus);
       }
-    } catch(e) { alert("Error al actualizar estado"); }
+    } catch(e) {
+      const m = String((e && e.message) || "");
+      if (/revisi(ó|\\u00f3|o)n de riesgo|pesta(ñ|n)a Fraude/i.test(m)) alert("Este pedido está retenido por riesgo de fraude con tarjeta.\n\nVerifícalo con el cliente y apruébalo en la pestaña «Fraude» antes de avanzarlo.");
+      else alert("Error al actualizar estado");
+    }
   };
 
   // Guarda (opcionalmente) quién está autorizado a recoger un pedido de retiro en local
@@ -4386,8 +13618,8 @@ function AdminView() {
       for (const id of Object.keys(porProducto)) {
         const p = products.find(x => String(x.id) === String(id));
         if (!p || !p.stock_actualizado_at) continue;
-        const libres = Math.max(0, Number(p.stock || 0) - (Number(p.piezas_reservadas) || 0));
-        if (porProducto[id] > libres) conflictos.push(`• ${p.nombre}: la cotización lleva ${porProducto[id]} y solo hay ${libres} sin reservar`);
+        const libres = Math.max(0, stockParaReservar(p) - (Number(p.piezas_reservadas) || 0)); // stock + lo que viene en camino
+        if (porProducto[id] > libres) conflictos.push(`• ${p.nombre}: la cotización lleva ${porProducto[id]} y solo hay ${libres} sin reservar${Number(p.piezas_por_llegar) > 0 ? ` (contando ${Number(p.piezas_por_llegar)} por llegar)` : ""}`);
       }
       if (conflictos.length) { alert("No se puede reservar -- no hay suficientes piezas libres:\n\n" + conflictos.join("\n")); return; }
       if (!confirm(`¿Reservar las piezas de ${cot.codigo}?\n\nNadie más podrá venderlas (ni en la web ni en pedidos manuales) hasta que la liberes o la conviertas en pedido.`)) return;
@@ -4406,7 +13638,21 @@ function AdminView() {
     if (convirtiendoRef.current.has(cot.id)) return;
     convirtiendoRef.current.add(cot.id);
     try {
-      const ok = confirm(`¿Convertir la cotización ${cot.codigo} en un pedido real?\n\nSe registrará como venta de HOY y aparecerá en Pedidos.`);
+      // Lo que se manda a Odoo y lo que se imprime sale de la versión MÁS RECIENTE guardada (con las ediciones), no de la copia en pantalla
+      cot = await pedidoFresco(cot);
+      // Si el cliente ya abonó algo, el aviso lo dice (cuánto pagó y cuánto debe todavía)
+      let avisoAbonos = "";
+      try {
+        const ab = await sb.get("reserva_abonos", `?pedido_id=eq.${cot.id}&anulado=eq.false&select=monto`);
+        const abonado = Math.round((Array.isArray(ab) ? ab : []).reduce((s, a) => s + Number(a.monto || 0), 0) * 100) / 100;
+        if (abonado > 0) {
+          const debe = Math.round((Number(cot.total || 0) - abonado) * 100) / 100;
+          avisoAbonos = debe > 0.004
+            ? `\n\n⚠️ Este cliente abonó ${usd2(abonado)} y todavía debe ${usd2(debe)}.`
+            : `\n\n✓ Este cliente ya pagó el total (${usd2(abonado)}).`;
+        }
+      } catch (e) { /* si no se pudieron leer los abonos, la conversión sigue normal */ }
+      const ok = confirm(`¿Convertir la cotización ${cot.codigo} en un pedido real?\n\nSe registrará como venta de HOY y aparecerá en Pedidos.${avisoAbonos}`);
       if (!ok) return;
       setConvirtiendoId(cot.id);
       // La lista que se ve en pantalla puede estar desactualizada (otro celular, otra pestaña u
@@ -4590,20 +13836,30 @@ function AdminView() {
   const abrirNuevoDescuento = () => setDescForm({
     id: null, codigo: "", tipo_aplicacion: "tienda", porcentaje: "10",
     productos_ids: [], activo: true,
+    tipo_valor: "porcentaje", monto: "", un_solo_uso: false, nota: "", // tipo_valor: "porcentaje" | "monto" ($ fijo, ej. nota de crédito)
   });
   const guardarDescuento = async () => {
     const f = descForm;
     if (!f.codigo.trim()) { showToast("Escribe un código (ej: VERANO10)"); return; }
+    if (descuentos.some(x => x.id !== f.id && String(x.codigo || "").toUpperCase() === f.codigo.trim().toUpperCase())) { showToast("Ya existe un descuento con ese código. Elige otro o usa una sugerencia."); return; }
+    const esMonto = f.tipo_valor === "monto";
     const pct = Number(f.porcentaje);
-    if (!pct || pct <= 0 || pct > 100) { showToast("El porcentaje debe ser entre 1 y 100"); return; }
-    if (f.tipo_aplicacion === "productos" && (!f.productos_ids || f.productos_ids.length === 0)) { showToast("Elige al menos un producto"); return; }
+    const monto = Math.round(Number(f.monto) * 100) / 100;
+    if (esMonto) {
+      if (!monto || monto <= 0) { showToast("Escribe el monto en dólares (ej: 25)"); return; }
+    } else if (!pct || pct <= 0 || pct > 100) { showToast("El porcentaje debe ser entre 1 y 100"); return; }
+    if (!esMonto && f.tipo_aplicacion === "productos" && (!f.productos_ids || f.productos_ids.length === 0)) { showToast("Elige al menos un producto"); return; }
     setGuardandoDesc(true);
     try {
       const datos = {
         codigo: f.codigo.trim().toUpperCase(),
-        tipo_aplicacion: f.tipo_aplicacion, // "tienda" | "productos"
-        porcentaje: pct,
-        productos_ids: f.tipo_aplicacion === "productos" ? f.productos_ids : [],
+        // Un código por monto siempre aplica al total del pedido (no a productos sueltos)
+        tipo_aplicacion: esMonto ? "tienda" : f.tipo_aplicacion, // "tienda" | "productos"
+        porcentaje: esMonto ? null : pct,
+        monto: esMonto ? monto : null,
+        productos_ids: (!esMonto && f.tipo_aplicacion === "productos") ? f.productos_ids : [],
+        usos_max: f.un_solo_uso ? 1 : null,
+        nota: (f.nota || "").trim() || null,
         activo: f.activo,
       };
       if (f.id) {
@@ -4611,7 +13867,10 @@ function AdminView() {
         setDescuentos(prev => prev.map(d => d.id === f.id ? { ...d, ...datos } : d));
       } else {
         const fila = await sb.post("descuentos", datos);
-        if (Array.isArray(fila) && fila[0]) setDescuentos(prev => [fila[0], ...prev]);
+        if (Array.isArray(fila) && fila[0]) {
+          setDescuentos(prev => [fila[0], ...prev]);
+          if (esMonto) setTarjetaCodigo(fila[0]); // nota de crédito: ofrece bajar la imagen/PDF al instante
+        }
       }
       showToast("Descuento guardado");
       setDescForm(null);
@@ -4628,6 +13887,16 @@ function AdminView() {
       setDescuentos(prev => prev.filter(x => x.id !== d.id));
       showToast("Descuento eliminado");
     } catch(e) { showToast("Error al eliminar"); }
+  };
+  // Vuelve a dejar disponible un código de un solo uso (ej. el pedido se canceló o nunca se pagó)
+  const reiniciarUsosDescuento = async (d) => {
+    if (!confirm(`¿Volver a habilitar el código ${d.codigo}? El contador de usos vuelve a 0 y el cliente podrá usarlo otra vez.`)) return;
+    try {
+      const ahora = new Date().toISOString();
+      await sb.patch("descuentos", d.id, { usos: 0, reiniciado_at: ahora });
+      setDescuentos(prev => prev.map(x => x.id === d.id ? { ...x, usos: 0, reiniciado_at: ahora } : x));
+      showToast("Código habilitado de nuevo");
+    } catch(e) { showToast("Error al reiniciar el código"); }
   };
   const toggleDescuento = async (d) => {
     try {
@@ -4699,6 +13968,24 @@ function AdminView() {
     } catch(e) { showToast("Error al eliminar"); }
   };
 
+  // Corrige en Odoo la venta/factura de un retorno parcial ya hecho (no vuelve a mover inventario).
+  const [corrigiendoFacturaId, setCorrigiendoFacturaId] = useState(null);
+  const corregirFacturaRetorno = async (r) => {
+    if (corrigiendoFacturaId) return;
+    setCorrigiendoFacturaId(r.id);
+    try {
+      const cuerpo = { codigo: r.codigo_pedido, retorno_id: r.id, solo_factura: true, items: (r.items_retornados || []).map(i => ({ referencia: i.referencia, cantidad: i.cantidad })) };
+      let data = await llamarFnOdoo("devolver-items-odoo", cuerpo);
+      if (data?.requiere_confirmacion) {
+        if (!confirmarNotaCreditoParcial(data)) return;
+        data = await llamarFnOdoo("devolver-items-odoo", { ...cuerpo, acepta_nota_credito: true });
+      }
+      if (!data?.ok) { alert("No se pudo corregir la factura en Odoo:\n\n" + (data?.mensaje || data?.error || "Odoo respondió con un error.")); return; }
+      if (data.encontrada === false) { alert(data.mensaje || "El pedido no está en Odoo."); return; }
+      alert(data.resumen_ajuste ? "Listo, corregido en Odoo:\n\n" + data.resumen_ajuste : "Nada que corregir: la venta y la factura en Odoo ya estaban correctas.");
+    } catch (e) { alert("No se pudo conectar con Odoo: " + (e.message || e)); }
+    finally { setCorrigiendoFacturaId(null); }
+  };
   const cambiarEstadoRetorno = async (r, nuevoEstado) => {
     try {
       await sb.patch("retornos", r.id, { estado: nuevoEstado, updated_at: new Date().toISOString() });
@@ -5405,6 +14692,7 @@ function AdminView() {
     const desde = new Date(reporteDesde + "T00:00:00");
     const hasta = new Date(reporteHasta + "T23:59:59");
     if (desde > hasta) { alert("La fecha 'Desde' no puede ser después de 'Hasta'."); return; }
+    setRepGenId(n => n + 1);
 
     const pedidosEnRango = pedidosRealesTodos.filter(o => {
       const f = new Date(o.created_at);
@@ -5549,19 +14837,55 @@ function AdminView() {
       .sort((a, b) => b.ingreso - a.ingreso);
   })();
 
-  const tabs = esOperador ? [
+  // Estimado por compras en Odoo: si un mismo producto se compra a varios proveedores, sus ventas se reparten
+  // según las piezas compradas a cada uno (ej. 600 piezas a A y 400 a B → 60% / 40%).
+  const estimadoPorCompras = (() => {
+    if (!repartoProv || !Array.isArray(repartoProv.reparto)) return null;
+    const porProd = {};
+    repartoProv.reparto.forEach(x => { (porProd[x.producto_id] = porProd[x.producto_id] || []).push(x); });
+    const mapa = {};
+    const get = (id) => (mapa[id] = mapa[id] || { ingreso: 0, unidades: 0, productos: new Set(), compartidos: new Set() });
+    pedidosRealesTodos.forEach(o => {
+      (o.items || []).forEach(it => {
+        const filas = porProd[it.producto_id];
+        if (!filas) return;
+        filas.forEach(f => {
+          const m = get(f.proveedor_id), pct = Number(f.pct) || 0;
+          m.ingreso += (Number(it.subtotal) || 0) * pct;
+          m.unidades += (Number(it.cantidad) || 0) * pct;
+          m.productos.add(it.producto_id);
+          if (filas.length > 1) m.compartidos.add(it.producto_id);
+        });
+      });
+    });
+    const comp = {};
+    (repartoProv.por_proveedor || []).forEach(x => { comp[x.proveedor_id] = x; });
+    return { mapa, comp };
+  })();
+
+  const tabs = esEmpacador ? [
+    ["orders", "Pedidos por empacar", Package],
+    ["despacho", "Despacho", ScanLine],
+  ] : esOperador ? [
     ["dashboard", "Inicio", BarChart3],
     ["orders", "Pedidos", Package],
+    ["despacho", "Despacho", ScanLine],
     ["crear", "Crear", FilePlus],
+    ["muestras", "Muestras", Droplets],
     ["precios", "Precios", DollarSign],
     ["retornos", "Retornos", RefreshCw],
     ["users", "Clientes", Users],
   ] : [
     ["dashboard", "Dashboard", BarChart3],
     ["analytics", "Analítica Web", Eye],
+    ["metricas", "Métricas", Wallet],
+    ["finanzas", "Finanzas", Receipt],
     ["orders", "Pedidos", Package],
+    ["despacho", "Despacho", ScanLine],
     ["crear", "Crear", FilePlus],
+    ["fraude", "Fraude", Lock],
     ["products", "Productos", Tag],
+    ["muestras", "Muestras", Droplets],
     ["precios", "Precios", DollarSign],
     ["categories", "Categorías", FolderOpen],
     ["banners", "Banners Inicio", ImageIcon],
@@ -5592,6 +14916,7 @@ function AdminView() {
           {tabs.map(([k,l,Icon]) => (
             <div key={k} className={"oft-admin-tab" + (tab === k ? " active" : "")} onClick={() => setTab(k)} style={{ padding: "11px 16px", marginBottom: 4, cursor: "pointer", fontWeight: tab === k ? 800 : 600, fontSize: 14, color: tab === k ? WHITE : GRAY3, background: tab === k ? RED : "transparent", borderRadius: 10, display: "flex", alignItems: "center", gap: 11, transition: "all 0.18s ease" }}>
               <Icon size={18} strokeWidth={tab === k ? 2.4 : 2} /> {l}
+              {k === "fraude" && fraudePend > 0 && <span style={{ marginLeft: "auto", background: tab === k ? WHITE : RED, color: tab === k ? RED : WHITE, borderRadius: 20, fontSize: 11, fontWeight: 900, padding: "1px 8px" }}>{fraudePend}</span>}
             </div>
           ))}
           {/* Separador solo visible en escritorio */}
@@ -5614,6 +14939,9 @@ function AdminView() {
       <div className="oft-admin-main" style={{ marginLeft: 230, padding: "32px", minHeight: "100vh", background: GRAY, boxSizing: "border-box", overflowX: "hidden" }}>
        <div key={tab} className="oft-tab-anim" style={{ minWidth: 0 }}>
 
+        {/* ═══════════ MUESTRAS ABIERTAS ═══════════ */}
+        {tab === "muestras" && <MuestrasView esAdmin={esAdminCompleto} />}
+
         {/* ═══════════ CREAR PEDIDO ═══════════ */}
         {tab === "crear" && (
           <CrearPedidoView onCreado={(nuevo) => setOrders(prev => [{ ...nuevo, items: nuevo.items || [] }, ...prev])} />
@@ -5627,102 +14955,8 @@ function AdminView() {
             <div style={{ fontSize: 22, fontWeight: 900, marginBottom: 24, display: "flex", alignItems: "center", gap: 10 }}><BarChart3 size={24} color={RED} /> Dashboard</div>
             {loadingData ? <Spinner /> : (
               <>
-                {/* FILTRO POR PERIODO */}
-                <div style={{ marginBottom: 22 }}>
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                    {[["dia","Día"],["semana","Semana"],["mes","Mes"],["anio","Año"],["todo","Todo"]].map(([k,l]) => (
-                      <button key={k} onClick={() => { setRangoVentas(k); setMostrarCalendario(false); }} className="oft-btn-press"
-                        style={{ padding: "8px 16px", borderRadius: 20, border: `2px solid ${rangoVentas === k ? RED : GRAY2}`, background: rangoVentas === k ? RED : WHITE, color: rangoVentas === k ? WHITE : BLACK, fontWeight: 700, fontSize: 13, cursor: "pointer" }}>
-                        {l}
-                      </button>
-                    ))}
-                    <button onClick={() => setMostrarCalendario(v => !v)} className="oft-btn-press"
-                      style={{ padding: "8px 14px", borderRadius: 20, border: `2px solid ${(rangoVentas === "personalizado" || rangoVentas === "rango") ? RED : GRAY2}`, background: (rangoVentas === "personalizado" || rangoVentas === "rango") ? RED : WHITE, color: (rangoVentas === "personalizado" || rangoVentas === "rango") ? WHITE : BLACK, fontWeight: 700, fontSize: 13, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
-                      <CalendarIcon size={15} /> {rangoVentas === "personalizado" && fechaPersonalizada ? new Date(fechaPersonalizada).toLocaleDateString("es-PA", { day: "2-digit", month: "short" }) : rangoVentas === "rango" && rangoInicio && rangoFin ? `${fmtCorta(rangoInicio)}–${fmtCorta(rangoFin)}` : "Fecha"}
-                    </button>
-                    <span style={{ fontSize: 13, color: GRAY3, marginLeft: 4 }}>· Mostrando: <strong style={{ color: BLACK }}>{etiquetaRango}</strong></span>
-                  </div>
-
-                  {/* CALENDARIO ANIMADO */}
-                  {mostrarCalendario && (
-                    <div className="oft-cal-pop" style={{ marginTop: 12, background: WHITE, border: `2px solid ${GRAY2}`, borderRadius: 16, padding: 16, maxWidth: 320, boxShadow: "0 12px 32px rgba(0,0,0,0.12)" }}>
-                      {/* Modo: un día o rango */}
-                      <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
-                        {[["dia","Un día"],["rango","Rango (X → Y)"]].map(([k,l]) => (
-                          <button key={k} onClick={() => { setModoCalendario(k); setRangoInicio(null); setRangoFin(null); }} className="oft-btn-press"
-                            style={{ flex: 1, padding: "7px 4px", borderRadius: 8, border: `2px solid ${modoCalendario === k ? RED : GRAY2}`, background: modoCalendario === k ? RED : WHITE, color: modoCalendario === k ? WHITE : BLACK, fontWeight: 700, fontSize: 12, cursor: "pointer" }}>
-                            {l}
-                          </button>
-                        ))}
-                      </div>
-                      {modoCalendario === "rango" && (
-                        <div style={{ fontSize: 12, color: GRAY3, marginBottom: 10, textAlign: "center" }}>
-                          {!rangoInicio ? "Toca el día de inicio" : !rangoFin ? "Ahora toca el día final" : `${fmtCorta(rangoInicio)} → ${fmtCorta(rangoFin)}`}
-                        </div>
-                      )}
-                      {/* Cabecera del mes */}
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-                        <button onClick={() => setMesCalendario(new Date(mesCalendario.getFullYear(), mesCalendario.getMonth() - 1, 1))} className="oft-btn-press" style={{ background: GRAY, border: "none", borderRadius: 8, width: 32, height: 32, cursor: "pointer", fontSize: 16, fontWeight: 800, color: RED }}>‹</button>
-                        <div style={{ fontWeight: 800, fontSize: 15, textTransform: "capitalize" }}>{mesCalendario.toLocaleDateString("es-PA", { month: "long", year: "numeric" })}</div>
-                        <button onClick={() => setMesCalendario(new Date(mesCalendario.getFullYear(), mesCalendario.getMonth() + 1, 1))} className="oft-btn-press" style={{ background: GRAY, border: "none", borderRadius: 8, width: 32, height: 32, cursor: "pointer", fontSize: 16, fontWeight: 800, color: RED }}>›</button>
-                      </div>
-                      {/* Días de la semana */}
-                      <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 2, marginBottom: 4 }}>
-                        {["D","L","M","M","J","V","S"].map((d, i) => <div key={i} style={{ textAlign: "center", fontSize: 11, fontWeight: 700, color: GRAY3, padding: "4px 0" }}>{d}</div>)}
-                      </div>
-                      {/* Días del mes */}
-                      <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 2 }}>
-                        {(() => {
-                          const y = mesCalendario.getFullYear(), m = mesCalendario.getMonth();
-                          const primerDia = new Date(y, m, 1).getDay();
-                          const diasMes = new Date(y, m + 1, 0).getDate();
-                          const celdas = [];
-                          for (let i = 0; i < primerDia; i++) celdas.push(<div key={"e"+i} />);
-                          for (let d = 1; d <= diasMes; d++) {
-                            const fecha = new Date(y, m, d);
-                            const esHoy = fecha.toDateString() === new Date().toDateString();
-                            const selDia = fechaPersonalizada && new Date(fechaPersonalizada).toDateString() === fecha.toDateString();
-                            // Resaltado para modo rango
-                            const esInicio = rangoInicio && new Date(rangoInicio).toDateString() === fecha.toDateString();
-                            const esFin = rangoFin && new Date(rangoFin).toDateString() === fecha.toDateString();
-                            const dentroRango = rangoInicio && rangoFin && fecha >= new Date(new Date(rangoInicio).setHours(0,0,0,0)) && fecha <= new Date(new Date(rangoFin).setHours(23,59,59,999));
-                            const sel = modoCalendario === "dia" ? selDia : (esInicio || esFin);
-                            const tienePedidos = pedidosRealesTodos.some(o => new Date(o.created_at).toDateString() === fecha.toDateString());
-                            const clickDia = () => {
-                              if (modoCalendario === "dia") {
-                                setFechaPersonalizada(fecha); setRangoVentas("personalizado"); setMostrarCalendario(false);
-                              } else {
-                                // Modo rango: primer clic = inicio, segundo = fin
-                                if (!rangoInicio || (rangoInicio && rangoFin)) {
-                                  setRangoInicio(fecha); setRangoFin(null);
-                                } else {
-                                  // segundo clic: ordena por si elige al revés
-                                  if (fecha < new Date(rangoInicio)) { setRangoFin(new Date(rangoInicio)); setRangoInicio(fecha); }
-                                  else { setRangoFin(fecha); }
-                                  setRangoVentas("rango");
-                                }
-                              }
-                            };
-                            celdas.push(
-                              <button key={d} onClick={clickDia} className="oft-cal-day oft-btn-press"
-                                style={{ aspectRatio: "1", border: "none", borderRadius: 8, cursor: "pointer", fontSize: 13, fontWeight: sel || esHoy ? 800 : 600, background: sel ? RED : dentroRango ? "#FFD9DB" : esHoy ? "#FFE5E6" : "transparent", color: sel ? WHITE : BLACK, position: "relative" }}>
-                                {d}
-                                {tienePedidos && !sel && <span style={{ position: "absolute", bottom: 3, left: "50%", transform: "translateX(-50%)", width: 4, height: 4, borderRadius: "50%", background: RED }} />}
-                              </button>
-                            );
-                          }
-                          return celdas;
-                        })()}
-                      </div>
-                      {/* Botón aplicar rango */}
-                      {modoCalendario === "rango" && rangoInicio && rangoFin && (
-                        <button onClick={() => setMostrarCalendario(false)} className="oft-btn-press" style={{ ...S.btnRed, width: "100%", justifyContent: "center", marginTop: 12, padding: 10, fontSize: 13 }}>
-                          Aplicar {fmtCorta(rangoInicio)} → {fmtCorta(rangoFin)}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
+                {/* FILTRO POR PERIODO (compartido con Métricas) */}
+                {renderFiltroPeriodo()}
 
                 {/* TARJETAS DE MÉTRICAS */}
                 <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 16, marginBottom: 20 }}>
@@ -5746,6 +14980,9 @@ function AdminView() {
                     </div>
                   ))}
                 </div>
+
+                {/* CATEGORÍA MÁS VENDIDA (web + tienda física) */}
+                <CategoriaMasVendida desde={rangoFechasDash[0]} hasta={rangoFechasDash[1]} />
 
                 {/* VENTAS POR MÉTODO DE PAGO */}
                 {(() => {
@@ -5774,6 +15011,9 @@ function AdminView() {
                     </div>
                   );
                 })()}
+
+                {/* VENTAS DE TIENDA FÍSICA (punto de venta de Odoo) */}
+                <TiendaFisicaPanel envolver desde={rangoTiendaISO[0]} hasta={rangoTiendaISO[1]} ventasWeb={ingresoTotal} />
 
                 {/* WIDGET: AOV OVER TIME + MINI-TABLA DE VENTAS */}
                 <div className="oft-dash-grid-2" style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr", gap: 16, marginBottom: 28 }}>
@@ -5947,14 +15187,17 @@ function AdminView() {
                     )}
                   </div>
                   <div style={{ fontSize: 12, color: GRAY3, marginBottom: 16 }}>Las cotizaciones no cuentan como ventas</div>
+                  {cotizaciones.length > 0 && <FiltroAbonosChips valor={filtroAbonoCot} onChange={setFiltroAbonoCot} cuentas={(() => { const c = { todas: cotizaciones.length, parcial: 0, pagado: 0, sin: 0 }; cotizaciones.forEach(o => { c[estadoAbonoDe(o, abonosMap)]++; }); return c; })()} />}
                   {(() => {
                     const q = busquedaCotizacion.trim().toLowerCase();
-                    const cotizacionesFiltradas = q
+                    const porTexto = q
                       ? cotizaciones.filter(o => (o.nombre_cliente || "").toLowerCase().includes(q) || (o.codigo || "").toLowerCase().includes(q))
                       : cotizaciones;
+                    const cotizacionesFiltradas = filtroAbonoCot === "todas" ? porTexto : porTexto.filter(o => estadoAbonoDe(o, abonosMap) === filtroAbonoCot);
+                    const verTodas = !!q || filtroAbonoCot !== "todas";
                     if (cotizaciones.length === 0) return <div style={{ textAlign: "center", padding: 30, color: GRAY3, fontSize: 13 }}>Aún no hay cotizaciones</div>;
-                    if (cotizacionesFiltradas.length === 0) return <div style={{ textAlign: "center", padding: 30, color: GRAY3, fontSize: 13 }}>No se encontró ninguna cotización de "{busquedaCotizacion}"</div>;
-                    return (q ? cotizacionesFiltradas : cotizacionesFiltradas.slice(0, 5)).map(o => {
+                    if (cotizacionesFiltradas.length === 0) return <div style={{ textAlign: "center", padding: 30, color: GRAY3, fontSize: 13 }}>No se encontró ninguna cotización{q ? <> de "{busquedaCotizacion}"</> : ""}{filtroAbonoCot !== "todas" ? " en este filtro" : ""}</div>;
+                    return (verTodas ? cotizacionesFiltradas : cotizacionesFiltradas.slice(0, 5)).map(o => {
                     const firstItem = (o.items || [])[0];
                     const prod = firstItem ? products.find(p => p.id === firstItem.producto_id) : null;
                     return (
@@ -5967,16 +15210,16 @@ function AdminView() {
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <div style={{ fontWeight: 700, fontSize: 14 }}>{o.codigo} · {o.nombre_cliente}</div>
                             <div style={{ fontSize: 12, color: GRAY3 }}>{(o.items || []).length} producto(s) · {new Date(o.created_at).toLocaleDateString()}</div>
-                              <div style={{ marginTop: 4, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}><BadgeMetodoPago metodo={o.metodo_pago} sinRegistrar /><SelectorMetodoPago value={o.metodo_pago} onChange={v => cambiarMetodoPago(o.id, v)} /></div>
+                              <div style={{ marginTop: 4, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}><BadgeMetodoPago metodo={o.metodo_pago} sinRegistrar /><SelectorMetodoPago value={o.metodo_pago} onChange={v => cambiarMetodoPago(o.id, v)} /><InsigniaRiesgo r={riesgosPedidos[o.id]} /></div>
                           </div>
                           <div style={{ fontWeight: 800, color: "#856404" }}>{money(o.total)}</div>
                           <InsigniaCotizacion o={o} />
                         </div>
                         <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-                          <button onClick={() => setCotizacionAEditar(o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: BLACK, border: `1.5px solid ${BLACK}`, borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
+                          <button onClick={() => abrirConDatosFrescos(setCotizacionAEditar, o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: BLACK, border: `1.5px solid ${BLACK}`, borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
                             <PencilIcon size={15} /> Editar
                           </button>
-                          <button onClick={() => setCotizacionImagen(o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: "#856404", border: "1.5px solid #856404", borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
+                          <button onClick={() => abrirConDatosFrescos(setCotizacionImagen, o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: "#856404", border: "1.5px solid #856404", borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
                             <ImageIcon size={15} /> Imagen
                           </button>
                           <button onClick={() => convertirAPedido(o)} disabled={convirtiendoId === o.id} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: convirtiendoId === o.id ? GRAY2 : RED, color: convirtiendoId === o.id ? GRAY3 : WHITE, border: "none", borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: convirtiendoId === o.id ? "not-allowed" : "pointer", display: "flex", alignItems: "center", gap: 6 }}>
@@ -5986,6 +15229,7 @@ function AdminView() {
                         <button onClick={() => alternarReserva(o)} className="oft-btn-press" style={{ width: "100%", justifyContent: "center", marginTop: 8, background: o.reservada ? "#EDE9FE" : "none", color: "#5B21B6", border: "1.5px solid #7C3AED", borderRadius: 8, padding: "8px", fontSize: 12.5, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
                           <Lock size={14} /> {o.reservada ? "Liberar reserva (las piezas vuelven a estar a la venta)" : "Reservar estas piezas"}
                         </button>
+                        <AbonosPedido pedido={o} onCambio={cargarAbonosMap} />
                       </div>
                     );
                   });
@@ -6060,14 +15304,17 @@ function AdminView() {
                       )}
                     </div>
                     <div style={{ fontSize: 12, color: GRAY3, marginBottom: 16 }}>Las cotizaciones no cuentan como ventas</div>
+                    {cotizaciones.length > 0 && <FiltroAbonosChips valor={filtroAbonoCot} onChange={setFiltroAbonoCot} cuentas={(() => { const c = { todas: cotizaciones.length, parcial: 0, pagado: 0, sin: 0 }; cotizaciones.forEach(o => { c[estadoAbonoDe(o, abonosMap)]++; }); return c; })()} />}
                     {(() => {
                       const q = busquedaCotizacion.trim().toLowerCase();
-                      const cotizacionesFiltradas = q
+                      const porTexto = q
                         ? cotizaciones.filter(o => (o.nombre_cliente || "").toLowerCase().includes(q) || (o.codigo || "").toLowerCase().includes(q))
                         : cotizaciones;
+                      const cotizacionesFiltradas = filtroAbonoCot === "todas" ? porTexto : porTexto.filter(o => estadoAbonoDe(o, abonosMap) === filtroAbonoCot);
+                      const verTodas = !!q || filtroAbonoCot !== "todas";
                       if (cotizaciones.length === 0) return <div style={{ textAlign: "center", padding: 30, color: GRAY3, fontSize: 13 }}>Aún no hay cotizaciones</div>;
-                      if (cotizacionesFiltradas.length === 0) return <div style={{ textAlign: "center", padding: 30, color: GRAY3, fontSize: 13 }}>No se encontró ninguna cotización de "{busquedaCotizacion}"</div>;
-                      return (q ? cotizacionesFiltradas : cotizacionesFiltradas.slice(0, 5)).map(o => {
+                      if (cotizacionesFiltradas.length === 0) return <div style={{ textAlign: "center", padding: 30, color: GRAY3, fontSize: 13 }}>No se encontró ninguna cotización{q ? <> de "{busquedaCotizacion}"</> : ""}{filtroAbonoCot !== "todas" ? " en este filtro" : ""}</div>;
+                      return (verTodas ? cotizacionesFiltradas : cotizacionesFiltradas.slice(0, 5)).map(o => {
                       const firstItem = (o.items || [])[0];
                       const prod = firstItem ? products.find(p => p.id === firstItem.producto_id) : null;
                       return (
@@ -6080,16 +15327,16 @@ function AdminView() {
                             <div style={{ flex: 1, minWidth: 0 }}>
                               <div style={{ fontWeight: 700, fontSize: 14 }}>{o.codigo} · {o.nombre_cliente}</div>
                               <div style={{ fontSize: 12, color: GRAY3 }}>{(o.items || []).length} producto(s) · {new Date(o.created_at).toLocaleDateString()}</div>
-                              <div style={{ marginTop: 4, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}><BadgeMetodoPago metodo={o.metodo_pago} sinRegistrar /><SelectorMetodoPago value={o.metodo_pago} onChange={v => cambiarMetodoPago(o.id, v)} /></div>
+                              <div style={{ marginTop: 4, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}><BadgeMetodoPago metodo={o.metodo_pago} sinRegistrar /><SelectorMetodoPago value={o.metodo_pago} onChange={v => cambiarMetodoPago(o.id, v)} /><InsigniaRiesgo r={riesgosPedidos[o.id]} /></div>
                             </div>
                             <div style={{ fontWeight: 800, color: "#856404" }}>{money(o.total)}</div>
                             <InsigniaCotizacion o={o} />
                           </div>
                           <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-                            <button onClick={() => setCotizacionAEditar(o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: BLACK, border: `1.5px solid ${BLACK}`, borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
+                            <button onClick={() => abrirConDatosFrescos(setCotizacionAEditar, o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: BLACK, border: `1.5px solid ${BLACK}`, borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
                               <PencilIcon size={15} /> Editar
                             </button>
-                            <button onClick={() => setCotizacionImagen(o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: "#856404", border: "1.5px solid #856404", borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
+                            <button onClick={() => abrirConDatosFrescos(setCotizacionImagen, o)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: "none", color: "#856404", border: "1.5px solid #856404", borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
                               <ImageIcon size={15} /> Imagen
                             </button>
                             <button onClick={() => convertirAPedido(o)} disabled={convirtiendoId === o.id} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: convirtiendoId === o.id ? GRAY2 : RED, color: convirtiendoId === o.id ? GRAY3 : WHITE, border: "none", borderRadius: 8, padding: "9px", fontSize: 13, fontWeight: 700, cursor: convirtiendoId === o.id ? "not-allowed" : "pointer", display: "flex", alignItems: "center", gap: 6 }}>
@@ -6099,6 +15346,7 @@ function AdminView() {
                           <button onClick={() => alternarReserva(o)} className="oft-btn-press" style={{ width: "100%", justifyContent: "center", marginTop: 8, background: o.reservada ? "#EDE9FE" : "none", color: "#5B21B6", border: "1.5px solid #7C3AED", borderRadius: 8, padding: "8px", fontSize: 12.5, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
                             <Lock size={14} /> {o.reservada ? "Liberar reserva (las piezas vuelven a estar a la venta)" : "Reservar estas piezas"}
                           </button>
+                          <AbonosPedido pedido={o} onCambio={cargarAbonosMap} />
                         </div>
                       );
                     });
@@ -6114,12 +15362,16 @@ function AdminView() {
         {/* ═══════════ PEDIDOS ═══════════ */}
         {tab === "orders" && (
           <>
-            <div style={{ fontSize: 22, fontWeight: 900, marginBottom: 24, display: "flex", alignItems: "center", gap: 10 }}><Package size={24} color={RED} /> Pedidos Recibidos</div>
+            <div style={{ fontSize: 22, fontWeight: 900, marginBottom: 24, display: "flex", alignItems: "center", gap: 10 }}><Package size={24} color={RED} /> {esEmpacador ? "Pedidos por empacar" : "Pedidos Recibidos"}</div>
             <div style={{ display: "flex", gap: 16, marginBottom: 28, flexWrap: "wrap" }}>
-              {[["Total",pedidosReales.length,RED,ClipboardList],["En proceso",pedidosReales.filter(o=>o.estado<3).length,"#856404",RefreshCw],["Entregados",pedidosReales.filter(o=>o.estado===3).length,"#155724",CheckCircle2]].map(([l,n,c,Icon]) => (
+              {(esEmpacador
+                ? [["Por empacar",pedidosReales.filter(o=>o.estado<2).length,"#856404",RefreshCw],["Listos para envío",pedidosReales.filter(o=>o.estado===2).length,"#155724",CheckCircle2]]
+                : [["Total",pedidosReales.length,RED,ClipboardList],["En proceso",pedidosReales.filter(o=>o.estado<3).length,"#856404",RefreshCw],["Entregados",pedidosReales.filter(o=>o.estado===3).length,"#155724",CheckCircle2]]).map(([l,n,c,Icon]) => (
                 <div key={l} style={S.statCard}><Icon size={20} color={c} strokeWidth={1.8} /><div style={{ fontSize: 28, fontWeight: 900, color: c }}>{n}</div><div style={{ fontSize: 13, color: GRAY3 }}>{l}</div></div>
               ))}
             </div>
+            {/* Periodo: para ver/enviar guías de días anteriores (Día, Semana, Mes, Año, Todo o una fecha / rango en el calendario) */}
+            {!esEmpacador && renderFiltroPeriodo()}
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginBottom: 20 }}>
               <div style={{ position: "relative", maxWidth: 360, flex: 1, minWidth: 220 }}>
                 <Search size={16} color={GRAY3} style={{ position: "absolute", left: 12, top: "50%", transform: "translateY(-50%)" }} />
@@ -6130,7 +15382,7 @@ function AdminView() {
                   style={{ ...S.input, marginBottom: 0, paddingLeft: 36 }}
                 />
               </div>
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              <div style={{ display: esEmpacador ? "none" : "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                 {[["todos", "Todos", null], ...Object.entries(METODOS_PAGO).map(([k, m]) => [k, m.label, m]), ["sin", "Sin registrar", null]].map(([k, label, m]) => {
                   const n = k === "todos" ? pedidosReales.length : k === "sin" ? pedidosReales.filter(o => !METODOS_PAGO[o.metodo_pago]).length : pedidosReales.filter(o => o.metodo_pago === k).length;
                   if (k === "sin" && n === 0 && filtroMetodo !== "sin") return null;
@@ -6153,10 +15405,10 @@ function AdminView() {
               {/* TABLA (solo escritorio) */}
               <div className="oft-table-wrap oft-only-desktop" style={{ background: WHITE, borderRadius: 12, overflow: "auto" }}>
                 <table style={S.table}>
-                  <thead><tr>{["#Pedido","Cliente","Teléfono","Envío","Total","Estado","Cambiar","Avisar"].map(h=><th key={h} style={S.th}>{h}</th>)}</tr></thead>
+                  <thead><tr>{["#Pedido","Cliente","Teléfono","Envío","Total","Estado","Cambiar","Avisar"].filter(h => !(esEmpacador && h === "Total")).map(h=><th key={h} style={S.th}>{h}</th>)}</tr></thead>
                   <tbody>
                     {pedidosFiltrados.length === 0 && (
-                      <tr><td colSpan={8} style={{ ...S.td, textAlign: "center", padding: 30, color: GRAY3 }}>{busquedaPedidos ? "No se encontró ningún pedido" : "No hay pedidos aún"}</td></tr>
+                      <tr><td colSpan={8} style={{ ...S.td, textAlign: "center", padding: 30, color: GRAY3 }}>{busquedaPedidos ? "No se encontró ningún pedido" : rangoVentas !== "todo" ? `No hay pedidos en este periodo (${etiquetaRango}). Prueba con otro periodo o con Todo.` : "No hay pedidos aún"}</td></tr>
                     )}
                     {pedidosFiltrados.map(o => (
                       <tr key={o.id}>
@@ -6164,12 +15416,14 @@ function AdminView() {
                           {o.codigo}
                           {o.pagado === false && <div style={{ marginTop: 3, display: "inline-block", background: "#FFF3CD", color: "#856404", fontSize: 10, fontWeight: 800, padding: "2px 6px", borderRadius: 6 }}>SIN PAGAR</div>}
                           {o.pagado === true && <div style={{ marginTop: 3, display: "inline-block", background: "#D4EDDA", color: "#155724", fontSize: 10, fontWeight: 800, padding: "2px 6px", borderRadius: 6 }}>PAGADO</div>}
-                          <div style={{ marginTop: 3 }}><BadgeMetodoPago metodo={o.metodo_pago} sinRegistrar={o.pagado !== false} /><SelectorMetodoPago value={o.metodo_pago} onChange={v => cambiarMetodoPago(o.id, v)} style={{ marginLeft: 5 }} /></div>
+                          <div style={{ marginTop: 3 }}><BadgeMetodoPago metodo={o.metodo_pago} sinRegistrar={o.pagado !== false} />{!esEmpacador && <SelectorMetodoPago value={o.metodo_pago} onChange={v => cambiarMetodoPago(o.id, v)} style={{ marginLeft: 5 }} />}<InsigniaRiesgo r={riesgosPedidos[o.id]} style={{ marginLeft: 5 }} /></div>
                           <div style={{ marginTop: 3 }}>
                             {o.creado_por_admin
                               ? <span style={{ display: "inline-block", background: GRAY, color: GRAY3, fontSize: 10, fontWeight: 800, padding: "2px 6px", borderRadius: 6 }}>MANUAL</span>
                               : <span style={{ display: "inline-flex", alignItems: "center", gap: 3, background: "#DBEAFE", color: "#1D4ED8", fontSize: 10, fontWeight: 800, padding: "2px 6px", borderRadius: 6 }}><Zap size={10} /> WEB</span>}
                           </div>
+                          <InsigniaRetorno retornos={retornos} o={o} />
+                          <InsigniaCaja codigos={codigosMismaCaja(o)} />
                         </td>
                         <td style={S.td}>{o.nombre_cliente}</td>
                         <td style={S.td}>{o.telefono}</td>
@@ -6177,10 +15431,11 @@ function AdminView() {
                           {o.retiro_local
                             ? <span style={{ fontSize: 12, fontWeight: 700, color: "#856404", display: "inline-flex", alignItems: "center", gap: 4 }}><Home size={13} /> Retiro local</span>
                             : o.empresa_envio_nombre
-                            ? <span style={{ fontSize: 12 }}>{o.empresa_envio_nombre}{o.sucursal_nombre ? <><br /><span style={{ color: GRAY3 }}>{o.sucursal_nombre}</span></> : ""}</span>
+                            ? <><span style={{ fontSize: 12 }}>{o.empresa_envio_nombre}{o.sucursal_nombre ? <><br /><span style={{ color: GRAY3 }}>{o.sucursal_nombre}</span></> : ""}</span><div><InsigniaEnvioCambiado cambios={cambiosDe(o.id)} /></div></>
                             : <span style={{ color: GRAY3 }}>—</span>}
+                          {o.recibe_nombre && <div style={{ fontSize: 11.5, fontWeight: 700, color: "#1D4ED8", marginTop: 3 }}>👤 {o.retiro_local ? "Retira" : "Recibe"}: {o.recibe_nombre}</div>}
                         </td>
-                        <td style={{ ...S.td, fontWeight: 700 }}>{money(o.total)}</td>
+                        {!esEmpacador && <td style={{ ...S.td, fontWeight: 700 }}>{money(o.total)}</td>}
                         <td style={S.td}><StatusBadge index={o.estado} retiro={o.retiro_local} /></td>
                         <td style={S.td}>
                           <select value={o.estado} onChange={e => handleStatusChange(o.id, Number(e.target.value))} style={{ border: `1.5px solid ${GRAY2}`, borderRadius: 6, padding: "6px 10px", fontSize: 13, fontFamily: "inherit" }}>
@@ -6188,20 +15443,40 @@ function AdminView() {
                           </select>
                         </td>
                         <td style={S.td}>
-                          <div style={{ display: "flex", gap: 6 }}>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                             <button onClick={() => notifyWhatsApp(o, o.estado)} title="Enviar notificación por WhatsApp" style={{ ...S.btnWA, padding: "6px 10px", fontSize: 12 }}>
                               <MessageCircle size={14} /> Avisar
                             </button>
-                            <button onClick={() => setShippingLabel(o)} title={o.guia_impresa ? "Guía ya impresa — clic para ver de nuevo" : "Guía sin imprimir todavía"}
+                            <button onClick={() => abrirConDatosFrescos(setShippingLabel, o)} title={o.guia_impresa ? "Guía ya impresa — clic para ver de nuevo" : "Guía sin imprimir todavía"}
                               style={{ background: o.guia_impresa ? "#E6F4EA" : "#FFF8E1", border: `1.5px solid ${o.guia_impresa ? "#155724" : "#856404"}`, color: o.guia_impresa ? "#155724" : "#856404", borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                               {o.guia_impresa ? <CheckCircle2 size={14} /> : <Truck size={14} />} Guía
                             </button>
-                            <button onClick={() => setFacturaImagen(o)} title="Descargar imagen/PDF de la factura" style={{ background: "none", border: `1.5px solid ${RED}`, color: RED, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            {puedeCambiarEnvio(o) && (
+                              <button onClick={() => setCambiarEnvio(o)} title="Cambiar la sucursal de envío (pide confirmación)" style={{ background: "none", border: `1.5px solid ${GRAY2}`, color: BLACK, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                <MapPin size={14} /> Cambiar envío
+                              </button>
+                            )}
+                            {puedePasarAEnvio(o) && (
+                              <button onClick={() => setPasarAEnvio(o)} title="El cliente quiere que se lo enviemos (pide confirmación)" style={{ background: "none", border: `1.5px solid ${GRAY2}`, color: BLACK, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                <Truck size={14} /> Pasar a envío
+                              </button>
+                            )}
+                            {puedeCambiarDest(o) && (
+                              <button onClick={() => setCambiarDest(o)} title={o.retiro_local ? "Cambiar quién retira el pedido" : "Cambiar a nombre de quién va la guía"} style={{ background: o.recibe_nombre ? "#EFF6FF" : "none", border: `1.5px solid ${o.recibe_nombre ? "#1D4ED8" : GRAY2}`, color: o.recibe_nombre ? "#1D4ED8" : BLACK, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                <User size={14} /> {o.retiro_local ? "Quién retira" : "Quién recibe"}
+                              </button>
+                            )}
+                            <button onClick={() => abrirConDatosFrescos(setFacturaImagen, o)} title="Descargar imagen/PDF de la factura" style={{ background: "none", border: `1.5px solid ${RED}`, color: RED, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                               <ImageIcon size={14} /> Factura
                             </button>
-                            <button onClick={() => setPedidoAEliminar(o)} title="Eliminar pedido" style={{ background: "none", border: `1.5px solid ${RED}`, color: RED, borderRadius: 6, padding: "6px 9px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            {!esEmpacador && o.tipo !== "cotizacion" && !retornosDePedido(retornos, o).some(r => r.tipo_retorno === "total") && (
+                              <button onClick={() => setPedidoARetornar(o)} title="Retornar pedido (devuelve la mercancía al inventario de Odoo)" style={{ background: "none", border: `1.5px solid ${BLACK}`, color: BLACK, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                <RefreshCw size={14} /> Retornar
+                              </button>
+                            )}
+                            {!esEmpacador && <button onClick={() => setPedidoAEliminar(o)} title="Eliminar pedido" style={{ background: "none", border: `1.5px solid ${RED}`, color: RED, borderRadius: 6, padding: "6px 9px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                               <Trash2 size={14} />
-                            </button>
+                            </button>}
                           </div>
                         </td>
                       </tr>
@@ -6213,7 +15488,7 @@ function AdminView() {
               {/* TARJETAS (solo celular) */}
               <div className="oft-only-mobile" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
                 {pedidosFiltrados.length === 0 ? (
-                  <div style={{ textAlign: "center", padding: 30, color: GRAY3 }}>{busquedaPedidos ? "No se encontró ningún pedido" : "No hay pedidos aún"}</div>
+                  <div style={{ textAlign: "center", padding: 30, color: GRAY3 }}>{busquedaPedidos ? "No se encontró ningún pedido" : rangoVentas !== "todo" ? `No hay pedidos en este periodo (${etiquetaRango}). Prueba con otro periodo o con Todo.` : "No hay pedidos aún"}</div>
                 ) : pedidosFiltrados.map(o => (
                   <div key={o.id} style={{ background: WHITE, borderRadius: 14, border: `1px solid ${GRAY2}`, padding: 16 }}>
                     {/* Cabecera */}
@@ -6225,15 +15500,17 @@ function AdminView() {
                         {o.pagado === false && <span style={{ display: "inline-block", marginTop: 4, background: "#FFF3CD", color: "#856404", fontSize: 10, fontWeight: 800, padding: "2px 7px", borderRadius: 6 }}>SIN PAGAR</span>}
                         {o.pagado === true && <span style={{ display: "inline-block", marginTop: 4, background: "#D4EDDA", color: "#155724", fontSize: 10, fontWeight: 800, padding: "2px 7px", borderRadius: 6 }}>PAGADO</span>}
                         {" "}
-                        <BadgeMetodoPago metodo={o.metodo_pago} sinRegistrar={o.pagado !== false} style={{ marginTop: 4 }} />{" "}
-                        <SelectorMetodoPago value={o.metodo_pago} onChange={v => cambiarMetodoPago(o.id, v)} style={{ marginTop: 4 }} />
+                        <BadgeMetodoPago metodo={o.metodo_pago} sinRegistrar={o.pagado !== false} style={{ marginTop: 4 }} />{" "}<InsigniaRiesgo r={riesgosPedidos[o.id]} />{" "}
+                        {!esEmpacador && <SelectorMetodoPago value={o.metodo_pago} onChange={v => cambiarMetodoPago(o.id, v)} style={{ marginTop: 4 }} />}
                         {" "}
                         {o.creado_por_admin
                           ? <span style={{ display: "inline-block", marginTop: 4, background: GRAY, color: GRAY3, fontSize: 10, fontWeight: 800, padding: "2px 7px", borderRadius: 6 }}>MANUAL</span>
                           : <span style={{ display: "inline-flex", alignItems: "center", gap: 3, marginTop: 4, background: "#DBEAFE", color: "#1D4ED8", fontSize: 10, fontWeight: 800, padding: "2px 7px", borderRadius: 6 }}><Zap size={10} /> WEB</span>}
+                        <InsigniaRetorno retornos={retornos} o={o} />
+                        <InsigniaCaja codigos={codigosMismaCaja(o)} />
                       </div>
                       <div style={{ textAlign: "right" }}>
-                        <div style={{ fontWeight: 900, fontSize: 18 }}>{money(o.total)}</div>
+                        {!esEmpacador && <div style={{ fontWeight: 900, fontSize: 18 }}>{money(o.total)}</div>}
                         <div style={{ marginTop: 4 }}><StatusBadge index={o.estado} retiro={o.retiro_local} /></div>
                       </div>
                     </div>
@@ -6244,12 +15521,18 @@ function AdminView() {
                         <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 700 }}>
                           <Home size={14} /> Retiro en el local
                         </div>
-                        <CampoQuienRecoge order={o} onGuardar={handleGuardarQuienRecoge} />
+                        {o.creado_por_admin && o.tipo !== "cotizacion"
+                          ? <div style={{ marginTop: 6, fontWeight: 600 }}>{(o.recibe_nombre || o.retiro_nombre_autorizado) ? <>👤 Lo retira: <b>{o.recibe_nombre || o.retiro_nombre_autorizado}</b>{o.recibe_cedula ? ` · Céd. ${o.recibe_cedula}` : ""}</> : "Lo retira el cliente"}</div>
+                          : <CampoQuienRecoge order={o} onGuardar={handleGuardarQuienRecoge} />}
                       </div>
                     ) : o.empresa_envio_nombre && (
                       <div style={{ fontSize: 12, color: GRAY3, background: GRAY, borderRadius: 8, padding: "8px 10px", marginBottom: 12, display: "flex", alignItems: "center", gap: 6 }}>
                         <Truck size={14} color={RED} /> {o.empresa_envio_nombre}{o.sucursal_nombre ? ` · ${o.sucursal_nombre}` : ""}
+                        <span style={{ marginLeft: "auto" }}><InsigniaEnvioCambiado cambios={cambiosDe(o.id)} /></span>
                       </div>
+                    )}
+                    {!o.retiro_local && o.recibe_nombre && (
+                      <div style={{ fontSize: 12.5, fontWeight: 700, color: "#1D4ED8", background: "#EFF6FF", borderRadius: 8, padding: "7px 10px", marginBottom: 12 }}>👤 Recibe: {o.recibe_nombre}{o.recibe_cedula ? ` · Céd. ${o.recibe_cedula}` : ""}</div>
                     )}
 
                     {/* Cambiar estado */}
@@ -6263,15 +15546,35 @@ function AdminView() {
                       <button onClick={() => notifyWhatsApp(o, o.estado)} style={{ ...S.btnWA, flex: 1, justifyContent: "center", padding: 12 }}>
                         <MessageCircle size={16} /> Avisar
                       </button>
-                      <button onClick={() => setShippingLabel(o)} style={{ background: o.guia_impresa ? "#155724" : "#856404", color: WHITE, border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <button onClick={() => abrirConDatosFrescos(setShippingLabel, o)} style={{ background: o.guia_impresa ? "#155724" : "#856404", color: WHITE, border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
                         {o.guia_impresa ? <CheckCircle2 size={16} /> : <Truck size={16} />} Guía
                       </button>
-                      <button onClick={() => setFacturaImagen(o)} style={{ background: "none", color: RED, border: `1.5px solid ${RED}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      {puedeCambiarEnvio(o) && (
+                        <button onClick={() => setCambiarEnvio(o)} style={{ background: "none", color: BLACK, border: `1.5px solid ${GRAY2}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <MapPin size={16} /> Cambiar envío
+                        </button>
+                      )}
+                      {puedePasarAEnvio(o) && (
+                        <button onClick={() => setPasarAEnvio(o)} style={{ background: "none", color: BLACK, border: `1.5px solid ${GRAY2}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <Truck size={16} /> Pasar a envío
+                        </button>
+                      )}
+                      {puedeCambiarDest(o) && (
+                        <button onClick={() => setCambiarDest(o)} style={{ background: o.recibe_nombre ? "#EFF6FF" : "none", color: o.recibe_nombre ? "#1D4ED8" : BLACK, border: `1.5px solid ${o.recibe_nombre ? "#1D4ED8" : GRAY2}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <User size={16} /> {o.retiro_local ? "Quién retira" : "Quién recibe"}
+                        </button>
+                      )}
+                      <button onClick={() => abrirConDatosFrescos(setFacturaImagen, o)} style={{ background: "none", color: RED, border: `1.5px solid ${RED}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
                         <ImageIcon size={16} /> Factura
                       </button>
-                      <button onClick={() => setPedidoAEliminar(o)} title="Eliminar" style={{ background: "none", color: RED, border: `1.5px solid ${RED}`, borderRadius: 10, padding: "12px 14px", cursor: "pointer", display: "inline-flex", alignItems: "center" }}>
+                      {!esEmpacador && o.tipo !== "cotizacion" && !retornosDePedido(retornos, o).some(r => r.tipo_retorno === "total") && (
+                        <button onClick={() => setPedidoARetornar(o)} style={{ background: "none", color: BLACK, border: `1.5px solid ${BLACK}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <RefreshCw size={16} /> Retornar
+                        </button>
+                      )}
+                      {!esEmpacador && <button onClick={() => setPedidoAEliminar(o)} title="Eliminar" style={{ background: "none", color: RED, border: `1.5px solid ${RED}`, borderRadius: 10, padding: "12px 14px", cursor: "pointer", display: "inline-flex", alignItems: "center" }}>
                         <Trash2 size={16} />
-                      </button>
+                      </button>}
                     </div>
                   </div>
                 ))}
@@ -6286,8 +15589,66 @@ function AdminView() {
                 onGuiaImpresa={(id, valor) => setOrders(prev => prev.map(o => o.id === id ? { ...o, guia_impresa: valor } : o))}
               />
             )}
+            {/* MODAL CAMBIAR SUCURSAL DE ENVÍO */}
+            {cambiarEnvio && (
+              <CambiarEnvioModal
+                pedido={cambiarEnvio}
+                empresas={empresas}
+                sucursales={sucursales}
+                esAdmin={esAdminCompleto}
+                cambiosPrevios={cambiosDe(cambiarEnvio.id)}
+                onClose={() => setCambiarEnvio(null)}
+                onHecho={(act, fila) => {
+                  setOrders(prev => prev.map(o => o.id === act.id ? { ...o, empresa_envio_id: act.empresa_envio_id, empresa_envio_nombre: act.empresa_envio_nombre, sucursal_id: act.sucursal_id, sucursal_nombre: act.sucursal_nombre, guia_impresa: act.guia_impresa, guia_impresa_at: act.guia_impresa_at } : o));
+                  setCambiosEnvio(prev => [{ ...fila, hecho_por_nombre: user?.nombre || null }, ...prev]);
+                  cargarCambiosEnvio();
+                  showToast(`Envío de ${act.codigo} cambiado a ${act.sucursal_nombre}`);
+                }}
+                onGuia={(act) => { setCambiarEnvio(null); setShippingLabel(act); }}
+                onAvisar={(act) => notifyWhatsApp(act, act.estado)}
+              />
+            )}
+            {/* MODAL PASAR DE RETIRO EN EL LOCAL A ENVÍO (pedidos manuales) */}
+            {pasarAEnvio && (
+              <CambiarEntregaModal
+                pedido={pasarAEnvio}
+                empresas={empresas}
+                sucursales={sucursales}
+                onClose={() => setPasarAEnvio(null)}
+                onHecho={(act) => { fusionarPedido(act); showToast(`${act.codigo} pasado a envío${act.costo_envio > 0 ? ` (+$${Number(act.costo_envio).toFixed(2)})` : ""}`); }}
+                onGuia={(act) => { setPasarAEnvio(null); setShippingLabel(act); }}
+                onAvisar={(act) => notifyWhatsApp(act, act.estado)}
+              />
+            )}
+            {/* MODAL QUIÉN RECIBE / RETIRA (pedidos manuales) */}
+            {cambiarDest && (
+              <EditarDestinatarioModal
+                pedido={cambiarDest}
+                onClose={() => setCambiarDest(null)}
+                onHecho={(act) => { fusionarPedido(act); showToast(act.recibe_nombre ? `${act.codigo}: ${act.retiro_local ? "lo retira" : "recibe"} ${act.recibe_nombre}` : `${act.codigo}: vuelve a nombre del cliente`); }}
+                onGuia={(act) => { setCambiarDest(null); setShippingLabel(act); }}
+              />
+            )}
             {/* MODAL IMAGEN/PDF DE FACTURA */}
             {facturaImagen && <OrderImageModal order={facturaImagen} onClose={() => setFacturaImagen(null)} />}
+            {/* MODAL RETORNAR PEDIDO */}
+            {pedidoARetornar && (
+              <RetornarPedidoModal
+                pedido={pedidoARetornar}
+                productos={products}
+                retornos={retornos}
+                onClose={() => setPedidoARetornar(null)}
+                onHecho={(fila, odoo) => {
+                  setRetornos(prev => [fila, ...prev.filter(r => r.id !== fila.id)]);
+                  const cod = pedidoARetornar.codigo;
+                  setPedidoARetornar(null);
+                  if (odoo.estado === "devuelto") showToast(`Retorno de ${cod} registrado · Odoo: ${odoo.detalle}`);
+                  else if (odoo.estado === "sin_odoo") showToast(`Retorno de ${cod} registrado (el pedido no estaba en Odoo)`);
+                  else showToast(`Retorno de ${cod} registrado SOLO en la web: falta devolver el inventario en Odoo`);
+                  if (odoo.aviso) alert(odoo.aviso);
+                }}
+              />
+            )}
             {/* MODAL CONFIRMAR ELIMINACIÓN */}
             {pedidoAEliminar && createPortal(
               <div className="oft-overlay" style={S.overlay} onClick={() => !eliminando && setPedidoAEliminar(null)}>
@@ -7272,6 +16633,7 @@ function AdminView() {
         {/* ═══════════ BANNERS PROMOCIONALES (CARRUSEL DEL INICIO) ═══════════ */}
         {/* ═══════════ ANALÍTICA WEB ═══════════ */}
         {tab === "analytics" && esAdminCompleto && <AnalyticsPanel />}
+        {tab === "despacho" && <DespachoPanel />}
 
         {tab === "banners" && esAdminCompleto && (
           <>
@@ -7497,6 +16859,9 @@ function AdminView() {
 
         {/* ═══════════ DESCUENTOS ═══════════ */}
         {tab === "ofertas" && esAdminCompleto && <OfertasAdmin />}
+        {tab === "fraude" && esAdminCompleto && <FraudePanel onCambio={cargarRiesgos} />}
+        {tab === "metricas" && esAdminCompleto && <MetricasPanel desde={rangoMetricasISO[0]} hasta={rangoMetricasISO[1]} filtro={renderFiltroPeriodo()} />}
+        {tab === "finanzas" && esAdminCompleto && <FinanzasPanel desde={rangoMetricasISO[0]} hasta={rangoMetricasISO[1]} filtro={renderFiltroPeriodo()} productos={products} onCostosCambio={() => setCostosVer(v => v + 1)} />}
 
         {tab === "descuentos" && esAdminCompleto && (
           <>
@@ -7508,7 +16873,7 @@ function AdminView() {
             </div>
 
             <p style={{ fontSize: 13, color: GRAY3, marginBottom: 20, maxWidth: 560 }}>
-              Crea códigos de descuento que tus clientes pueden usar al pagar. Pueden aplicar a <strong>toda la tienda</strong> o a <strong>productos seleccionados</strong>.
+              Crea códigos de descuento que tus clientes pueden usar al pagar. Pueden ser un <strong>porcentaje</strong> (a toda la tienda o a productos seleccionados) o un <strong>monto en dólares</strong>, útil para notas de crédito de un cliente.
             </p>
 
             {/* LISTA DE DESCUENTOS */}
@@ -7528,23 +16893,42 @@ function AdminView() {
                           {d.codigo}
                           <button onClick={() => { navigator.clipboard?.writeText(d.codigo); showToast("Código copiado"); }} title="Copiar" style={{ background: "none", border: "none", cursor: "pointer", color: GRAY3, display: "flex" }}><FileText size={14} /></button>
                         </div>
-                        <div style={{ fontSize: 24, fontWeight: 900, marginTop: 2 }}>{d.porcentaje}% OFF</div>
+                        <div style={{ fontSize: 24, fontWeight: 900, marginTop: 2 }}>{d.monto != null ? `$${Number(d.monto).toFixed(2)} de crédito` : `${d.porcentaje}% OFF`}</div>
+                        {d.nota && <div style={{ fontSize: 12, color: GRAY3, marginTop: 2 }}>{d.nota}</div>}
                       </div>
                       <span style={{ fontSize: 10, fontWeight: 800, padding: "3px 8px", borderRadius: 8, background: d.activo ? "#D4EDDA" : GRAY2, color: d.activo ? "#155724" : GRAY3 }}>
                         {d.activo ? "ACTIVO" : "PAUSADO"}
                       </span>
                     </div>
-                    <div style={{ fontSize: 12, color: GRAY3, marginBottom: 14, display: "flex", alignItems: "center", gap: 5 }}>
-                      {d.tipo_aplicacion === "tienda"
+                    <div style={{ fontSize: 12, color: GRAY3, marginBottom: 6, display: "flex", alignItems: "center", gap: 5 }}>
+                      {d.monto != null
+                        ? <><ShoppingBag size={13} /> Se descuenta del total del pedido</>
+                        : d.tipo_aplicacion === "tienda"
                         ? <><ShoppingBag size={13} /> Toda la tienda</>
                         : <><Tag size={13} /> {(d.productos_ids || []).length} producto(s) seleccionado(s)</>
                       }
                     </div>
+                    <div style={{ fontSize: 12, marginBottom: 14, color: (d.usos_max != null && (d.usos || 0) >= d.usos_max) ? RED : GRAY3, fontWeight: (d.usos_max != null && (d.usos || 0) >= d.usos_max) ? 700 : 400 }}>
+                      {d.usos_max != null
+                        ? ((d.usos || 0) >= d.usos_max ? "Ya se usó (un solo uso)" : "Un solo uso · disponible")
+                        : `Sin límite de usos · usado ${d.usos || 0} ${(d.usos || 0) === 1 ? "vez" : "veces"}`}
+                      {(d.usos || 0) > 0 && d.usos_max != null && (
+                        <button onClick={() => reiniciarUsosDescuento(d)} style={{ marginLeft: 8, background: "none", border: "none", color: BLACK, textDecoration: "underline", cursor: "pointer", fontSize: 12, padding: 0 }}>Volver a habilitar</button>
+                      )}
+                    </div>
+                    {d.usos_max != null && (d.usos || 0) > d.usos_max && (
+                      <div style={{ background: "#FFF1F1", border: `1px solid ${RED}`, borderRadius: 8, padding: "7px 10px", fontSize: 12, color: "#B01519", fontWeight: 700, marginBottom: 10 }}>
+                        Atención: se usó {d.usos} veces y solo se permitía {d.usos_max}. Revisa los pedidos que traen este código.
+                      </div>
+                    )}
+                    <button onClick={() => setTarjetaCodigo(d)} className="oft-btn-press" style={{ width: "100%", justifyContent: "center", background: BLACK, color: WHITE, border: "none", borderRadius: 8, padding: "9px", fontSize: 12.5, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6, marginBottom: 8 }}>
+                      <Download size={14} /> Imagen / PDF para el cliente
+                    </button>
                     <div style={{ display: "flex", gap: 8 }}>
                       <button onClick={() => toggleDescuento(d)} className="oft-btn-press" style={{ flex: 1, justifyContent: "center", background: WHITE, color: BLACK, border: `1.5px solid ${GRAY2}`, borderRadius: 8, padding: "8px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
                         {d.activo ? "Pausar" : "Activar"}
                       </button>
-                      <button onClick={() => setDescForm({ id: d.id, codigo: d.codigo, tipo_aplicacion: d.tipo_aplicacion, porcentaje: String(d.porcentaje), productos_ids: d.productos_ids || [], activo: d.activo })} className="oft-btn-press" style={{ justifyContent: "center", background: "none", color: BLACK, border: `1.5px solid ${BLACK}`, borderRadius: 8, padding: "8px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <button onClick={() => setDescForm({ id: d.id, codigo: d.codigo, tipo_aplicacion: d.tipo_aplicacion, porcentaje: d.porcentaje != null ? String(d.porcentaje) : "10", productos_ids: d.productos_ids || [], activo: d.activo, tipo_valor: d.monto != null ? "monto" : "porcentaje", monto: d.monto != null ? String(d.monto) : "", un_solo_uso: d.usos_max != null, nota: d.nota || "" })} className="oft-btn-press" style={{ justifyContent: "center", background: "none", color: BLACK, border: `1.5px solid ${BLACK}`, borderRadius: 8, padding: "8px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                         <PencilIcon size={13} />
                       </button>
                       <button onClick={() => eliminarDescuento(d)} className="oft-btn-press" style={{ justifyContent: "center", background: "none", color: RED, border: `1.5px solid ${RED}`, borderRadius: 8, padding: "8px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center" }}>
@@ -7556,8 +16940,10 @@ function AdminView() {
               </div>
             )}
 
+            {tarjetaCodigo && <TarjetaCodigoModal d={tarjetaCodigo} onClose={() => setTarjetaCodigo(null)} />}
+
             {/* MODAL CREAR / EDITAR DESCUENTO */}
-            {descForm && (
+            {descForm && createPortal(
               <div className="oft-overlay oft-overlay-doc" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 16px", WebkitOverflowScrolling: "touch", overscrollBehavior: "contain" }} onClick={() => !guardandoDesc && setDescForm(null)}>
                 <div className="oft-qv-pop" style={{ background: WHITE, borderRadius: 16, maxWidth: 460, width: "92%", margin: "0 auto", padding: 24 }} onClick={e => e.stopPropagation()}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
@@ -7566,11 +16952,60 @@ function AdminView() {
                   </div>
 
                   <label style={S.label}>Código del descuento *</label>
-                  <input style={{ ...S.input, textTransform: "uppercase", fontWeight: 800, letterSpacing: 1 }} placeholder="Ej: VERANO10" value={descForm.codigo} onChange={e => setDescForm({ ...descForm, codigo: e.target.value.toUpperCase() })} />
+                  <input style={{ ...S.input, textTransform: "uppercase", fontWeight: 800, letterSpacing: 1 }} placeholder={descForm.tipo_valor === "monto" ? "Ej: NC-7K3QX9" : "Ej: VERANO10"} value={descForm.codigo} onChange={e => setDescForm({ ...descForm, codigo: e.target.value.toUpperCase() })} />
+                  {(() => {
+                    const cod = (descForm.codigo || "").trim().toUpperCase();
+                    const dup = !!cod && descuentos.some(x => x.id !== descForm.id && String(x.codigo || "").toUpperCase() === cod);
+                    return (
+                      <div style={{ margin: "-6px 0 12px", fontSize: 11.5, color: GRAY3 }}>
+                        {dup && <div style={{ color: RED, fontWeight: 800, fontSize: 12.5, marginBottom: 4 }}>Ese código ya existe. Elige otro o usa una sugerencia.</div>}
+                        {descForm.tipo_valor === "monto" && !descForm.id && <div style={{ marginBottom: 4 }}>Un crédito vale dinero: usa un código difícil de adivinar.</div>}
+                        {!descForm.id && sugCodigos.length > 0 && (
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                            <span>Sugerencias libres:</span>
+                            {sugCodigos.map(c => (
+                              <button key={c} type="button" onClick={() => setDescForm({ ...descForm, codigo: c })}
+                                style={{ background: descForm.codigo.toUpperCase() === c ? "#FFF5F5" : WHITE, border: `1.5px solid ${descForm.codigo.toUpperCase() === c ? RED : GRAY2}`, borderRadius: 8, padding: "4px 9px", fontSize: 12, fontWeight: 800, letterSpacing: 0.5, cursor: "pointer", fontFamily: "monospace", color: BLACK }}>{c}</button>
+                            ))}
+                            <button type="button" onClick={() => setSemillaSug(n => n + 1)} style={{ background: "none", border: "none", color: BLACK, textDecoration: "underline", cursor: "pointer", fontSize: 12, padding: 0 }}>Otras ideas</button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
-                  <label style={S.label}>Porcentaje de descuento (%) *</label>
-                  <input type="number" min="1" max="100" style={S.input} placeholder="Ej: 10" value={descForm.porcentaje} onChange={e => setDescForm({ ...descForm, porcentaje: e.target.value })} />
+                  <label style={S.label}>¿Cómo se descuenta?</label>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
+                    {[["porcentaje", "Porcentaje (%)", "Ej: 10% de descuento"], ["monto", "Monto en $", "Ej: nota de crédito de $25"]].map(([k, t, sub]) => (
+                      <div key={k} onClick={() => setDescForm({ ...descForm, tipo_valor: k, tipo_aplicacion: k === "monto" ? "tienda" : descForm.tipo_aplicacion, un_solo_uso: k === "monto" && !descForm.id ? true : descForm.un_solo_uso })}
+                        style={{ border: `2px solid ${descForm.tipo_valor === k ? RED : GRAY2}`, background: descForm.tipo_valor === k ? "#FFF5F5" : WHITE, borderRadius: 10, padding: "10px 12px", cursor: "pointer", textAlign: "center" }}>
+                        <div style={{ fontWeight: 800, fontSize: 13 }}>{t}</div>
+                        <div style={{ fontSize: 11, color: GRAY3, marginTop: 2 }}>{sub}</div>
+                      </div>
+                    ))}
+                  </div>
 
+                  {descForm.tipo_valor === "monto" ? (
+                    <>
+                      <label style={S.label}>Monto del descuento (US$) *</label>
+                      <input type="number" min="0.01" step="0.01" style={S.input} placeholder="Ej: 25" value={descForm.monto} onChange={e => setDescForm({ ...descForm, monto: e.target.value })} />
+                      <div style={{ fontSize: 11.5, color: GRAY3, margin: "-6px 0 12px" }}>Se resta del total de los productos. Si el pedido es menor que el monto, solo se descuenta lo que cubra el pedido (el resto no se guarda para después).</div>
+                      <label style={S.label}>Nota interna (opcional)</label>
+                      <input style={S.input} placeholder="Ej: Nota de crédito de Juan Pérez, factura 123" value={descForm.nota} onChange={e => setDescForm({ ...descForm, nota: e.target.value })} />
+                    </>
+                  ) : (
+                    <>
+                      <label style={S.label}>Porcentaje de descuento (%) *</label>
+                      <input type="number" min="1" max="100" style={S.input} placeholder="Ej: 10" value={descForm.porcentaje} onChange={e => setDescForm({ ...descForm, porcentaje: e.target.value })} />
+                    </>
+                  )}
+
+                  <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 13, margin: "4px 0 14px", cursor: "pointer" }}>
+                    <input type="checkbox" checked={!!descForm.un_solo_uso} onChange={e => setDescForm({ ...descForm, un_solo_uso: e.target.checked })} style={{ marginTop: 3 }} />
+                    <span><strong>Un solo uso</strong> — el código deja de servir después de la primera compra{descForm.tipo_valor === "monto" ? " (recomendado para notas de crédito)" : ""}.</span>
+                  </label>
+
+                  {descForm.tipo_valor !== "monto" && (<>
                   <label style={S.label}>¿A qué aplica?</label>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 12 }}>
                     <div onClick={() => setDescForm({ ...descForm, tipo_aplicacion: "tienda" })}
@@ -7584,9 +17019,10 @@ function AdminView() {
                       <div style={{ fontWeight: 800, fontSize: 13, marginTop: 6 }}>Productos elegidos</div>
                     </div>
                   </div>
+                  </>)}
 
                   {/* SELECTOR DE PRODUCTOS */}
-                  {descForm.tipo_aplicacion === "productos" && (
+                  {descForm.tipo_valor !== "monto" && descForm.tipo_aplicacion === "productos" && (
                     <div style={{ marginBottom: 12 }}>
                       <label style={S.label}>Elige los productos ({descForm.productos_ids.length} seleccionados)</label>
                       <div style={{ border: `1px solid ${GRAY2}`, borderRadius: 10, maxHeight: 220, overflowY: "auto" }}>
@@ -7619,7 +17055,8 @@ function AdminView() {
                     </button>
                   </div>
                 </div>
-              </div>
+              </div>,
+              document.body
             )}
           </>
         )}
@@ -7721,6 +17158,12 @@ function AdminView() {
                               <option value="reembolsado">Reembolsado</option>
                               <option value="rechazado">Rechazado</option>
                             </select>
+                            {r.tipo_retorno === "parcial" && r.estado !== "rechazado" && r.codigo_pedido && r.odoo_estado === "devuelto" && (r.items_retornados || []).length > 0 && (
+                              <button onClick={() => corregirFacturaRetorno(r)} disabled={!!corrigiendoFacturaId} className="oft-btn-press" title="Baja de la venta/factura de Odoo las piezas devueltas (o emite la nota de crédito si ya está publicada). Se puede repetir sin riesgo."
+                                style={{ background: "none", color: BLACK, border: `1.5px solid ${BLACK}`, borderRadius: 8, padding: "8px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6, opacity: corrigiendoFacturaId ? 0.6 : 1 }}>
+                                {corrigiendoFacturaId === r.id ? "Corrigiendo…" : "Corregir factura en Odoo"}
+                              </button>
+                            )}
                             <button onClick={() => abrirEditarRetorno(r)} className="oft-btn-press" style={{ background: "none", color: BLACK, border: `1.5px solid ${BLACK}`, borderRadius: 8, padding: "8px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 5 }}>
                               <PencilIcon size={14} /> Editar
                             </button>
@@ -7737,7 +17180,7 @@ function AdminView() {
             })()}
 
             {/* MODAL CREAR / EDITAR RETORNO */}
-            {retornoForm && (
+            {retornoForm && createPortal(
               <div className="oft-overlay oft-overlay-doc" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 16px", WebkitOverflowScrolling: "touch", overscrollBehavior: "contain" }} onClick={() => !guardandoRetorno && setRetornoForm(null)}>
                 <div className="oft-qv-pop" style={{ background: WHITE, borderRadius: 16, maxWidth: 480, width: "92%", margin: "0 auto", padding: 24 }} onClick={e => e.stopPropagation()}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
@@ -7849,193 +17292,21 @@ function AdminView() {
                     </button>
                   </div>
                 </div>
-              </div>
+              </div>,
+              document.body
             )}
           </>
         )}
 
         {/* ═══════════ ANÁLISIS DE STOCK ═══════════ */}
-        {tab === "analisis" && esAdminCompleto && (() => {
-          const money = (n) => "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-          return (
-          <>
-            <div style={{ fontSize: 22, fontWeight: 900, marginBottom: 8, display: "flex", alignItems: "center", gap: 10 }}><TrendingUp size={24} color={RED} /> Análisis de Stock</div>
-            <p style={{ fontSize: 13, color: GRAY3, marginBottom: 24, maxWidth: 600 }}>
-              Basado solo en ventas reales de tu web. Tiempo de reposición de proveedor: <strong>{LEAD_TIME_DIAS} días</strong>.
-            </p>
-
-            {analisisStock.length === 0 ? (
-              <div style={{ background: WHITE, border: `1px dashed ${GRAY2}`, borderRadius: 14, padding: 40, textAlign: "center", color: GRAY3 }}>
-                <TrendingUp size={36} color={GRAY3} strokeWidth={1.4} style={{ marginBottom: 10 }} />
-                <div style={{ fontWeight: 700, marginBottom: 4 }}>Aún no hay suficientes ventas</div>
-                <div style={{ fontSize: 13 }}>El análisis aparecerá cuando tengas pedidos pagados con productos vinculados.</div>
-              </div>
-            ) : (
-              <>
-                <EditorEmailAlertasReposicion showToast={showToast} />
-                {/* ALERTA: REPONER URGENTE */}
-                {urgentesReponer.length > 0 && (
-                  <div style={{ background: "#FFF3CD", border: "2px solid #856404", borderRadius: 14, padding: 18, marginBottom: 24 }}>
-                    <div style={{ fontWeight: 900, fontSize: 15, color: "#856404", marginBottom: 10, display: "flex", alignItems: "center", gap: 8 }}>
-                      ⚠️ Reponer pronto ({urgentesReponer.length})
-                    </div>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                      {urgentesReponer.slice(0, 5).map(f => (
-                        <div key={f.producto_id} style={{ display: "flex", alignItems: "center", gap: 10, background: WHITE, borderRadius: 8, padding: "8px 12px" }}>
-                          {f.prod.imagen_url ? <img src={f.prod.imagen_url} style={{ width: 30, height: 30, borderRadius: 5, objectFit: "cover" }} /> : <div style={{ width: 30, height: 30, borderRadius: 5, background: GRAY }} />}
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontWeight: 700, fontSize: 13 }}>{f.prod.nombre}</div>
-                            <div style={{ fontSize: 11, color: GRAY3 }}>{f.prod.referencia || "—"} · Stock: {f.stockActual} uds</div>
-                          </div>
-                          <div style={{ textAlign: "right" }}>
-                            <div style={{ fontWeight: 900, color: f.diasParaReponer === 0 ? RED : "#856404", fontSize: 14 }}>
-                              {f.diasParaReponer === 0 ? "Reponer YA" : `Reponer en ${f.diasParaReponer} día${f.diasParaReponer === 1 ? "" : "s"}`}
-                            </div>
-                            <div style={{ fontSize: 11, color: GRAY3 }}>Comprar ~{f.sugerenciaCompra} uds</div>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                    {urgentesReponer.length > 0 && (
-                      <button onClick={() => setRankingModal("reponer")} className="oft-btn-press" style={{ marginTop: 12, background: "none", border: "none", color: "#856404", fontWeight: 800, fontSize: 13, cursor: "pointer", padding: 0, textDecoration: "underline" }}>
-                        Ver todos y filtrar por proveedor →
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {/* GRID: ROTACIÓN + INGRESO */}
-                <div className="oft-dash-grid-2" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 24 }}>
-                  {/* MEJOR ROTACIÓN */}
-                  <div className="oft-widget" style={{ background: WHITE, borderRadius: 14, padding: 20, border: `1px solid ${GRAY2}` }}>
-                    <div style={{ fontWeight: 800, marginBottom: 4, display: "flex", alignItems: "center", gap: 8 }}><RefreshCw size={17} color={RED} /> Mejor rotación</div>
-                    <div style={{ fontSize: 12, color: GRAY3, marginBottom: 14 }}>Unidades vendidas por día (promedio)</div>
-                    {rotacionOrdenado.slice(0, 5).map((f, i) => (
-                      <div key={f.producto_id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: i < 4 ? `1px solid ${GRAY2}` : "none" }}>
-                        <div style={{ fontSize: 14, fontWeight: 900, color: GRAY3, width: 18 }}>{i + 1}</div>
-                        {f.prod.imagen_url ? <img src={f.prod.imagen_url} style={{ width: 32, height: 32, borderRadius: 6, objectFit: "cover" }} /> : <div style={{ width: 32, height: 32, borderRadius: 6, background: GRAY }} />}
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontWeight: 700, fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.prod.nombre}</div>
-                          <div style={{ fontSize: 10, color: GRAY3 }}>{f.cantidad} uds en {f.diasDesdeInicio} días</div>
-                        </div>
-                        <div style={{ fontWeight: 900, fontSize: 13, color: RED }}>{f.velocidadDiaria.toFixed(2)}/día</div>
-                      </div>
-                    ))}
-                    {rotacionOrdenado.length > 5 && (
-                      <button onClick={() => setRankingModal("rotacion")} className="oft-btn-press" style={{ marginTop: 10, background: "none", border: "none", color: RED, fontWeight: 800, fontSize: 12, cursor: "pointer", padding: 0, textDecoration: "underline" }}>
-                        Ver los {Math.min(rotacionOrdenado.length, 50)} productos →
-                      </button>
-                    )}
-                  </div>
-
-                  {/* MÁS CASH */}
-                  <div className="oft-widget" style={{ background: WHITE, borderRadius: 14, padding: 20, border: `1px solid ${GRAY2}` }}>
-                    <div style={{ fontWeight: 800, marginBottom: 4, display: "flex", alignItems: "center", gap: 8 }}><DollarSign size={17} color={RED} /> Más ingreso generado</div>
-                    <div style={{ fontSize: 12, color: GRAY3, marginBottom: 14 }}>Ingreso total por producto</div>
-                    {ingresoOrdenado.slice(0, 5).map((f, i) => (
-                      <div key={f.producto_id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: i < 4 ? `1px solid ${GRAY2}` : "none" }}>
-                        <div style={{ fontSize: 14, fontWeight: 900, color: GRAY3, width: 18 }}>{i + 1}</div>
-                        {f.prod.imagen_url ? <img src={f.prod.imagen_url} style={{ width: 32, height: 32, borderRadius: 6, objectFit: "cover" }} /> : <div style={{ width: 32, height: 32, borderRadius: 6, background: GRAY }} />}
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontWeight: 700, fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.prod.nombre}</div>
-                          <div style={{ fontSize: 10, color: GRAY3 }}>{f.margen !== null ? `Margen: ${money(f.margen)}` : "Margen: sin costo cargado"}</div>
-                        </div>
-                        <div style={{ fontWeight: 900, fontSize: 13, color: RED }}>{money(f.ingreso)}</div>
-                      </div>
-                    ))}
-                    {ingresoOrdenado.length > 5 && (
-                      <button onClick={() => setRankingModal("ingreso")} className="oft-btn-press" style={{ marginTop: 10, background: "none", border: "none", color: RED, fontWeight: 800, fontSize: 12, cursor: "pointer", padding: 0, textDecoration: "underline" }}>
-                        Ver los {Math.min(ingresoOrdenado.length, 50)} productos →
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* INGRESOS POR CATEGORÍA */}
-                {ingresoPorCategoria.length > 0 && (
-                  <div style={{ background: WHITE, borderRadius: 14, padding: 20, border: `1px solid ${GRAY2}`, marginBottom: 24 }}>
-                    <div style={{ fontWeight: 800, marginBottom: 4, display: "flex", alignItems: "center", gap: 8 }}><DollarSign size={17} color={RED} /> Ingresos por categoría</div>
-                    <div style={{ fontSize: 12, color: GRAY3, marginBottom: 14 }}>Qué línea de productos genera más dinero en total (todos los proveedores juntos)</div>
-                    {(() => {
-                      const maxIngreso = ingresoPorCategoria[0]?.ingreso || 1;
-                      return ingresoPorCategoria.map((c, i) => (
-                        <div key={c.categoria_id} style={{ padding: "9px 0", borderBottom: i < ingresoPorCategoria.length - 1 ? `1px solid ${GRAY2}` : "none" }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 5 }}>
-                            <span style={{ fontWeight: 700, fontSize: 13 }}>{i + 1}. {c.categoria}</span>
-                            <span style={{ fontWeight: 900, fontSize: 13.5, color: RED }}>{money(c.ingreso)}</span>
-                          </div>
-                          <div style={{ height: 6, borderRadius: 4, background: GRAY, overflow: "hidden" }}>
-                            <div style={{ height: "100%", width: `${Math.max(2, (c.ingreso / maxIngreso) * 100)}%`, background: RED, borderRadius: 4 }} />
-                          </div>
-                          <div style={{ fontSize: 10.5, color: GRAY3, marginTop: 3 }}>{c.productos} producto{c.productos !== 1 ? "s" : ""} · {c.cantidad} unidades vendidas</div>
-                        </div>
-                      ));
-                    })()}
-                  </div>
-                )}
-
-                {/* VENTAS POR ZONA/UBICACIÓN */}
-                <div style={{ background: WHITE, borderRadius: 14, padding: 20, border: `1px solid ${GRAY2}`, marginBottom: 24 }}>
-                  <div style={{ fontWeight: 800, marginBottom: 4, display: "flex", alignItems: "center", gap: 8 }}><MapPin size={17} color={RED} /> Ventas por zona</div>
-                  <div style={{ fontSize: 12, color: GRAY3, marginBottom: 14 }}>Según sucursal de destino, o la dirección del cliente cuando no hay sucursal</div>
-                  {ventasPorArea.length === 0 ? (
-                    <div style={{ fontSize: 13, color: GRAY3, padding: "10px 0" }}>Todavía no hay pedidos suficientes para mostrar zonas.</div>
-                  ) : (
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "4px 24px" }}>
-                      {ventasPorArea.slice(0, 10).map((f, i) => (
-                        <div key={f.area} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: `1px solid ${GRAY2}` }}>
-                          <div style={{ fontSize: 13, fontWeight: 900, color: GRAY3, width: 18 }}>{i + 1}</div>
-                          <div style={{ flex: 1, minWidth: 0 }}>
-                            <div style={{ fontWeight: 700, fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.area}</div>
-                            <div style={{ fontSize: 10, color: GRAY3 }}>{f.pedidos} pedido{f.pedidos === 1 ? "" : "s"}</div>
-                          </div>
-                          <div style={{ fontWeight: 900, fontSize: 13, color: RED }}>{money(f.total)}</div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {ventasPorArea.length > 10 && (
-                    <button onClick={() => setRankingModal("zona")} className="oft-btn-press" style={{ marginTop: 12, background: "none", border: "none", color: RED, fontWeight: 800, fontSize: 12, cursor: "pointer", padding: 0, textDecoration: "underline" }}>
-                      Ver las {Math.min(ventasPorArea.length, 50)} zonas →
-                    </button>
-                  )}
-                </div>
-
-                {/* TABLA COMPLETA */}
-                <div style={{ background: WHITE, borderRadius: 14, border: `1px solid ${GRAY2}`, overflow: "hidden" }}>
-                  <div style={{ padding: "16px 20px", borderBottom: `1px solid ${GRAY2}`, fontWeight: 800 }}>Detalle completo por producto</div>
-                  <div className="oft-table-wrap" style={{ overflowX: "auto" }}>
-                    <table style={S.table}>
-                      <thead><tr>{["Producto","Vendidos","Vel./día","Ingreso","Margen","Stock","Días p/ agotar","Comprar","Reponer en"].map(h=><th key={h} style={S.th}>{h}</th>)}</tr></thead>
-                      <tbody>
-                        {analisisStock.sort((a,b) => b.ingreso - a.ingreso).map(f => (
-                          <tr key={f.producto_id}>
-                            <td style={{ ...S.td, fontWeight: 700 }}>{f.prod.nombre}<div style={{ fontSize: 11, color: GRAY3, fontWeight: 400 }}>{f.prod.referencia || "—"}</div></td>
-                            <td style={S.td}>{f.cantidad}</td>
-                            <td style={S.td}>{f.velocidadDiaria.toFixed(2)}</td>
-                            <td style={{ ...S.td, fontWeight: 700 }}>{money(f.ingreso)}</td>
-                            <td style={S.td}>{f.margen !== null ? money(f.margen) : <span style={{ color: GRAY3 }}>—</span>}</td>
-                            <td style={S.td}>{f.tieneStock ? f.stockActual : <span style={{ color: GRAY3, fontSize: 11 }}>Sin Odoo</span>}</td>
-                            <td style={S.td}>{f.diasHastaAgotar !== null ? `${f.diasHastaAgotar} días` : <span style={{ color: GRAY3 }}>—</span>}</td>
-                            <td style={{ ...S.td, fontWeight: 700, color: RED }}>{f.sugerenciaCompra} uds</td>
-                            <td style={S.td}>
-                              {f.diasParaReponer !== null ? (
-                                <span style={{ fontWeight: 800, color: f.diasParaReponer <= 3 ? RED : "#856404" }}>
-                                  {f.diasParaReponer === 0 ? "Ya" : `${f.diasParaReponer}d`}
-                                </span>
-                              ) : <span style={{ color: GRAY3 }}>—</span>}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              </>
-            )}
-          </>
-          );
-        })()}
+        {tab === "analisis" && esAdminCompleto && (
+          <AnalisisStockPanel
+            categories={categories}
+            ingresoPorCategoria={ingresoPorCategoria}
+            ventasPorArea={ventasPorArea}
+            extra={<div style={{ marginTop: 24 }}><EditorEmailAlertasReposicion showToast={showToast} /></div>}
+          />
+        )}
 
         {/* ═══════════ PROVEEDORES ═══════════ */}
         {tab === "proveedores" && esAdminCompleto && (
@@ -8051,6 +17322,7 @@ function AdminView() {
               genera cada uno. Para saber qué reponer y descargar la lista por proveedor, ve a{" "}
               <strong>Análisis de Stock → Reponer pronto</strong>.
             </p>
+            <ProveedoresOdoo proveedoresWeb={proveedores} onCambio={async () => { try { setProveedores((await sb.get("proveedores", "?order=nombre.asc")) || []); } catch (_e) {} await cargarRepartoProv(); }} />
             {proveedores.length === 0 ? (
               <div style={{ background: WHITE, borderRadius: 16, padding: "40px 24px", border: `2px dashed ${GRAY2}`, textAlign: "center" }}>
                 <div style={{ width: 64, height: 64, borderRadius: "50%", background: GRAY, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px" }}>
@@ -8106,6 +17378,25 @@ function AdminView() {
                           <div style={{ fontSize: 11, color: GRAY3 }}>Productos en catálogo</div>
                         </div>
                       </div>
+
+                      {estimadoPorCompras && estimadoPorCompras.comp[pv.id] && (() => {
+                        const cp = estimadoPorCompras.comp[pv.id], es = estimadoPorCompras.mapa[pv.id] || { ingreso: 0, unidades: 0, productos: new Set(), compartidos: new Set() };
+                        return (
+                          <div style={{ marginTop: 14, padding: 12, background: GRAY, borderRadius: 10 }} data-testid={`prov-compras-${pv.id}`}>
+                            <div style={{ fontSize: 12, fontWeight: 800, marginBottom: 8 }}>Según tus compras en Odoo</div>
+                            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 10 }}>
+                              <div><div style={{ fontSize: 18, fontWeight: 900 }}>{money(cp.total)}</div><div style={{ fontSize: 11, color: GRAY3 }}>Comprado ({cp.compras} orden{cp.compras === 1 ? "" : "es"})</div></div>
+                              <div><div style={{ fontSize: 18, fontWeight: 900 }}>{Math.round(Number(cp.piezas) || 0).toLocaleString("en-US")}</div><div style={{ fontSize: 11, color: GRAY3 }}>Piezas de {cp.productos} producto(s) de la web</div></div>
+                              <div><div style={{ fontSize: 18, fontWeight: 900, color: RED }}>{money(es.ingreso)}</div><div style={{ fontSize: 11, color: GRAY3 }}>Ingreso web estimado</div></div>
+                              <div><div style={{ fontSize: 18, fontWeight: 900 }}>{Math.round(es.unidades).toLocaleString("en-US")}</div><div style={{ fontSize: 11, color: GRAY3 }}>Unidades vendidas estimadas</div></div>
+                            </div>
+                            <div style={{ fontSize: 11, color: GRAY3, marginTop: 8, lineHeight: 1.5 }}>
+                              {es.compartidos.size > 0 ? `${es.compartidos.size} producto(s) se compran también a otros proveedores: sus ventas se reparten según las piezas compradas a cada uno. ` : ""}
+                              Última compra: {cp.ultima || "—"}. Es un estimado; no cambia el proveedor del producto en la tienda.
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {numProductos > 0 && (
                         <>
@@ -8389,86 +17680,10 @@ function AdminView() {
                 <button onClick={generarReporteVentas} className="oft-btn-press" style={{ ...S.btnRed, padding: "10px 20px", height: 44 }}>
                   <FileSpreadsheet size={16} /> Generar reporte
                 </button>
-                {reporteFilas && (
-                  <button onClick={descargarReporteVentasPDF} disabled={reporteBusy} className="oft-btn-press" style={{ ...S.btnOutline, padding: "10px 20px", height: 44, opacity: reporteBusy ? 0.7 : 1 }}>
-                    <Download size={16} /> {reporteBusy ? "Generando..." : "Descargar PDF"}
-                  </button>
-                )}
               </div>
             </div>
 
-            {!reporteFilas ? (
-              <div style={{ background: WHITE, borderRadius: 16, padding: "40px 24px", border: `2px dashed ${GRAY2}`, textAlign: "center" }}>
-                <div style={{ width: 64, height: 64, borderRadius: "50%", background: GRAY, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px" }}>
-                  <FileText size={30} color={GRAY3} strokeWidth={1.5} />
-                </div>
-                <div style={{ fontWeight: 800, fontSize: 17, marginBottom: 6 }}>Elige un rango de fechas y genera el reporte</div>
-                <p style={{ fontSize: 14, color: GRAY3 }}>Vas a ver, por cada referencia vendida, cuántas unidades y cuánto ingreso generó en ese periodo.</p>
-              </div>
-            ) : reporteFilas.filas.length === 0 ? (
-              <div style={{ background: WHITE, borderRadius: 16, padding: "40px 24px", border: `2px dashed ${GRAY2}`, textAlign: "center" }}>
-                <div style={{ fontWeight: 800, fontSize: 17 }}>No hubo ventas en ese rango de fechas</div>
-              </div>
-            ) : (
-              <div style={{ background: WHITE, borderRadius: 16, border: `1px solid ${GRAY2}`, padding: 24, overflowX: "auto" }}>
-                {/* ── Este bloque es exactamente lo que se convierte en el PDF ── */}
-                <div ref={reporteVentasRef} style={{ padding: 24, fontFamily: "Helvetica, Arial, sans-serif" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 6, borderBottom: `3px solid ${RED}`, paddingBottom: 16 }}>
-                    <div>
-                      <div style={{ fontSize: 22, fontWeight: 900 }}>OFERTODO</div>
-                      <div style={{ fontSize: 12, color: GRAY3 }}>Reporte de Ventas</div>
-                    </div>
-                    <div style={{ textAlign: "right", fontSize: 12, color: GRAY3 }}>
-                      <div><strong style={{ color: BLACK }}>Periodo:</strong> {reporteDesde} a {reporteHasta}</div>
-                      <div>Generado: {new Date().toLocaleDateString("es-PA")}</div>
-                    </div>
-                  </div>
-
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, margin: "20px 0" }}>
-                    <div style={{ background: GRAY, borderRadius: 10, padding: 14, textAlign: "center" }}>
-                      <div style={{ fontSize: 20, fontWeight: 900 }}>{reporteFilas.pedidos}</div>
-                      <div style={{ fontSize: 11, color: GRAY3 }}>Pedidos</div>
-                    </div>
-                    <div style={{ background: GRAY, borderRadius: 10, padding: 14, textAlign: "center" }}>
-                      <div style={{ fontSize: 20, fontWeight: 900 }}>{reporteFilas.totalUnidades}</div>
-                      <div style={{ fontSize: 11, color: GRAY3 }}>Unidades vendidas</div>
-                    </div>
-                    <div style={{ background: "#FFF5F5", borderRadius: 10, padding: 14, textAlign: "center" }}>
-                      <div style={{ fontSize: 20, fontWeight: 900, color: RED }}>{money(reporteFilas.totalIngreso)}</div>
-                      <div style={{ fontSize: 11, color: GRAY3 }}>Ingreso total</div>
-                    </div>
-                  </div>
-
-                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
-                    <thead>
-                      <tr style={{ background: BLACK, color: WHITE }}>
-                        <th style={{ textAlign: "left", padding: "10px 8px" }}>Referencia</th>
-                        <th style={{ textAlign: "left", padding: "10px 8px" }}>Producto</th>
-                        <th style={{ textAlign: "center", padding: "10px 8px" }}>Cant.</th>
-                        <th style={{ textAlign: "right", padding: "10px 8px" }}>Ingreso</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {reporteFilas.filas.map((f, i) => (
-                        <tr key={i} style={{ borderBottom: `1px solid ${GRAY2}`, background: i % 2 === 0 ? WHITE : GRAY }}>
-                          <td style={{ padding: "8px", fontWeight: 700 }}>{f.referencia}</td>
-                          <td style={{ padding: "8px" }}>{f.nombre}</td>
-                          <td style={{ padding: "8px", textAlign: "center", fontWeight: 700 }}>{f.cantidad}</td>
-                          <td style={{ padding: "8px", textAlign: "right", fontWeight: 700 }}>{money(f.ingreso)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                    <tfoot>
-                      <tr style={{ borderTop: `2px solid ${BLACK}` }}>
-                        <td colSpan={2} style={{ padding: "10px 8px", fontWeight: 900 }}>TOTAL</td>
-                        <td style={{ padding: "10px 8px", textAlign: "center", fontWeight: 900 }}>{reporteFilas.totalUnidades}</td>
-                        <td style={{ padding: "10px 8px", textAlign: "right", fontWeight: 900, color: RED }}>{money(reporteFilas.totalIngreso)}</td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
-              </div>
-            )}
+            <ReporteVentasOdoo desde={reporteDesde} hasta={reporteHasta} genId={repGenId} />
 
             {/* ═══ REPORTE POR VENDEDOR / ADMINISTRADOR ═══ */}
             {reportePorOperador && (
@@ -8837,7 +18052,7 @@ function AdminView() {
                           <td style={S.td}>{m.telefono || "-"}</td>
                           <td style={S.td}>
                             <span style={{ fontSize: 11, fontWeight: 800, padding: "3px 10px", borderRadius: 12, background: m.rol === "admin" ? "#FFD9DB" : "#FFF3CD", color: m.rol === "admin" ? RED : "#856404" }}>
-                              {m.rol === "admin" ? "Administrador" : m.rol === "operador" ? "Operador" : "Admin (antiguo)"}
+                              {m.rol === "admin" ? "Administrador" : m.rol === "operador" ? "Operador" : m.rol === "empacador" ? "Empacador" : "Admin (antiguo)"}
                             </span>
                           </td>
                           <td style={S.td}>
@@ -8866,7 +18081,7 @@ function AdminView() {
                           <div style={{ fontSize: 12, color: GRAY3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.email}</div>
                         </div>
                         <span style={{ fontSize: 11, fontWeight: 800, padding: "3px 10px", borderRadius: 12, background: m.rol === "admin" ? "#FFD9DB" : "#FFF3CD", color: m.rol === "admin" ? RED : "#856404", flexShrink: 0 }}>
-                          {m.rol === "admin" ? "Admin" : m.rol === "operador" ? "Operador" : "Admin"}
+                          {m.rol === "admin" ? "Admin" : m.rol === "operador" ? "Operador" : m.rol === "empacador" ? "Empacador" : "Admin"}
                         </span>
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 12, paddingTop: 12, borderTop: `1px solid ${GRAY2}`, fontSize: 12, color: GRAY3 }}>
