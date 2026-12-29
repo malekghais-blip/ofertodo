@@ -10766,6 +10766,96 @@ function InsigniaEnvioCambiado({ cambios }) {
   return <span title={tip} style={{ display: "inline-flex", alignItems: "center", gap: 3, marginTop: 3, background: "#FFF3CD", color: "#856404", fontSize: 10, fontWeight: 800, padding: "2px 6px", borderRadius: 6 }}><MapPin size={10} /> ENVÍO CAMBIADO{cambios.length > 1 ? ` ×${cambios.length}` : ""}</span>;
 }
 
+// ═══════════════════════════════════════════════════════════════
+//  HISTORIAL DEL PEDIDO — quién creó la cotización/pedido, quién imprimió la guía y la etiqueta,
+//  quién cambió el estado y quién validó el despacho. Solo lectura (lo anota la base de datos sola).
+// ═══════════════════════════════════════════════════════════════
+const HISTORIAL_EVENTOS = {
+  cotizacion_creada: { t: "Cotización creada", c: "#1D4ED8", bg: "#E0ECFF" },
+  pedido_creado: { t: "Pedido creado", c: "#1D4ED8", bg: "#E0ECFF" },
+  cotizacion_convertida: { t: "Cotización convertida en pedido", c: "#1D4ED8", bg: "#E0ECFF" },
+  pago_confirmado: { t: "Pago confirmado", c: "#155724", bg: "#D4EDDA" },
+  estado: { t: "Cambio de estado", c: "#856404", bg: "#FFF3CD" },
+  guia_impresa: { t: "Guía y etiqueta impresas", c: "#155724", bg: "#D4EDDA" },
+  guia_reiniciada: { t: "Guía reiniciada", c: "#856404", bg: "#FFF3CD" },
+  despacho_ok: { t: "Despacho verificado", c: "#155724", bg: "#D4EDDA" },
+  despacho_anulado: { t: "Verificación quitada", c: "#856404", bg: "#FFF3CD" },
+  despacho_alerta: { t: "Alerta en despacho", c: "#B91C1C", bg: "#F8D7DA" },
+  cambio_envio: { t: "Cambio de sucursal de envío", c: "#333", bg: "#EEE" },
+  cambio_entrega: { t: "Cambio de entrega", c: "#333", bg: "#EEE" },
+};
+const HISTORIAL_ROLES = { admin: "Administrador", operador: "Operador", empacador: "Empacador", cliente: "Cliente", sistema: "Sistema" };
+function HistorialPedidoModal({ pedido, onClose }) {
+  const [filas, setFilas] = useState(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      try {
+        const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/pedido_historial_ver`, { method: "POST", headers: sb.dataHeaders(), body: JSON.stringify({ p_id: pedido.id }) });
+        const j = await r.json().catch(() => null);
+        if (!r.ok) throw new Error(j?.message || "No se pudo cargar");
+        if (vivo) setFilas(Array.isArray(j) ? j : []);
+      } catch (e) { if (vivo) setError(String(e?.message || e).slice(0, 140)); }
+    })();
+    return () => { vivo = false; };
+  }, [pedido.id]);
+  const cuando = (iso) => { try { return new Date(iso).toLocaleString("es-PA", { timeZone: "America/Panama", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }); } catch (_e) { return ""; } };
+  const quien = (f) => (f.por ? `${f.por}${f.rol && HISTORIAL_ROLES[f.rol] && f.rol !== "cliente" ? ` (${HISTORIAL_ROLES[f.rol]})` : ""}` : "No registrado");
+  const ultimo = (ev, filtro) => { const l = (filas || []).filter(f => f.evento === ev && (!filtro || filtro(f))); return l.length ? l[l.length - 1] : null; };
+  const creada = (filas || []).find(f => f.evento === "cotizacion_creada" || f.evento === "pedido_creado");
+  const resumen = filas ? [
+    [creada?.evento === "cotizacion_creada" ? "Cotización creada por" : "Pedido creado por", creada ? quien(creada) : "No registrado"],
+    ...((filas || []).some(f => f.evento === "cotizacion_convertida") ? [["Convertida en pedido por", quien(ultimo("cotizacion_convertida"))]] : []),
+    ["Guía y etiqueta impresas por", ultimo("guia_impresa") ? quien(ultimo("guia_impresa")) : "Todavía no se ha impreso"],
+    ["Despacho validado por", ultimo("despacho_ok") ? quien(ultimo("despacho_ok")) : "Todavía no se ha verificado"],
+  ] : [];
+  return createPortal(
+    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={onClose}>
+      <div className="oft-qv-pop" role="dialog" aria-label="Historial del pedido" style={{ background: WHITE, borderRadius: 16, maxWidth: 600, width: "100%", margin: "0 auto", padding: 22 }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+          <div style={{ fontWeight: 900, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><ClipboardList size={18} color={RED} /> Historial de {pedido.codigo}</div>
+          <button onClick={onClose} aria-label="Cerrar" style={{ background: "none", border: "none", cursor: "pointer", display: "flex" }}><X size={22} /></button>
+        </div>
+        <div style={{ fontSize: 13, color: GRAY3, marginBottom: 14 }}>{pedido.nombre_cliente || ""}</div>
+        {!filas && !error && <div style={{ padding: 24, textAlign: "center" }}><Spinner /></div>}
+        {error && <div style={{ padding: 12, background: "#F8D7DA", color: "#721C24", borderRadius: 10, fontSize: 13 }}>No se pudo cargar el historial. {error}</div>}
+        {filas && (
+          <>
+            <div style={{ border: `1px solid ${GRAY2}`, borderRadius: 12, padding: "4px 14px", marginBottom: 16, background: "#FAFAFA" }}>
+              {resumen.map(([k, v], i) => (
+                <div key={k} style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "8px 0", borderTop: i ? `1px solid ${GRAY2}` : "none", fontSize: 13.5, flexWrap: "wrap" }}>
+                  <span style={{ color: GRAY3 }}>{k}</span><span style={{ fontWeight: 800 }}>{v}</span>
+                </div>
+              ))}
+            </div>
+            <div style={{ fontWeight: 900, fontSize: 14, marginBottom: 8 }}>Línea de tiempo</div>
+            {filas.length === 0 && <div style={{ padding: 12, color: GRAY3, fontSize: 13 }}>Este pedido todavía no tiene movimientos registrados.</div>}
+            <div style={{ borderLeft: `2px solid ${GRAY2}`, marginLeft: 6, paddingLeft: 14 }}>
+              {filas.map((f, i) => {
+                const ev = HISTORIAL_EVENTOS[f.evento] || { t: f.evento, c: "#333", bg: "#EEE" };
+                return (
+                  <div key={i} style={{ position: "relative", paddingBottom: 14 }}>
+                    <span style={{ position: "absolute", left: -21, top: 4, width: 10, height: 10, borderRadius: 99, background: ev.c }} />
+                    <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                      <span style={{ background: ev.bg, color: ev.c, fontWeight: 800, fontSize: 12, padding: "2px 8px", borderRadius: 6 }}>{ev.t}</span>
+                      <span style={{ fontSize: 12, color: GRAY3 }}>{cuando(f.at)}</span>
+                    </div>
+                    {f.detalle && <div style={{ fontSize: 13, marginTop: 3 }}>{f.detalle}</div>}
+                    <div style={{ fontSize: 12.5, color: GRAY3, marginTop: 2 }}>Por: <b style={{ color: BLACK }}>{quien(f)}</b></div>
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{ fontSize: 11.5, color: GRAY3, marginTop: 6 }}>Lo que dice «No registrado» ocurrió antes de que el historial empezara a guardarse (29/12/2026): se sabe cuándo pasó, pero no quién.</div>
+          </>
+        )}
+      </div>
+    </div>,
+    document.body
+  );
+}
+
 function CambiarEnvioModal({ pedido, empresas, sucursales, esAdmin, cambiosPrevios, onClose, onHecho, onGuia, onAvisar }) {
   const [paso, setPaso] = useState(1); // 1 elegir destino · 2 revisar y confirmar · 3 listo
   const [empresaId, setEmpresaId] = useState(pedido.empresa_envio_id || null);
@@ -12963,6 +13053,7 @@ function AdminView() {
   const fraudePend = Object.values(riesgosPedidos).filter(r => r.revision_estado === "pendiente").length;
   // Cambios de sucursal de envío (bitácora): para marcar los pedidos cuyo envío se cambió y para el modal de cambio
   const [cambiarEnvio, setCambiarEnvio] = useState(null); // pedido al que se le va a cambiar el envío
+  const [historialPed, setHistorialPed] = useState(null); // pedido del que se está viendo el historial
   const [cambiosEnvio, setCambiosEnvio] = useState([]);
   const cargarCambiosEnvio = async () => {
     try {
@@ -15496,6 +15587,7 @@ function AdminView() {
                               style={{ background: o.guia_impresa ? "#E6F4EA" : "#FFF8E1", border: `1.5px solid ${o.guia_impresa ? "#155724" : "#856404"}`, color: o.guia_impresa ? "#155724" : "#856404", borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                               {o.guia_impresa ? <CheckCircle2 size={14} /> : <Truck size={14} />} Guía
                             </button>
+                            {!esEmpacador && !esOperador && <button onClick={() => setHistorialPed(o)} title="Ver quién creó, imprimió y despachó este pedido (solo administradores)" style={{ background: "none", border: `1.5px solid ${GRAY2}`, color: BLACK, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}><ClipboardList size={14} /> Historial</button>}
                             {puedeCambiarEnvio(o) && (
                               <button onClick={() => setCambiarEnvio(o)} title="Cambiar la sucursal de envío (pide confirmación)" style={{ background: "none", border: `1.5px solid ${GRAY2}`, color: BLACK, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                                 <MapPin size={14} /> Cambiar envío
@@ -15594,6 +15686,7 @@ function AdminView() {
                       <button onClick={() => abrirConDatosFrescos(setShippingLabel, o)} style={{ background: o.guia_impresa ? "#155724" : "#856404", color: WHITE, border: "none", borderRadius: 10, padding: "12px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
                         {o.guia_impresa ? <CheckCircle2 size={16} /> : <Truck size={16} />} Guía
                       </button>
+                      {!esEmpacador && !esOperador && <button onClick={() => setHistorialPed(o)} style={{ background: "none", color: BLACK, border: `1.5px solid ${GRAY2}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}><ClipboardList size={16} /> Historial</button>}
                       {puedeCambiarEnvio(o) && (
                         <button onClick={() => setCambiarEnvio(o)} style={{ background: "none", color: BLACK, border: `1.5px solid ${GRAY2}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
                           <MapPin size={16} /> Cambiar envío
@@ -15634,6 +15727,7 @@ function AdminView() {
                 onGuiaImpresa={(id, valor) => setOrders(prev => prev.map(o => o.id === id ? { ...o, guia_impresa: valor } : o))}
               />
             )}
+            {historialPed && <HistorialPedidoModal pedido={historialPed} onClose={() => setHistorialPed(null)} />}
             {/* MODAL CAMBIAR SUCURSAL DE ENVÍO */}
             {cambiarEnvio && (
               <CambiarEnvioModal
