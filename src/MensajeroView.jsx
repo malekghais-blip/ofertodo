@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { Camera, CheckCircle2, Clock, AlertTriangle, RefreshCw, LogOut, Truck, Send } from "lucide-react";
+import { Camera, CheckCircle2, Clock, AlertTriangle, RefreshCw, LogOut, Truck, Image as ImageIcon } from "lucide-react";
 import { BLACK, GRAY2, GRAY3, RED, S, SUPABASE_URL, WHITE, comprimirImagen, sb, useApp } from "./shared.jsx";
 
 // Pantalla del MENSAJERO (delivery): solo toma fotos de las guías y las sube. No ve pedidos, clientes ni nada más.
@@ -50,6 +50,7 @@ export default function MensajeroView() {
   const [lista, setLista] = useState([]);
   const [cargando, setCargando] = useState(true);
   const inputRef = useRef(null);
+  const galeriaRef = useRef(null);
   const ocupado = cola.total > 0 && cola.hechas + cola.fallidas < cola.total;
 
   const cargar = useCallback(async () => {
@@ -117,13 +118,18 @@ export default function MensajeroView() {
         <label style={{ fontSize: 13, fontWeight: 600, display: "block", marginBottom: 6 }}>Nombre de quien recibe <span style={{ color: GRAY3, fontWeight: 400 }}>(opcional, ayuda a reconocer la guía)</span></label>
         <input value={nota} onChange={(e) => setNota(e.target.value)} maxLength={120} placeholder="Ej: María Pérez" style={{ ...S.input, width: "100%", marginBottom: 12 }} />
         <input ref={inputRef} type="file" accept="image/*" capture="environment" multiple onChange={onFiles} style={{ display: "none" }} />
+        <input ref={galeriaRef} type="file" accept="image/*" multiple onChange={onFiles} style={{ display: "none" }} />
         <button disabled={ocupado} onClick={() => inputRef.current?.click()}
           style={{ width: "100%", padding: "22px 12px", borderRadius: 14, border: "none", background: ocupado ? GRAY3 : RED, color: WHITE, fontSize: 18, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", gap: 10, cursor: ocupado ? "default" : "pointer" }}>
           {ocupado ? <RefreshCw size={22} className="spin" /> : <Camera size={24} />}
           {ocupado ? `Subiendo ${cola.hechas + cola.fallidas + 1} de ${cola.total}…` : "Tomar foto de la guía"}
         </button>
+        <button disabled={ocupado} onClick={() => galeriaRef.current?.click()}
+          style={{ width: "100%", marginTop: 10, padding: "14px 12px", borderRadius: 14, border: `2px solid ${ocupado ? GRAY3 : BLACK}`, background: WHITE, color: ocupado ? GRAY3 : BLACK, fontSize: 15, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", gap: 10, cursor: ocupado ? "default" : "pointer" }}>
+          <ImageIcon size={20} /> Subir foto de la galería
+        </button>
         <p style={{ fontSize: 12, color: GRAY3, margin: "10px 0 0", textAlign: "center" }}>
-          Toma la foto con la guía completa y bien enfocada. El sistema reconoce al cliente y se la envía por WhatsApp.
+          Toma la foto con la guía completa y bien enfocada. Si tomaste fotos antes con la cámara del celular, usa «Subir foto de la galería» y elige varias a la vez.
         </p>
         {cola.total > 0 && !ocupado && (
           <div style={{ marginTop: 10, fontSize: 13, textAlign: "center", color: cola.fallidas ? "#b45309" : "#047857", fontWeight: 600 }}>
