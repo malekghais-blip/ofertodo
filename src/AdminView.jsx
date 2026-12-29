@@ -13391,39 +13391,41 @@ function GuiasPanel({ esAdminCompleto }) {
   const asignar = (g, pedidoId) => correr(g.id, async () => {
     await rpcConReintento("guia_asignar", { p_id: g.id, p_pedido_id: pedidoId }, { soloTimeout: true });
   }, "Guía asignada al pedido");
-  const enviar = (g) => correr(g.id, async () => {
-    const d = await llamarProcesarGuia(g.id, "enviar");
-    if (!d.ok) throw new Error(d.error || "No se pudo enviar");
-  }, "Guía enviada al cliente por WhatsApp");
-  // Envío manual (el que se usa hoy): abre WhatsApp con el mensaje listo; la foto se adjunta a mano.
+  // Botón «Enviar por WhatsApp»: el sistema manda solo el mensaje del pedido con el número de guía y la foto de la guía.
+  // Si WhatsApp (Meta) no deja enviarlo desde el sistema (por ejemplo, el cliente no ha escrito en 24 horas y la plantilla
+  // «guia_envio» aún no está aprobada), baja la foto a tu equipo y abre WhatsApp con el mensaje listo para que la adjuntes.
   const abrirWhatsApp = async (g) => {
+    // Se abre una pestaña en blanco ya, mientras dura el clic, para que el navegador no bloquee la ventana de WhatsApp si hace falta.
+    let ventana = null;
+    try { ventana = window.open("", "_blank"); } catch (_e) { ventana = null; }
+    const cerrarVentana = () => { try { if (ventana && !ventana.closed) ventana.close(); } catch (_e) { /* nada */ } };
+    marcar(g.id, true);
     try {
+      let d = null, errEnvio = "";
+      try { d = await llamarProcesarGuia(g.id, "enviar"); } catch (e) { errEnvio = String(e?.message || e); }
+      if (d && d.ok) {
+        cerrarVentana();
+        showToast(d.ya_enviada ? "Esta guía ya se había enviado al cliente" : "✅ Mensaje y foto de la guía enviados por WhatsApp al cliente");
+        return;
+      }
+      if (d && !d.ok && d.error) errEnvio = d.error;
+
+      // Plan B: mensaje listo en WhatsApp + foto descargada
       const r = await sb.get("pedidos", `?select=codigo,nombre_cliente,telefono,empresa_envio_nombre&id=eq.${g.pedido_id}&limit=1`);
       const p = Array.isArray(r) ? r[0] : null;
-      if (!p) { showToast("No se encontró el pedido"); return; }
-      let tel = String(p.telefono || "").replace(/\D/g, "");
+      let tel = String((p && p.telefono) || "").replace(/\D/g, "");
       if (tel.length === 8) tel = "507" + tel;
-      if (!tel) { showToast("Este pedido no tiene número de WhatsApp del cliente"); return; }
-      const nombre = (p.nombre_cliente || "Cliente").trim();
+      if (!p || !tel) { cerrarVentana(); showToast(errEnvio || "Este pedido no tiene número de WhatsApp del cliente"); return; }
+      const nombre = (p.nombre_cliente || "Cliente").trim().split(/\s+/)[0] || "Cliente";
       const transp = g.transportadora || p.empresa_envio_nombre || "";
       const guiaTxt = g.numero_guia ? ` (guía ${g.numero_guia})` : "";
       const msg = `¡Hola ${nombre}! 🚚\n\nTu pedido *${p.codigo}* ha sido *enviado* 📨\n\nTe adjuntamos la foto de tu guía${transp ? ` de ${transp}` : ""}${guiaTxt} para que puedas darle seguimiento.\n\n¡Gracias por comprar en Ofertodo! ❤️`;
-      // La foto no puede ir dentro del enlace de WhatsApp: se copia al portapapeles para pegarla en el chat (Ctrl+V / Pegar).
-      let copiada = false;
-      try {
-        const url = fotos[g.foto_path];
-        if (url && navigator.clipboard && window.ClipboardItem) {
-          const blob = await (await fetch(url)).blob();
-          const bmp = await createImageBitmap(blob);
-          const cv = document.createElement("canvas"); cv.width = bmp.width; cv.height = bmp.height;
-          cv.getContext("2d").drawImage(bmp, 0, 0);
-          const png = await new Promise(res => cv.toBlob(res, "image/png"));
-          if (png) { await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]); copiada = true; }
-        }
-      } catch (_e) { copiada = false; }
-      window.open(`https://wa.me/${tel}?text=${encodeURIComponent(msg)}`, "_blank");
-      showToast(copiada ? "📋 Foto copiada: en el chat de WhatsApp pégala (Ctrl+V) y envía" : "Adjunta la foto de la guía (usa «Descargar foto»)");
-    } catch (_e) { showToast("No se pudo abrir WhatsApp"); }
+      const link = `https://wa.me/${tel}?text=${encodeURIComponent(msg)}`;
+      if (ventana && !ventana.closed) ventana.location.href = link; else window.open(link, "_blank");
+      await descargarFoto(g);
+      showToast("El sistema no pudo enviarlo solo" + (errEnvio ? ` (${errEnvio.slice(0, 110)})` : "") + ". Abrí WhatsApp con el mensaje y descargué la foto: adjúntala y envía.");
+    } catch (_e) { cerrarVentana(); showToast("No se pudo enviar por WhatsApp"); }
+    finally { marcar(g.id, false); cargar(); }
   };
   const descargarFoto = async (g) => {
     const url = fotos[g.foto_path];
@@ -13571,13 +13573,10 @@ function GuiasPanel({ esAdminCompleto }) {
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
                     {g.pedido_id && ["asignada", "error_envio"].includes(g.estado) && (
                       <>
-                        <button disabled={ocupado} onClick={() => abrirWhatsApp(g)} className="oft-btn-press" style={{ ...S.btnRed, background: "#25D366", padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><MessageCircle size={14} /> Abrir WhatsApp</button>
+                        <button disabled={ocupado} onClick={() => abrirWhatsApp(g)} className="oft-btn-press" style={{ ...S.btnRed, background: "#25D366", padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><MessageCircle size={14} /> Enviar por WhatsApp</button>
                         <button disabled={ocupado} onClick={() => descargarFoto(g)} className="oft-btn-press" style={{ ...S.btnOutline, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><Download size={14} /> Descargar foto</button>
                         <button disabled={ocupado} onClick={() => marcarEnviada(g)} className="oft-btn-press" style={{ ...S.btnBlack, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><CheckCircle2 size={14} /> Marcar como enviada</button>
                       </>
-                    )}
-                    {g.pedido_id && ["asignada", "error_envio"].includes(g.estado) && (
-                      <button disabled={ocupado} onClick={() => enviar(g)} className="oft-btn-press" style={{ ...S.btnRed, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><Send size={14} /> {g.estado === "error_envio" ? "Reintentar envío con foto" : "Enviar con foto (sistema)"}</button>
                     )}
                     {g.pedido_id && ["asignada", "error_envio"].includes(g.estado) && (
                       <button disabled={ocupado} onClick={() => desasignar(g)} className="oft-btn-press" style={{ ...S.btnOutline, padding: "8px 14px", fontSize: 13 }}>Cambiar pedido</button>
