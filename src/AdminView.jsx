@@ -10834,6 +10834,8 @@ const HISTORIAL_EVENTOS = {
   estado: { t: "Cambio de estado", c: "#856404", bg: "#FFF3CD" },
   guia_impresa: { t: "Guía y etiqueta impresas", c: "#155724", bg: "#D4EDDA" },
   guia_reiniciada: { t: "Guía reiniciada", c: "#856404", bg: "#FFF3CD" },
+  misma_caja: { t: "Unido a una misma caja", c: "#1E3A8A", bg: "#E0ECFF" },
+  caja_separada: { t: "Sacado de la caja compartida", c: "#856404", bg: "#FFF3CD" },
   guia_foto: { t: "Foto de guía asignada", c: "#1D4ED8", bg: "#E0ECFF" },
   guia_enviada_cliente: { t: "Guía enviada al cliente", c: "#155724", bg: "#D4EDDA" },
   despacho_ok: { t: "Despacho verificado", c: "#155724", bg: "#D4EDDA" },
@@ -13433,6 +13435,114 @@ function GuiasPanel({ esAdminCompleto }) {
   );
 }
 
+// ═══════════ UNIR PEDIDOS EN UNA SOLA CAJA (después de creados) ═══════════
+const tel8Caja = (s) => { const d = String(s || "").replace(/\D/g, ""); return d.length >= 8 ? d.slice(-8) : ""; };
+const mismoClienteCaja = (a, b) => !!((a.usuario_id && a.usuario_id === b.usuario_id) || (tel8Caja(a.telefono) && tel8Caja(a.telefono) === tel8Caja(b.telefono)));
+
+function UnirCajaModal({ pedido, todos, mostrarMontos, onClose, onHecho, showToast }) {
+  useLockBodyScroll();
+  const [elegido, setElegido] = useState(null);
+  const [guardando, setGuardando] = useState(false);
+  const porId = new Map(todos.map(x => [x.id, x]));
+  const raizId = pedido.empaque_con_id || pedido.id;
+  const grupo = todos.filter(x => x.id === raizId || x.empaque_con_id === raizId);          // pedidos que ya van en la caja de este
+  const yaJuntos = grupo.length > 1 ? grupo.filter(x => x.id !== pedido.id) : [];
+  const candidatos = todos
+    .filter(x => x.id !== pedido.id && x.tipo !== "cotizacion" && (x.estado ?? 0) < 3
+      && !!x.retiro_local === !!pedido.retiro_local && mismoClienteCaja(pedido, x)
+      && !yaJuntos.some(g => g.id === x.id))
+    .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+    .slice(0, 12);
+  const destino = (o) => o.retiro_local ? "Retiro en el local" : [o.empresa_envio_nombre, o.sucursal_nombre].filter(Boolean).join(" · ") || "Sin destino";
+  const avisos = [];
+  if (elegido) {
+    if (destino(elegido) !== destino(pedido) || (elegido.recibe_nombre || "") !== (pedido.recibe_nombre || ""))
+      avisos.push(`Tienen destino o persona que recibe distintos (${pedido.codigo}: ${destino(pedido)}${pedido.recibe_nombre ? ` · recibe ${pedido.recibe_nombre}` : ""} / ${elegido.codigo}: ${destino(elegido)}${elegido.recibe_nombre ? ` · recibe ${elegido.recibe_nombre}` : ""}). Una caja sale a un solo destino: corrige uno con «Cambiar envío» si hace falta.`);
+    if (elegido.guia_impresa || pedido.guia_impresa) avisos.push("Alguno ya tiene la guía impresa. Vuelve a imprimir la hoja de empaque para que muestre todo lo que lleva la caja, y no imprimas otra guía de envío.");
+    if (elegido.pagado === false || pedido.pagado === false) avisos.push("Alguno de los dos está SIN PAGAR: la caja no debería salir hasta que ambos estén pagados.");
+    avisos.push("Revisa que el envío no se cobre dos veces si ambos pedidos lo incluían.");
+  }
+
+  const unir = async () => {
+    if (!elegido || guardando) return;
+    setGuardando(true);
+    try {
+      const r = await rpcConReintento("pedido_unir_caja", { p_id: pedido.id, p_con: elegido.id }, { soloTimeout: true });
+      onHecho(r?.cambios || [], r?.ya_unidos ? "Ya iban en la misma caja" : `${pedido.codigo} y ${elegido.codigo} ahora van en una sola caja`);
+      onClose();
+    } catch (e) { showToast("No se pudo unir: " + String(e?.message || e).slice(0, 140)); }
+    setGuardando(false);
+  };
+  const separar = async () => {
+    if (guardando) return;
+    if (!window.confirm(`¿Sacar ${pedido.codigo} de la caja compartida? Volverá a empacarse por separado.`)) return;
+    setGuardando(true);
+    try {
+      const r = await rpcConReintento("pedido_separar_caja", { p_id: pedido.id }, { soloTimeout: true });
+      onHecho(r?.cambios || [], `${pedido.codigo} ya no comparte caja`);
+      onClose();
+    } catch (e) { showToast("No se pudo separar: " + String(e?.message || e).slice(0, 140)); }
+    setGuardando(false);
+  };
+
+  return createPortal(
+    <div className="oft-overlay" style={S.overlay} onClick={() => !guardando && onClose()}>
+      <div className="oft-qv-pop" style={{ background: WHITE, borderRadius: 16, maxWidth: 520, width: "94%", padding: 22, maxHeight: "90vh", overflowY: "auto" }} onClick={e => e.stopPropagation()}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+          <div style={{ fontWeight: 800, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><Package size={18} color="#1E3A8A" /> Una sola caja</div>
+          <button onClick={() => !guardando && onClose()} style={{ background: "none", border: "none", cursor: "pointer", display: "flex" }}><X size={22} /></button>
+        </div>
+        <div style={{ fontSize: 13, color: GRAY3, marginBottom: 14 }}>
+          Pedido <b style={{ color: BLACK }}>{pedido.codigo}</b> de {pedido.nombre_cliente || "este cliente"}. Si el cliente quiere recibir varios pedidos en un solo paquete, únelos aquí: quien empaca verá en todos el aviso «MISMA CAJA».
+        </div>
+
+        {yaJuntos.length > 0 && (
+          <div style={{ background: "#EFF6FF", border: "1px solid #93C5FD", borderRadius: 10, padding: 12, marginBottom: 14, fontSize: 13 }}>
+            <div style={{ fontWeight: 800, color: "#1E3A8A" }}>📦 Ya va en la misma caja que {yaJuntos.map(x => x.codigo).join(" + ")}</div>
+            <button onClick={separar} disabled={guardando} className="oft-btn-press" style={{ marginTop: 8, background: "none", border: `1.5px solid ${GRAY2}`, borderRadius: 8, padding: "6px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Sacar este pedido de la caja</button>
+          </div>
+        )}
+
+        <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 6 }}>Otros pedidos de este cliente que todavía no salieron</div>
+        {candidatos.length === 0 ? (
+          <div style={{ color: GRAY3, fontSize: 13, padding: 12, border: `1px dashed ${GRAY2}`, borderRadius: 10, textAlign: "center" }}>No hay otros pedidos abiertos de este cliente (se buscan por su cuenta o por su teléfono).</div>
+        ) : (
+          <div style={{ display: "grid", gap: 6 }}>
+            {candidatos.map(x => {
+              const sel = elegido?.id === x.id;
+              const enCaja = x.empaque_con_id ? porId.get(x.empaque_con_id)?.codigo : (todos.some(y => y.empaque_con_id === x.id) ? "otros pedidos" : null);
+              return (
+                <button key={x.id} type="button" onClick={() => setElegido(sel ? null : x)} className="oft-btn-press"
+                  style={{ textAlign: "left", padding: "10px 12px", borderRadius: 10, border: `2px solid ${sel ? "#1E3A8A" : GRAY2}`, background: sel ? "#EFF6FF" : WHITE, cursor: "pointer", fontSize: 13 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                    <b>{x.codigo}</b>
+                    <span style={{ color: GRAY3, fontSize: 12 }}>{x.created_at ? new Date(x.created_at).toLocaleDateString("es-PA", { day: "2-digit", month: "short", timeZone: "America/Panama" }) : ""}{mostrarMontos ? ` · ${"$" + Number(x.total || 0).toFixed(2)}` : ""}</span>
+                  </div>
+                  <div style={{ fontSize: 12, color: GRAY3, marginTop: 2 }}>
+                    {(estadosDe(x)[x.estado] || "En proceso")}{x.pagado === false ? " · SIN PAGAR" : ""}{x.guia_impresa ? " · guía impresa" : ""} · {destino(x)}
+                    {enCaja ? ` · ya va con ${enCaja}` : ""}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {elegido && avisos.length > 0 && (
+          <div style={{ background: "#FFF3CD", color: "#856404", borderRadius: 10, padding: 12, fontSize: 12.5, marginTop: 12, lineHeight: 1.5 }}>
+            {avisos.map((a, i) => <div key={i} style={{ marginTop: i ? 6 : 0 }}>• {a}</div>)}
+          </div>
+        )}
+
+        <button onClick={unir} disabled={!elegido || guardando} className="oft-btn-press" style={{ ...S.btnRed, width: "100%", justifyContent: "center", marginTop: 14, opacity: !elegido || guardando ? 0.5 : 1 }}>
+          {guardando ? "Guardando…" : elegido ? `Unir ${pedido.codigo} con ${elegido.codigo}` : "Elige el pedido con el que va"}
+        </button>
+        <div style={{ fontSize: 11.5, color: GRAY3, marginTop: 8, textAlign: "center" }}>No cambia nada en Odoo ni los montos. Solo avisa que van empacados juntos. El pedido más antiguo queda como principal.</div>
+      </div>
+    </div>
+  , document.body);
+}
+
 function AdminView() {
   const { products, setProducts, categories, setCategories, gruposCategorias, setGruposCategorias, banners, setBanners, popups, setPopups, empresas, setEmpresas, sucursales, setSucursales, localesRetiro, setLocalesRetiro, retiroLocalHabilitado, setRetiroLocalHabilitado, showToast, setView, setUser, user } = useApp();
   // Rol del usuario actual: 'admin' = módulo completo, 'operador' = acceso limitado.
@@ -13604,6 +13714,7 @@ function AdminView() {
   useRefrescoPeriodico(cargarGuiasPend, 60000);
   const fraudePend = Object.values(riesgosPedidos).filter(r => r.revision_estado === "pendiente").length;
   // Cambios de sucursal de envío (bitácora): para marcar los pedidos cuyo envío se cambió y para el modal de cambio
+  const [unirCaja, setUnirCaja] = useState(null);       // pedido al que se le va a unir (o quitar) la caja compartida
   const [cambiarEnvio, setCambiarEnvio] = useState(null); // pedido al que se le va a cambiar el envío
   const [historialPed, setHistorialPed] = useState(null); // pedido del que se está viendo el historial
   const [cambiosEnvio, setCambiosEnvio] = useState([]);
@@ -13616,6 +13727,7 @@ function AdminView() {
   useEffect(() => { cargarCambiosEnvio(); }, []);
   useRefrescoPeriodico(cargarCambiosEnvio, 120000);
   const cambiosDe = (pedidoId) => cambiosEnvio.filter(c => c.pedido_id === pedidoId);
+  const puedeUnirCaja = (o) => !esEmpacador && o.tipo !== "cotizacion" && (o.estado ?? 0) < 3;
   const puedeCambiarEnvio = (o) => !esEmpacador && o.tipo !== "cotizacion" && !o.retiro_local && !!o.sucursal_id; // solo pedidos que van a una sucursal
   // Pedidos MANUALES (los crea el equipo): se puede pasar de retiro en el local a envío y cambiar quién recibe/retira
   const [pasarAEnvio, setPasarAEnvio] = useState(null);
@@ -16143,6 +16255,11 @@ function AdminView() {
                               {o.guia_impresa ? <CheckCircle2 size={14} /> : <Truck size={14} />} Guía
                             </button>
                             {!esEmpacador && !esOperador && <button onClick={() => setHistorialPed(o)} title="Ver quién creó, imprimió y despachó este pedido (solo administradores)" style={{ background: "none", border: `1.5px solid ${GRAY2}`, color: BLACK, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}><ClipboardList size={14} /> Historial</button>}
+                            {puedeUnirCaja(o) && (
+                              <button onClick={() => setUnirCaja(o)} title="Unir con otro pedido del mismo cliente para empacarlos en una sola caja" style={{ background: codigosMismaCaja(o).length ? "#EFF6FF" : "none", border: `1.5px solid ${codigosMismaCaja(o).length ? "#1E3A8A" : GRAY2}`, color: codigosMismaCaja(o).length ? "#1E3A8A" : BLACK, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                <Package size={14} /> Una caja
+                              </button>
+                            )}
                             {puedeCambiarEnvio(o) && (
                               <button onClick={() => setCambiarEnvio(o)} title="Cambiar la sucursal de envío (pide confirmación)" style={{ background: "none", border: `1.5px solid ${GRAY2}`, color: BLACK, borderRadius: 6, padding: "6px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
                                 <MapPin size={14} /> Cambiar envío
@@ -16242,6 +16359,11 @@ function AdminView() {
                         {o.guia_impresa ? <CheckCircle2 size={16} /> : <Truck size={16} />} Guía
                       </button>
                       {!esEmpacador && !esOperador && <button onClick={() => setHistorialPed(o)} style={{ background: "none", color: BLACK, border: `1.5px solid ${GRAY2}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}><ClipboardList size={16} /> Historial</button>}
+                      {puedeUnirCaja(o) && (
+                        <button onClick={() => setUnirCaja(o)} style={{ background: codigosMismaCaja(o).length ? "#EFF6FF" : "none", color: codigosMismaCaja(o).length ? "#1E3A8A" : BLACK, border: `1.5px solid ${codigosMismaCaja(o).length ? "#1E3A8A" : GRAY2}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <Package size={16} /> Una caja
+                        </button>
+                      )}
                       {puedeCambiarEnvio(o) && (
                         <button onClick={() => setCambiarEnvio(o)} style={{ background: "none", color: BLACK, border: `1.5px solid ${GRAY2}`, borderRadius: 10, padding: "12px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}>
                           <MapPin size={16} /> Cambiar envío
@@ -16283,6 +16405,20 @@ function AdminView() {
               />
             )}
             {historialPed && <HistorialPedidoModal pedido={historialPed} onClose={() => setHistorialPed(null)} />}
+            {unirCaja && (
+              <UnirCajaModal
+                pedido={unirCaja}
+                todos={orders}
+                mostrarMontos={!esEmpacador && !esOperador}
+                showToast={showToast}
+                onClose={() => setUnirCaja(null)}
+                onHecho={(cambios, msg) => {
+                  const m = new Map((cambios || []).map(c => [c.id, c.empaque_con_id]));
+                  setOrders(prev => prev.map(o => m.has(o.id) ? { ...o, empaque_con_id: m.get(o.id) } : o));
+                  showToast(msg);
+                }}
+              />
+            )}
             {/* MODAL CAMBIAR SUCURSAL DE ENVÍO */}
             {cambiarEnvio && (
               <CambiarEnvioModal
