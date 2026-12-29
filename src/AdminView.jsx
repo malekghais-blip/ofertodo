@@ -13417,6 +13417,7 @@ function GuiasPanel({ esAdminCompleto }) {
       const transp = g.transportadora || p.empresa_envio_nombre || "";
       const guiaTxt = g.numero_guia ? ` (guía ${g.numero_guia})` : "";
       const msg = `¡Hola ${nombre}! 🚚\n\nTu pedido *${p.codigo}* ha sido *enviado* 📨\n\nTe adjuntamos la foto de tu guía${transp ? ` de ${transp}` : ""}${guiaTxt} para que puedas darle seguimiento.\n\n¡Gracias por comprar en Ofertodo! ❤️`;
+      showToast("No se pudo enviar solo: " + String(errEnvio || "WhatsApp no lo aceptó").slice(0, 140) + " — abajo de la guía tienes el botón para abrir WhatsApp.");
       setPlanB({ g, codigo: p.codigo, link: `https://wa.me/${tel}?text=${encodeURIComponent(msg)}`, error: errEnvio });
     } catch (_e) { showToast("No se pudo enviar por WhatsApp"); }
     finally { marcar(g.id, false); cargar(); }
@@ -13490,18 +13491,6 @@ function GuiasPanel({ esAdminCompleto }) {
           </label>
         )}
       </div>
-
-      {planB && (
-        <div style={{ background: "#FFF8E1", border: "1.5px solid #F5C542", borderRadius: 12, padding: 12, marginBottom: 14 }}>
-          <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 4 }}>El sistema no pudo enviar la guía de {planB.codigo} por sí solo</div>
-          <div style={{ fontSize: 12.5, color: "#5d4b00", marginBottom: 10, lineHeight: 1.5 }}>{String(planB.error || "").slice(0, 220)}{planB.error ? " " : ""}Descarga la foto, abre WhatsApp con el mensaje listo y adjúntala.</div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button onClick={() => descargarFoto(planB.g)} className="oft-btn-press" style={{ ...S.btnOutline, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><Download size={14} /> Descargar foto</button>
-            <a href={planB.link} target="_blank" rel="noreferrer" onClick={() => setTimeout(() => setPlanB(null), 300)} style={{ ...S.btnRed, background: "#25D366", padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6, textDecoration: "none" }}><MessageCircle size={14} /> Abrir WhatsApp con el mensaje</a>
-            <button onClick={() => setPlanB(null)} style={{ background: "none", border: "none", color: GRAY3, cursor: "pointer", fontSize: 12.5, textDecoration: "underline" }}>Cerrar</button>
-          </div>
-        </div>
-      )}
 
       <div style={{ background: GRAY, borderRadius: 12, padding: 12, marginBottom: 14, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
         <input value={notaSubida} onChange={e => setNotaSubida(e.target.value)} maxLength={120} placeholder="Nombre de quien recibe (opcional)" style={{ ...S.input, marginBottom: 0, flex: 1, minWidth: 200, fontSize: 13, padding: "8px 10px" }} />
@@ -13605,6 +13594,17 @@ function GuiasPanel({ esAdminCompleto }) {
                       <button disabled={ocupado} onClick={() => descartar(g)} className="oft-btn-press" style={{ background: "none", border: "none", color: GRAY3, cursor: "pointer", fontSize: 12.5, textDecoration: "underline" }}>Descartar</button>
                     )}
                   </div>
+              {planB && planB.g.id === g.id && (
+                <div style={{ background: "#FFF8E1", border: "1.5px solid #F5C542", borderRadius: 12, padding: 12, marginTop: 10 }}>
+                  <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 4 }}>El sistema no pudo enviar la guía de {planB.codigo} por sí solo</div>
+                  <div style={{ fontSize: 12.5, color: "#5d4b00", marginBottom: 10, lineHeight: 1.5 }}>{String(planB.error || "").slice(0, 220)}{planB.error ? " " : ""}Descarga la foto, abre WhatsApp con el mensaje listo y adjúntala.</div>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <button onClick={() => descargarFoto(planB.g)} className="oft-btn-press" style={{ ...S.btnOutline, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><Download size={14} /> Descargar foto</button>
+                    <a href={planB.link} target="_blank" rel="noreferrer" onClick={() => setTimeout(() => setPlanB(null), 300)} style={{ ...S.btnRed, background: "#25D366", padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6, textDecoration: "none" }}><MessageCircle size={14} /> Abrir WhatsApp con el mensaje</a>
+                    <button onClick={() => setPlanB(null)} style={{ background: "none", border: "none", color: GRAY3, cursor: "pointer", fontSize: 12.5, textDecoration: "underline" }}>Cerrar</button>
+                  </div>
+                </div>
+              )}
                 </div>
               </div>
             );
