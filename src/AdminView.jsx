@@ -13311,6 +13311,7 @@ function GuiasPanel({ esAdminCompleto }) {
   const { showToast } = useApp();
   const [notaSubida, setNotaSubida] = useState("");
   const [subiendo, setSubiendo] = useState({ total: 0, hechas: 0 });
+  const [planB, setPlanB] = useState(null); // si el sistema no pudo enviar solo: enlace para abrir WhatsApp con el mensaje listo
   const inputFotoRef = useRef(null);
   const [filas, setFilas] = useState([]);
   const [fotos, setFotos] = useState({});            // path -> url firmada
@@ -13395,36 +13396,29 @@ function GuiasPanel({ esAdminCompleto }) {
   // Si WhatsApp (Meta) no deja enviarlo desde el sistema (por ejemplo, el cliente no ha escrito en 24 horas y la plantilla
   // «guia_envio» aún no está aprobada), baja la foto a tu equipo y abre WhatsApp con el mensaje listo para que la adjuntes.
   const abrirWhatsApp = async (g) => {
-    // Se abre una pestaña en blanco ya, mientras dura el clic, para que el navegador no bloquee la ventana de WhatsApp si hace falta.
-    let ventana = null;
-    try { ventana = window.open("", "_blank"); } catch (_e) { ventana = null; }
-    const cerrarVentana = () => { try { if (ventana && !ventana.closed) ventana.close(); } catch (_e) { /* nada */ } };
     marcar(g.id, true);
     try {
       let d = null, errEnvio = "";
       try { d = await llamarProcesarGuia(g.id, "enviar"); } catch (e) { errEnvio = String(e?.message || e); }
       if (d && d.ok) {
-        cerrarVentana();
+        setPlanB(null);
         showToast(d.ya_enviada ? "Esta guía ya se había enviado al cliente" : "✅ Mensaje y foto de la guía enviados por WhatsApp al cliente");
         return;
       }
       if (d && !d.ok && d.error) errEnvio = d.error;
 
-      // Plan B: mensaje listo en WhatsApp + foto descargada
+      // Plan B: el navegador solo deja abrir WhatsApp con un toque tuyo, así que se muestra un aviso con el botón.
       const r = await sb.get("pedidos", `?select=codigo,nombre_cliente,telefono,empresa_envio_nombre&id=eq.${g.pedido_id}&limit=1`);
       const p = Array.isArray(r) ? r[0] : null;
       let tel = String((p && p.telefono) || "").replace(/\D/g, "");
       if (tel.length === 8) tel = "507" + tel;
-      if (!p || !tel) { cerrarVentana(); showToast(errEnvio || "Este pedido no tiene número de WhatsApp del cliente"); return; }
+      if (!p || !tel) { showToast(errEnvio || "Este pedido no tiene número de WhatsApp del cliente"); return; }
       const nombre = (p.nombre_cliente || "Cliente").trim().split(/\s+/)[0] || "Cliente";
       const transp = g.transportadora || p.empresa_envio_nombre || "";
       const guiaTxt = g.numero_guia ? ` (guía ${g.numero_guia})` : "";
       const msg = `¡Hola ${nombre}! 🚚\n\nTu pedido *${p.codigo}* ha sido *enviado* 📨\n\nTe adjuntamos la foto de tu guía${transp ? ` de ${transp}` : ""}${guiaTxt} para que puedas darle seguimiento.\n\n¡Gracias por comprar en Ofertodo! ❤️`;
-      const link = `https://wa.me/${tel}?text=${encodeURIComponent(msg)}`;
-      if (ventana && !ventana.closed) ventana.location.href = link; else window.open(link, "_blank");
-      await descargarFoto(g, { compartir: false });
-      showToast("El sistema no pudo enviarlo solo" + (errEnvio ? ` (${errEnvio.slice(0, 110)})` : "") + ". Abrí WhatsApp con el mensaje y descargué la foto: adjúntala y envía. En el celular, para guardarla en tu galería pulsa «Descargar foto».");
-    } catch (_e) { cerrarVentana(); showToast("No se pudo enviar por WhatsApp"); }
+      setPlanB({ g, codigo: p.codigo, link: `https://wa.me/${tel}?text=${encodeURIComponent(msg)}`, error: errEnvio });
+    } catch (_e) { showToast("No se pudo enviar por WhatsApp"); }
     finally { marcar(g.id, false); cargar(); }
   };
   // En el celular abre «Compartir» para guardar la foto en la galería (Fotos), igual que con facturas y cotizaciones.
@@ -13496,6 +13490,18 @@ function GuiasPanel({ esAdminCompleto }) {
           </label>
         )}
       </div>
+
+      {planB && (
+        <div style={{ background: "#FFF8E1", border: "1.5px solid #F5C542", borderRadius: 12, padding: 12, marginBottom: 14 }}>
+          <div style={{ fontSize: 13, fontWeight: 800, marginBottom: 4 }}>El sistema no pudo enviar la guía de {planB.codigo} por sí solo</div>
+          <div style={{ fontSize: 12.5, color: "#5d4b00", marginBottom: 10, lineHeight: 1.5 }}>{String(planB.error || "").slice(0, 220)}{planB.error ? " " : ""}Descarga la foto, abre WhatsApp con el mensaje listo y adjúntala.</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button onClick={() => descargarFoto(planB.g)} className="oft-btn-press" style={{ ...S.btnOutline, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><Download size={14} /> Descargar foto</button>
+            <a href={planB.link} target="_blank" rel="noreferrer" onClick={() => setTimeout(() => setPlanB(null), 300)} style={{ ...S.btnRed, background: "#25D366", padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6, textDecoration: "none" }}><MessageCircle size={14} /> Abrir WhatsApp con el mensaje</a>
+            <button onClick={() => setPlanB(null)} style={{ background: "none", border: "none", color: GRAY3, cursor: "pointer", fontSize: 12.5, textDecoration: "underline" }}>Cerrar</button>
+          </div>
+        </div>
+      )}
 
       <div style={{ background: GRAY, borderRadius: 12, padding: 12, marginBottom: 14, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
         <input value={notaSubida} onChange={e => setNotaSubida(e.target.value)} maxLength={120} placeholder="Nombre de quien recibe (opcional)" style={{ ...S.input, marginBottom: 0, flex: 1, minWidth: 200, fontSize: 13, padding: "8px 10px" }} />
