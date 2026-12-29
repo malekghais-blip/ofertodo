@@ -12292,7 +12292,9 @@ function ReporteVentasOdoo({ desde, hasta, genId }) {
 //  Los escaneos se guardan en la tabla despacho_escaneos (quién, cuándo, resultado).
 //  NO cambia el estado de ningún pedido y no toca Odoo: es solo una verificación.
 // ═══════════════════════════════════════════════════════════════
-const DESPACHO_CAMPOS = "id,codigo,nombre_cliente,estado,retiro_local,pagado,tipo,empresa_envio_nombre,sucursal_nombre,empaque_con_id";
+const DESPACHO_CAMPOS = "id,codigo,nombre_cliente,estado,retiro_local,pagado,tipo,empresa_envio_nombre,sucursal_nombre,empaque_con_id,guia_impresa,created_at";
+// Pedidos pagados que llevan más de estos días sin enviarse se muestran aparte (no cuentan en «por enviar hoy»)
+const DESPACHO_DIAS_ANTIGUO = 7;
 const DESPACHO_RESULTADOS = {
   ok: { t: "Verificado", bg: "#D4EDDA", c: "#155724" },
   repetido: { t: "Repetido", bg: "#E0ECFF", c: "#1D4ED8" },
@@ -12306,9 +12308,10 @@ function DespachoPanel() {
   const hoy = fechaPanama();
   const [dia, setDia] = useState(hoy);
   const esHoy = dia === hoy;
-  const [pend, setPend] = useState([]);              // pedidos "Listo para envío" (estado 2) por salir
-  const [enProceso, setEnProceso] = useState([]);    // pagados, por envío, que aún están en "Pedido realizado" / "Empacando" (no cuentan en "por enviar" hasta marcarse listos)
-  const [verProceso, setVerProceso] = useState(true);
+  const [pend, setPend] = useState([]);              // pagados por enviar: guía impresa o «Listo para envío», recientes
+  const [antiguos, setAntiguos] = useState([]);      // pagados por enviar con más de DESPACHO_DIAS_ANTIGUO días: se muestran aparte
+  const [verAntiguos, setVerAntiguos] = useState(false);
+  const [sinGuia, setSinGuia] = useState([]);        // pagados recientes, todavía sin guía impresa ni «Listo para envío»: aún no salen
   const [escaneos, setEscaneos] = useState([]);      // escaneos del día elegido
   const [previos, setPrevios] = useState({});        // pedido_id -> día en que se escaneó antes (y sigue sin marcarse enviado)
   const [cargando, setCargando] = useState(true);
@@ -12349,15 +12352,20 @@ function DespachoPanel() {
   const cargar = async (silencioso = false) => {
     if (!silencioso) setCargando(true);
     try {
-      const [lista, escs, proceso] = await Promise.all([
-        sb.get("pedidos", `?estado=eq.2&or=(tipo.is.null,tipo.neq.cotizacion)&select=${DESPACHO_CAMPOS}&order=id.asc&limit=1000`),
+      const [lista, escs] = await Promise.all([
+        // Todo lo pagado que está por enviarse: "Pedido realizado", "Empacando" y "Listo para envío"
+        sb.get("pedidos", `?estado=in.(0,1,2)&pagado=not.is.false&retiro_local=not.is.true&or=(tipo.is.null,tipo.neq.cotizacion)&select=${DESPACHO_CAMPOS}&order=id.asc&limit=1000`),
         sb.get("despacho_escaneos", `?dia=eq.${dia}&order=created_at.desc&limit=2000`),
-        // Solo informativo: si falla, el despacho sigue funcionando igual
-        sb.get("pedidos", `?estado=in.(0,1)&pagado=eq.true&retiro_local=eq.false&or=(tipo.is.null,tipo.neq.cotizacion)&select=${DESPACHO_CAMPOS},guia_impresa,created_at&order=id.desc&limit=200`).catch(() => []),
       ]);
-      setEnProceso(proceso || []);
       const envios = (lista || []).filter(o => !o.retiro_local && o.pagado !== false);
-      pendRef.current = envios; setPend(envios);
+      const limite = Date.now() - DESPACHO_DIAS_ANTIGUO * 86400000;
+      const esViejo = (o) => !!o.created_at && new Date(o.created_at).getTime() < limite;
+      pendRef.current = envios;                       // para escanear se busca entre todos (también los antiguos)
+      // Cuenta como "por enviar" lo pagado que ya tiene la guía impresa (o ya está «Listo para envío»), aunque nadie haya cambiado el estado.
+      const listo = (o) => o.estado === 2 || o.guia_impresa === true;
+      setPend(envios.filter(o => !esViejo(o) && listo(o)));
+      setSinGuia(envios.filter(o => !esViejo(o) && !listo(o)));
+      setAntiguos(envios.filter(esViejo).sort((a, b) => b.id - a.id));
       escRef.current = escs || []; setEscaneos(escRef.current);
       setErrorCarga("");
       // ¿Alguno de los que siguen "listos" ya se había escaneado en un día anterior? (se escaneó pero nunca se marcó como enviado)
@@ -12445,11 +12453,11 @@ function DespachoPanel() {
       else if (o.tipo === "cotizacion") { res = "no_encontrado"; detalle = "Es una cotización, no un pedido para enviar."; }
       else if (o.retiro_local) { res = "retiro"; detalle = "Es un pedido de retiro en el local: no sale por envío."; }
       else if (o.estado >= 3) { res = "ya_enviado"; detalle = "En el sistema ya figura como enviado."; }
-      else if (o.estado < 2) { res = "no_listo"; detalle = `Todavía está en «${estadosDe(o)[o.estado] || "proceso"}», no en «Listo para envío».`; }
       else if (o.pagado === false) { res = "no_listo"; detalle = "El pedido está SIN PAGAR."; }
       else {
         const dup = escRef.current.find(e => !e.anulado_at && e.resultado === "ok" && e.pedido_id === o.id && (e.caja || 1) === (caja || 1));
         if (dup) { res = "repetido"; detalle = /misma caja/i.test(dup.detalle || "") ? "Ya se había verificado junto con otro pedido de la misma caja." : "Este paquete ya se había escaneado."; }
+        else if (o.estado < 2) detalle = `En el sistema seguía en «${estadosDe(o)[o.estado] || "proceso"}»: recuerda pasarlo a «Listo para envío».`;
       }
     }
     const fila = { codigo_leido: leido, pedido_id: o?.id || null, pedido_codigo: o?.codigo || base, caja, cajas_total: total, resultado: res, detalle: detalle || null, escaneado_por_nombre: nombreUsuario };
@@ -12461,13 +12469,11 @@ function DespachoPanel() {
         const raiz = o.empaque_con_id || o.id;
         const grupo = await sb.get("pedidos", `?or=(id.eq.${raiz},empaque_con_id.eq.${raiz})&select=${DESPACHO_CAMPOS}`);
         (grupo || []).filter(g => g.id !== o.id && g.tipo !== "cotizacion").forEach(g => {
-          if (g.estado === 2 && !g.retiro_local && g.pagado !== false) {
+          if (g.estado <= 2 && !g.retiro_local && g.pagado !== false) {
             if (!escRef.current.some(e => !e.anulado_at && e.resultado === "ok" && e.pedido_id === g.id)) {
               filas.push({ codigo_leido: leido, pedido_id: g.id, pedido_codigo: g.codigo, caja: 1, cajas_total: 1, resultado: "ok", detalle: `Misma caja que ${o.codigo}`, escaneado_por_nombre: nombreUsuario });
               avisoExtra += (avisoExtra ? ", " : "") + g.codigo;
             }
-          } else if (g.estado < 2) {
-            avisoExtra += ` · Ojo: ${g.codigo} (misma caja) aún no está listo`;
           }
         });
       } catch (_e) { /* si falla, se verifica solo el pedido escaneado */ }
@@ -12607,7 +12613,7 @@ function DespachoPanel() {
     <div onClick={(ev) => { if (esHoy && !camaraOn && !/INPUT|BUTTON|SELECT|A|TEXTAREA|VIDEO/.test(ev.target.tagName)) inputRef.current?.focus(); }}>
       <div style={{ fontSize: 22, fontWeight: 900, marginBottom: 6, display: "flex", alignItems: "center", gap: 10 }}><ScanLine size={24} color={RED} /> Despacho del día</div>
       <div style={{ fontSize: 13, color: GRAY3, marginBottom: 18, maxWidth: 720 }}>
-        Antes de entregar los paquetes a la transportadora, pistolea el código de barras de cada etiqueta. Aquí ves cuántos pedidos «Listos para envío» ya fueron verificados y cuáles faltan. Esto solo verifica: no cambia el estado de los pedidos.
+        Antes de entregar los paquetes a la transportadora, pistolea el código de barras de cada etiqueta. Aquí ves cuántos pedidos pagados con la guía impresa (o «Listos para envío») ya fueron verificados y cuáles faltan, aunque nadie haya cambiado su estado. Esto solo verifica: no cambia el estado de los pedidos.
       </div>
 
       <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 16 }}>
@@ -12676,7 +12682,7 @@ function DespachoPanel() {
           {esHoy && (
             <div style={{ marginBottom: 22 }} aria-label={`Avance ${pct}%`}>
               <div style={{ height: 12, background: "#E5E5E5", borderRadius: 8, overflow: "hidden" }}><div style={{ width: `${pct}%`, height: "100%", background: pct === 100 ? "#155724" : RED, transition: "width .3s" }} /></div>
-              <div style={{ fontSize: 12.5, color: GRAY3, marginTop: 4 }}>{verificados.length} de {totalDia} verificados{totalDia > 0 && pct === 100 ? " — ¡todo lo que estaba listo ya fue escaneado!" : ""}</div>
+              <div style={{ fontSize: 12.5, color: GRAY3, marginTop: 4 }}>{verificados.length} de {totalDia} verificados{totalDia > 0 && pct === 100 ? " — ¡todo lo que estaba por enviar ya fue escaneado!" : ""}</div>
             </div>
           )}
 
@@ -12701,10 +12707,10 @@ function DespachoPanel() {
                 {verPendientes ? <ChevronUp size={18} /> : <ChevronDown size={18} />} Faltan por escanear ({faltan.length})
               </button>
               {verPendientes && (faltan.length === 0
-                ? <div style={{ padding: 16, background: "#D4EDDA", color: "#155724", borderRadius: 10, fontWeight: 700, fontSize: 14 }}>{totalDia ? "No falta ningún pedido: todo lo que está listo para envío ya fue verificado." : "Hoy no hay pedidos «Listos para envío»."}</div>
+                ? <div style={{ padding: 16, background: "#D4EDDA", color: "#155724", borderRadius: 10, fontWeight: 700, fontSize: 14 }}>{totalDia ? "No falta ningún pedido: todo lo pagado que está por enviar ya fue verificado." : "Hoy no hay pedidos pagados por enviar."}</div>
                 : <div style={{ overflowX: "auto", border: `1px solid ${GRAY2}`, borderRadius: 12 }}>
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13.5 }}>
-                    <thead><tr style={{ background: "#F7F7F7", textAlign: "left" }}>{["Pedido", "Cliente", "Enviar por", "Nota"].map(h => <th key={h} style={{ padding: "9px 12px", fontSize: 12, color: GRAY3 }}>{h}</th>)}</tr></thead>
+                    <thead><tr style={{ background: "#F7F7F7", textAlign: "left" }}>{["Pedido", "Cliente", "Estado", "Enviar por", "Nota"].map(h => <th key={h} style={{ padding: "9px 12px", fontSize: 12, color: GRAY3 }}>{h}</th>)}</tr></thead>
                     <tbody>
                       {faltan.map(o => {
                         const f = faltanCajas(o.v);
@@ -12712,6 +12718,7 @@ function DespachoPanel() {
                           <tr key={o.id} style={{ borderTop: `1px solid ${GRAY2}` }}>
                             <td style={{ padding: "9px 12px", fontWeight: 800 }}>{o.codigo}</td>
                             <td style={{ padding: "9px 12px" }}>{o.nombre_cliente || "—"}</td>
+                            <td style={{ padding: "9px 12px", fontSize: 12.5 }}>{o.estado != null ? estadosDe(o)[o.estado] || "—" : "—"}</td>
                             <td style={{ padding: "9px 12px" }}>{o.empresa_envio_nombre || "—"}{o.sucursal_nombre ? <div style={{ fontSize: 12, color: GRAY3 }}>{o.sucursal_nombre}</div> : null}</td>
                             <td style={{ padding: "9px 12px", fontSize: 12.5 }}>
                               {f.length > 0 && <span style={{ background: "#FFF3CD", color: "#856404", fontWeight: 800, padding: "2px 8px", borderRadius: 6 }}>Faltan cajas: {f.join(", ")} de {o.v.total}</span>}
@@ -12727,29 +12734,32 @@ function DespachoPanel() {
             </div>
           )}
 
-          {esHoy && enProceso.length > 0 && (
+          {esHoy && sinGuia.length > 0 && (
             <div style={{ marginBottom: 22 }}>
-              <button onClick={() => setVerProceso(v => !v)} style={{ fontWeight: 900, fontSize: 16, cursor: "pointer", background: "none", border: "none", padding: 0, marginBottom: 4, display: "flex", alignItems: "center", gap: 6 }}>
-                {verProceso ? <ChevronUp size={18} /> : <ChevronDown size={18} />} Pagados, aún sin marcar «Listo para envío» ({enProceso.length})
+              <div style={{ fontWeight: 900, fontSize: 16, marginBottom: 4 }}>Pagados sin guía impresa todavía ({sinGuia.length})</div>
+              <div style={{ fontSize: 12.5, color: GRAY3 }}>No cuentan en «Por enviar hoy» hasta que se imprima su guía (o se marquen «Listo para envío»): { sinGuia.map(o => o.codigo).join(", ") }.</div>
+            </div>
+          )}
+
+          {esHoy && antiguos.length > 0 && (
+            <div style={{ marginBottom: 22 }}>
+              <button onClick={() => setVerAntiguos(v => !v)} style={{ fontWeight: 900, fontSize: 16, cursor: "pointer", background: "none", border: "none", padding: 0, marginBottom: 4, display: "flex", alignItems: "center", gap: 6 }}>
+                {verAntiguos ? <ChevronUp size={18} /> : <ChevronDown size={18} />} Pagados con más de {DESPACHO_DIAS_ANTIGUO} días sin enviarse ({antiguos.length})
               </button>
-              <div style={{ fontSize: 12.5, color: GRAY3, marginBottom: 8 }}>Estos pedidos todavía no cuentan en «Por enviar hoy». Cuando estén empacados, cámbialos a «Listo para envío» en Pedidos para poder verificarlos aquí.</div>
-              {verProceso && (
+              <div style={{ fontSize: 12.5, color: GRAY3, marginBottom: 8 }}>No cuentan en «Por enviar hoy». Revísalos: o se olvidaron, o ya salieron y falta marcarlos como enviados.</div>
+              {verAntiguos && (
                 <div style={{ overflowX: "auto", border: `1px solid ${GRAY2}`, borderRadius: 12 }}>
                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13.5 }}>
-                    <thead><tr style={{ background: "#F7F7F7", textAlign: "left" }}>{["Pedido", "Cliente", "Estado", "Guía", "Creado"].map(h => <th key={h} style={{ padding: "9px 12px", fontSize: 12, color: GRAY3 }}>{h}</th>)}</tr></thead>
+                    <thead><tr style={{ background: "#F7F7F7", textAlign: "left" }}>{["Pedido", "Cliente", "Estado", "Creado"].map(h => <th key={h} style={{ padding: "9px 12px", fontSize: 12, color: GRAY3 }}>{h}</th>)}</tr></thead>
                     <tbody>
-                      {enProceso.map(o => {
-                        const dias = o.created_at ? Math.floor((Date.now() - new Date(o.created_at).getTime()) / 86400000) : 0;
-                        return (
-                          <tr key={o.id} style={{ borderTop: `1px solid ${GRAY2}` }}>
-                            <td style={{ padding: "9px 12px", fontWeight: 800 }}>{o.codigo}</td>
-                            <td style={{ padding: "9px 12px" }}>{o.nombre_cliente || "—"}</td>
-                            <td style={{ padding: "9px 12px" }}>{estadosDe(o)[o.estado] || "En proceso"}</td>
-                            <td style={{ padding: "9px 12px" }}>{o.guia_impresa ? <span style={{ background: "#D4EDDA", color: "#155724", fontWeight: 800, fontSize: 11.5, padding: "2px 8px", borderRadius: 6 }}>Impresa</span> : <span style={{ color: GRAY3 }}>Sin imprimir</span>}</td>
-                            <td style={{ padding: "9px 12px", fontSize: 12.5 }}>{o.created_at ? fechaCorta(fechaPanama(new Date(o.created_at))) : "—"}{dias >= 3 ? <span style={{ marginLeft: 6, background: "#FFF3CD", color: "#856404", fontWeight: 800, padding: "2px 7px", borderRadius: 6, fontSize: 11.5 }}>hace {dias} días</span> : null}</td>
-                          </tr>
-                        );
-                      })}
+                      {antiguos.map(o => (
+                        <tr key={o.id} style={{ borderTop: `1px solid ${GRAY2}` }}>
+                          <td style={{ padding: "9px 12px", fontWeight: 800 }}>{o.codigo}</td>
+                          <td style={{ padding: "9px 12px" }}>{o.nombre_cliente || "—"}</td>
+                          <td style={{ padding: "9px 12px", fontSize: 12.5 }}>{estadosDe(o)[o.estado] || "—"}</td>
+                          <td style={{ padding: "9px 12px", fontSize: 12.5 }}>{o.created_at ? fechaCorta(fechaPanama(new Date(o.created_at))) : "—"} <span style={{ background: "#FFF3CD", color: "#856404", fontWeight: 800, padding: "2px 7px", borderRadius: 6, fontSize: 11.5 }}>hace {Math.floor((Date.now() - new Date(o.created_at).getTime()) / 86400000)} días</span></td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>
