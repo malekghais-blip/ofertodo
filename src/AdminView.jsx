@@ -12464,6 +12464,8 @@ function DespachoPanel() {
   const [previos, setPrevios] = useState({});        // pedido_id -> día en que se escaneó antes (y sigue sin marcarse enviado)
   const [cierres, setCierres] = useState([]);       // cierres del despacho del día elegido (quién lo cerró y a quién se entregó)
   const [entregadoA, setEntregadoA] = useState(() => { try { return localStorage.getItem("despacho_mensajero") || ""; } catch (_e) { return ""; } });
+  const [responsables, setResponsables] = useState(null);   // mensajeros y administradores que pueden llevar los paquetes (null = cargando)
+  const [errorResp, setErrorResp] = useState(false);
   const [notaCierre, setNotaCierre] = useState("");
   const [cerrando, setCerrando] = useState(false);
   const [verCierre, setVerCierre] = useState(null);
@@ -12763,10 +12765,21 @@ function DespachoPanel() {
     // eslint-disable-next-line
   }, [camaraOn, esHoy]);
 
+  const cargarResponsables = async () => {
+    try {
+      const d = await rpcConReintento("despacho_responsables");
+      const lista = Array.isArray(d) ? d : [];
+      setResponsables(lista); setErrorResp(false);
+      // Si el nombre recordado ya no está en la lista (o era texto libre de antes), se limpia: hay que elegirlo
+      setEntregadoA(prev => (prev && lista.some(x => x.nombre === prev)) ? prev : "");
+    } catch (_e) { setErrorResp(true); setResponsables(prev => prev || []); }
+  };
+  useEffect(() => { cargarResponsables(); /* eslint-disable-next-line */ }, []);
+
   // Cierre del despacho: confirma que los paquetes escaneados salieron con el mensajero. Solo esos pasan a «Enviado»; lo que no se escaneó queda pendiente.
   const cerrarDespacho = async () => {
     const quien = entregadoA.trim();
-    if (!quien) { showToast("Escribe quién lleva los paquetes a la transportadora"); return; }
+    if (!quien) { showToast("Elige quién lleva los paquetes a la transportadora"); return; }
     if (!sinCerrar.length || cerrando) return;
     const lista = sinCerrar.map(v => v.codigo).join(", ");
     const msjFaltan = faltan.length ? `\n\nOJO: faltan ${faltan.length} pedido(s) sin escanear (${faltan.slice(0, 8).map(o => o.codigo).join(", ")}${faltan.length > 8 ? "…" : ""}). NO se marcarán como enviados y seguirán pendientes.` : "";
@@ -12942,7 +12955,19 @@ function DespachoPanel() {
                   <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
                     <div style={{ flex: "1 1 220px", minWidth: 200 }}>
                       <label style={{ fontSize: 12, fontWeight: 700, color: GRAY3, display: "block", marginBottom: 4 }}>¿Quién lleva los paquetes a Servientrega / Ferguson?</label>
-                      <input value={entregadoA} onChange={e => setEntregadoA(e.target.value)} maxLength={80} placeholder="Nombre del mensajero" style={{ ...S.input, marginBottom: 0 }} aria-label="Mensajero que lleva los paquetes" />
+                      <select value={entregadoA} onChange={e => setEntregadoA(e.target.value)} style={{ ...S.input, marginBottom: 0 }} aria-label="Persona que lleva los paquetes">
+                        <option value="">{responsables === null ? "Cargando…" : "Elige una persona…"}</option>
+                        {["mensajero", "admin"].map(rol => {
+                          const grupo = (responsables || []).filter(x => x.rol === rol);
+                          return grupo.length ? (
+                            <optgroup key={rol} label={rol === "mensajero" ? "Mensajeros" : "Administradores"}>
+                              {grupo.map(x => <option key={x.id} value={x.nombre}>{x.nombre}</option>)}
+                            </optgroup>
+                          ) : null;
+                        })}
+                      </select>
+                      {errorResp && <div style={{ fontSize: 11.5, color: "#B91C1C", marginTop: 4 }}>No se pudo cargar la lista. <span onClick={cargarResponsables} style={{ textDecoration: "underline", cursor: "pointer" }}>Reintentar</span></div>}
+                      {!errorResp && responsables && responsables.length === 0 && <div style={{ fontSize: 11.5, color: "#856404", marginTop: 4 }}>No hay mensajeros ni administradores. Crea la cuenta del mensajero en Equipo.</div>}
                     </div>
                     <div style={{ flex: "2 1 260px", minWidth: 200 }}>
                       <label style={{ fontSize: 12, fontWeight: 700, color: GRAY3, display: "block", marginBottom: 4 }}>Nota (opcional)</label>
