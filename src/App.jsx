@@ -544,7 +544,7 @@ function NavBar() {
   const [bounce, setBounce] = useState(false);
 
   // CRM: cantidad de chats con mensajes sin leer (número rojo junto a "CRM" para el vendedor)
-  const veCrm = !!(user && (user.es_admin || user.rol === "operador"));
+  const veCrm = !!(user && (user.es_admin || user.rol === "operador") && user.rol !== "empacador"); // el empacador no ve el CRM
   const [crmPendientes, setCrmPendientes] = useState(0);
   useEffect(() => {
     if (!veCrm) { setCrmPendientes(0); return; }
@@ -586,7 +586,7 @@ function NavBar() {
         ))}
         {user && <span onClick={() => setView("dashboard")} className={"oft-nav-link" + (view === "dashboard" ? " on" : "")}>Mi Cuenta</span>}
         {user?.es_admin && <span onClick={() => setView("admin")} className={"oft-nav-link" + (view === "admin" ? " on" : "")}>Admin</span>}
-        {(user?.es_admin || user?.rol === "operador") && <span onClick={() => setView("crm")} className={"oft-nav-link" + (view === "crm" ? " on" : "")}>CRM{crmPendientes > 0 && <span title={crmPendientes + (crmPendientes === 1 ? " chat por responder" : " chats por responder")} style={{ background: RED, color: WHITE, borderRadius: 9, fontSize: 10, fontWeight: 800, minWidth: 16, height: 16, padding: "0 5px", display: "inline-flex", alignItems: "center", justifyContent: "center", marginLeft: 6, verticalAlign: "middle", lineHeight: 1, boxSizing: "border-box" }}>{crmPendientes > 99 ? "99+" : crmPendientes}</span>}</span>}
+        {(user?.es_admin || user?.rol === "operador") && user?.rol !== "empacador" && <span onClick={() => setView("crm")} className={"oft-nav-link" + (view === "crm" ? " on" : "")}>CRM{crmPendientes > 0 && <span title={crmPendientes + (crmPendientes === 1 ? " chat por responder" : " chats por responder")} style={{ background: RED, color: WHITE, borderRadius: 9, fontSize: 10, fontWeight: 800, minWidth: 16, height: 16, padding: "0 5px", display: "inline-flex", alignItems: "center", justifyContent: "center", marginLeft: 6, verticalAlign: "middle", lineHeight: 1, boxSizing: "border-box" }}>{crmPendientes > 99 ? "99+" : crmPendientes}</span>}</span>}
       </div>
       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
         <button className={bounce ? "oft-cart-bounce oft-btn-press" : "oft-btn-press"} style={{ ...S.btnOutline, position: "relative", display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 12px" }} onClick={() => setShowCart(true)}>
@@ -3472,6 +3472,8 @@ export default function App() {
       clearInterval(intervalo);
     };
   }, [user]);
+  // El empacador entra directo a su módulo (pedidos por empacar y despacho) al iniciar sesión
+  useEffect(() => { if (user?.rol === "empacador") setView("admin"); /* eslint-disable-next-line */ }, [user?.email, user?.rol]);
   const [showLogin, setShowLogin] = useState(false);
   const [showRegister, setShowRegister] = useState(false);
   const [registerPrefill, setRegisterPrefill] = useState(null); // datos para rellenar el registro (ej. al terminar una compra de invitado)
@@ -4395,7 +4397,7 @@ export default function App() {
             <p>Acceso restringido. <span style={{ color: RED, cursor: "pointer" }} onClick={() => setShowLogin(true)}>Iniciar sesión como admin</span></p>
           </div>
         )}
-        {view === "crm" && (user?.es_admin || user?.rol === "operador") && (
+        {view === "crm" && (user?.es_admin || user?.rol === "operador") && user?.rol !== "empacador" && (
           <Suspense fallback={
             <div style={{ ...S.section, textAlign: "center", padding: "80px 24px" }}>
               <RefreshCw size={32} color={GRAY3} className="spin" style={{ margin: "0 auto 12px" }} />
@@ -4405,7 +4407,7 @@ export default function App() {
             <CrmView />
           </Suspense>
         )}
-        {view === "crm" && !(user?.es_admin || user?.rol === "operador") && (
+        {view === "crm" && (!(user?.es_admin || user?.rol === "operador") || user?.rol === "empacador") && (
           <div style={{ ...S.section, textAlign: "center" }}>
             <div style={{ display: "flex", justifyContent: "center", marginBottom: 12 }}><Lock size={48} color={GRAY3} strokeWidth={1.5} /></div>
             <p>Acceso restringido. <span style={{ color: RED, cursor: "pointer" }} onClick={() => setShowLogin(true)}>Iniciar sesión</span></p>
