@@ -13073,8 +13073,18 @@ async function llamarProcesarGuia(guia_id, accion, extra = {}) {
   return d;
 }
 
+function uidDeSesionGuias() {
+  try {
+    const t = sb.session?.access_token || "";
+    return JSON.parse(atob(t.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).sub || "";
+  } catch (_e) { return ""; }
+}
+
 function GuiasPanel({ esAdminCompleto }) {
   const { showToast } = useApp();
+  const [notaSubida, setNotaSubida] = useState("");
+  const [subiendo, setSubiendo] = useState({ total: 0, hechas: 0 });
+  const inputFotoRef = useRef(null);
   const [filas, setFilas] = useState([]);
   const [fotos, setFotos] = useState({});            // path -> url firmada
   const [cargando, setCargando] = useState(true);
@@ -13111,6 +13121,36 @@ function GuiasPanel({ esAdminCompleto }) {
   useEffect(() => {
     rpcConReintento("guias_config_leer").then(d => setAuto(d?.auto !== false)).catch(() => setAuto(null));
   }, []);
+
+  // El equipo también puede subir fotos de guías (el sistema las lee igual que las del mensajero)
+  const subirFotos = async (archivos) => {
+    const uid = uidDeSesionGuias();
+    if (!uid) { showToast("Tu sesión venció. Cierra sesión y vuelve a entrar."); return; }
+    const nota = notaSubida.trim().slice(0, 120);
+    setSubiendo({ total: archivos.length, hechas: 0 });
+    let fallidas = 0;
+    for (const f of archivos) {
+      try {
+        const img = await comprimirImagen(f, 1800, 0.85);
+        const ext = img.type === "image/png" ? "png" : "jpg";
+        const id0 = (typeof crypto !== "undefined" && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        const path = `${uid}/${id0}.${ext}`;
+        await sb.upload("guias-envio", path, img);
+        const id = await rpcConReintento("guia_registrar", { p_path: path, p_nota: nota || null }, { soloTimeout: true });
+        setSubiendo(x => ({ ...x, hechas: x.hechas + 1 }));
+        llamarProcesarGuia(id, "procesar").then(cargar).catch(cargar);
+      } catch (e) { fallidas++; showToast("No se pudo subir una foto: " + String(e?.message || e).slice(0, 80)); }
+    }
+    setSubiendo({ total: 0, hechas: 0 });
+    setNotaSubida("");
+    if (!fallidas) showToast(archivos.length === 1 ? "Foto subida. El sistema la está leyendo…" : `${archivos.length} fotos subidas. El sistema las está leyendo…`);
+    cargar();
+  };
+  const alElegirFotos = (ev) => {
+    const archivos = Array.from(ev.target.files || []).filter(f => f.type.startsWith("image/") || /\.(heic|heif)$/i.test(f.name));
+    ev.target.value = "";
+    if (archivos.length) subirFotos(archivos);
+  };
 
   const marcar = (id, v) => setTrabajando(p => ({ ...p, [id]: v }));
   const correr = async (id, fn, okMsg) => {
@@ -13201,6 +13241,14 @@ function GuiasPanel({ esAdminCompleto }) {
             Envío automático por WhatsApp API (apagado: se envía a mano)
           </label>
         )}
+      </div>
+
+      <div style={{ background: GRAY, borderRadius: 12, padding: 12, marginBottom: 14, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <input value={notaSubida} onChange={e => setNotaSubida(e.target.value)} maxLength={120} placeholder="Nombre de quien recibe (opcional)" style={{ ...S.input, marginBottom: 0, flex: 1, minWidth: 200, fontSize: 13, padding: "8px 10px" }} />
+        <input ref={inputFotoRef} type="file" accept="image/*" multiple onChange={alElegirFotos} style={{ display: "none" }} />
+        <button disabled={subiendo.total > 0} onClick={() => inputFotoRef.current?.click()} className="oft-btn-press" style={{ ...S.btnRed, padding: "9px 16px", fontSize: 13, opacity: subiendo.total > 0 ? 0.7 : 1 }}>
+          {subiendo.total > 0 ? <><RefreshCw size={14} className="spin" /> Subiendo {subiendo.hechas + 1} de {subiendo.total}…</> : <><Camera size={14} /> Subir foto de guía</>}
+        </button>
       </div>
 
       {sinIA && (
