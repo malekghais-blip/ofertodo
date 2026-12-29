@@ -13181,7 +13181,21 @@ function GuiasPanel({ esAdminCompleto }) {
       const transp = g.transportadora || p.empresa_envio_nombre || "";
       const guiaTxt = g.numero_guia ? ` (guía ${g.numero_guia})` : "";
       const msg = `¡Hola ${nombre}! 🚚\n\nTu pedido *${p.codigo}* ha sido *enviado* 📨\n\nTe adjuntamos la foto de tu guía${transp ? ` de ${transp}` : ""}${guiaTxt} para que puedas darle seguimiento.\n\n¡Gracias por comprar en Ofertodo! ❤️`;
+      // La foto no puede ir dentro del enlace de WhatsApp: se copia al portapapeles para pegarla en el chat (Ctrl+V / Pegar).
+      let copiada = false;
+      try {
+        const url = fotos[g.foto_path];
+        if (url && navigator.clipboard && window.ClipboardItem) {
+          const blob = await (await fetch(url)).blob();
+          const bmp = await createImageBitmap(blob);
+          const cv = document.createElement("canvas"); cv.width = bmp.width; cv.height = bmp.height;
+          cv.getContext("2d").drawImage(bmp, 0, 0);
+          const png = await new Promise(res => cv.toBlob(res, "image/png"));
+          if (png) { await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]); copiada = true; }
+        }
+      } catch (_e) { copiada = false; }
       window.open(`https://wa.me/${tel}?text=${encodeURIComponent(msg)}`, "_blank");
+      showToast(copiada ? "📋 Foto copiada: en el chat de WhatsApp pégala (Ctrl+V) y envía" : "Adjunta la foto de la guía (usa «Descargar foto»)");
     } catch (_e) { showToast("No se pudo abrir WhatsApp"); }
   };
   const descargarFoto = async (g) => {
@@ -13335,8 +13349,8 @@ function GuiasPanel({ esAdminCompleto }) {
                         <button disabled={ocupado} onClick={() => marcarEnviada(g)} className="oft-btn-press" style={{ ...S.btnBlack, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><CheckCircle2 size={14} /> Marcar como enviada</button>
                       </>
                     )}
-                    {auto === true && g.pedido_id && ["asignada", "error_envio"].includes(g.estado) && (
-                      <button disabled={ocupado} onClick={() => enviar(g)} className="oft-btn-press" style={{ ...S.btnRed, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><Send size={14} /> {g.estado === "error_envio" ? "Reintentar envío automático" : "Enviar automático"}</button>
+                    {g.pedido_id && ["asignada", "error_envio"].includes(g.estado) && (
+                      <button disabled={ocupado} onClick={() => enviar(g)} className="oft-btn-press" style={{ ...S.btnRed, padding: "8px 14px", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6 }}><Send size={14} /> {g.estado === "error_envio" ? "Reintentar envío con foto" : "Enviar con foto (sistema)"}</button>
                     )}
                     {g.pedido_id && ["asignada", "error_envio"].includes(g.estado) && (
                       <button disabled={ocupado} onClick={() => desasignar(g)} className="oft-btn-press" style={{ ...S.btnOutline, padding: "8px 14px", fontSize: 13 }}>Cambiar pedido</button>
