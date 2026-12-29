@@ -6794,12 +6794,44 @@ function FinResumen({ desde, hasta, irA }) {
   const { datos: pos, error: errPos } = useFinDatos("pos_resumen", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
   const { datos: fl, error: errFl } = useFinDatos("fin_flujo", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
   const { datos: cfg, error: errCfg } = useFinDatos("fin_config_leer", {}, []);
+  // Solo para el aviso de cuadre con el Estado de resultados (si falla, el aviso simplemente no sale)
+  const { datos: evoCuadre } = useFinDatos("fin_evolucion", { p_desde: desde, p_hasta: hasta, p_gran: "mes" }, [desde, hasta]);
+  const { datos: libCuadre } = useFinDatos("cont_datos", {}, []);
   const [canal, setCanal] = useState("total");
   const [verVertical, setVerVertical] = useState(false);
   if (error) return <AvisoFin malo>No se pudo calcular: {error}</AvisoFin>;
   if (!r || (!pos && !errPos) || (!fl && !errFl) || (!cfg && !errCfg)) return <div style={{ padding: "50px 0", textAlign: "center", color: MT.texto2 }}>Calculando tus finanzas…</div>;
   const serie = r.serie || [];
   const EST = armarEstadoResultados(r, errPos ? null : pos, errFl ? null : fl, errCfg ? null : cfg);
+  // ── Meses con libros contables: el total de "Todo el negocio" usa el MISMO estado de resultados que la pestaña «Estado de resultados»
+  // (libros en los meses que los tienen, con todos sus gastos; sistema en el resto). Solo si el periodo son meses completos; si algo falla, queda el sistema.
+  const cuadre = (() => {
+    try {
+      if (!evoCuadre || !Array.isArray(evoCuadre.filas) || !evoCuadre.filas.length || !libCuadre || EST.total.neta === null) return null;
+      const L = evoLibros(libCuadre); if (!L) return null;
+      const hoyP = new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10);
+      const d0 = String(desde).slice(0, 10), h0 = String(hasta).slice(0, 10);
+      const S = { prod: 0, envio: 0, tot: 0, reemb: 0, netas: 0, costo: 0, bruta: 0, ads: 0, com: 0, gastos: 0, neta: 0 }; const det = {}; const filas = [];
+      for (const f of evoCuadre.filas) {
+        if (!(d0 <= String(f.desde).slice(0, 10) && (h0 >= String(f.hasta).slice(0, 10) || h0 >= hoyP))) return null; // meses cortados: no se puede mezclar
+        const sis = evoResultadosSis(f, "total");
+        const lb = L.erMes(f.k);
+        const x = lb && lb.neta !== null && lb.neta !== undefined && lb.costo !== null && lb.bruta !== null ? lb : sis;
+        if (x.neta === null || x.costo === null || x.bruta === null) return null;
+        Object.keys(S).forEach(k => { S[k] += nF(x[k]); });
+        Object.entries(x.det || {}).forEach(([n, v]) => { det[n] = redC((det[n] || 0) + nF(v)); });
+        if (x === lb && sis.neta !== null) filas.push({ k: f.k, sis: sis.neta, lib: lb.neta, gSis: sis.ads + sis.com + sis.gastos, gLib: lb.ads + lb.com + lb.gastos });
+      }
+      if (!filas.length) return null;
+      return { S, det, filas, sisNeta: EST.total.neta, gastosFalt: filas.reduce((a, x) => a + (x.gLib - x.gSis), 0) };
+    } catch (e) { return null; }
+  })();
+  if (cuadre) {
+    const S = cuadre.S, T0 = EST.total, margen = S.prod > 0 ? 1 - S.costo / S.prod : null;
+    const gastosTot = S.gastos;
+    EST.total = { ...T0, ventasProd: S.prod, envio: S.envio, ventasTotales: S.tot, reembolsos: S.reemb, ventasNetas: S.netas, costo: S.costo, utilidadBruta: S.bruta, ads: S.ads, comisiones: S.com,
+      gastosCanal: gastosTot, gastos: gastosTot, neta: S.neta, margen, pe: margen !== null && margen > 0 ? Math.max(0, (gastosTot + S.ads + S.com + S.reemb - S.envio) / margen) : null, gastosCostoExtra: 0 };
+  }
   const E = EST[canal];
   const base = E.ventasTotales;
   const gastosTot = E.gastos + E.ads + E.comisiones;
@@ -6817,7 +6849,7 @@ function FinResumen({ desde, hasta, irA }) {
     ["Gastos operativos que registraste", E.gastos, MT.malo, "−"],
   ];
   // Desglose de los gastos operativos por categoría (viene del servidor: categoría x canal)
-  const detLista = (r.gastos_detalle || []).map(x => ({ n: x.categoria, w: nF(x.web), t: nF(x.tienda), tot: nF(x.web) + nF(x.tienda) + nF(x.compartido) }))
+  const detLista = (cuadre && canal === "total" ? Object.entries(cuadre.det).map(([n, v]) => ({ n, w: null, t: null, tot: nF(v) })) : (r.gastos_detalle || []).map(x => ({ n: x.categoria, w: nF(x.web), t: nF(x.tienda), tot: nF(x.web) + nF(x.tienda) + nF(x.compartido) })))
     .map(x => ({ ...x, v: canal === "web" ? x.w : canal === "tienda" ? x.t : x.tot })).filter(x => x.tot > 0.004);
   const detCanal = detLista.filter(x => x.v > 0.004).sort((a, b) => b.v - a.v);
   const detResto = E.gastos - detCanal.reduce((a, x) => a + x.v, 0);
@@ -6858,8 +6890,25 @@ function FinResumen({ desde, hasta, irA }) {
       {avisoCobWeb && <AvisoFin>Solo el <b>{pctM(cobWeb, 0)}</b> de las ventas web tiene costo cargado, por eso la ganancia es una <b>estimación</b> (se extiende el margen de los productos con costo al resto). Carga los costos en <button className="met-chip" style={{ padding: "2px 10px" }} onClick={() => irA("costos")}>Costos de productos</button> para tener la cifra real.</AvisoFin>}
       {avisoCobTienda && <AvisoFin>Solo el <b>{pctM(cobTienda, 0)}</b> de las ventas de la tienda tiene costo en Odoo; la ganancia de la tienda es una estimación. Completa el costo de esos productos en Odoo y se corrige sola.</AvisoFin>}
       {Number(r.gastos_operativos) === 0 && <AvisoFin>Aún no hay gastos operativos registrados en este periodo (alquiler, planilla, servicios…). Hasta que los registres, la ganancia neta se verá mejor de lo que realmente es. <button className="met-chip" style={{ padding: "2px 10px" }} onClick={() => irA("gastos")}>Registrar gastos</button></AvisoFin>}
+      {cuadre && canal === "total" && <AvisoFin>
+        <b>Este total usa tus libros contables en {cuadre.filas.length === 1 ? "el mes" : "los meses"} {cuadre.filas.map(x => mesLargoC(x.k)).join(", ")}</b> y el sistema en el resto, igual que el «Estado de resultados»: por eso la ganancia es <b>{signoUsd(E.neta)}</b> y no {signoUsd(cuadre.sisNeta)}, que es lo que daría solo el sistema (al sistema le faltan gastos operativos de esos meses, que sí están en tus libros: {usdM(cuadre.gastosFalt, 0)}). En «Solo web» y «Solo tienda física» se usa el sistema, porque tus libros no separan los canales.
+        {" "}<button className="met-chip" style={{ padding: "2px 10px" }} onClick={() => irA("resultados")}>Ver Estado de resultados</button>
+        <details style={{ marginTop: 8 }}>
+          <summary style={{ cursor: "pointer", fontWeight: 700 }}>Ver el cuadre mes a mes</summary>
+          <div style={{ overflowX: "auto", marginTop: 8 }}>
+            <table className="met-tabla" style={{ width: "100%", fontSize: 12.5 }}>
+              <thead><tr>{["Mes", "Ganancia según el sistema", "Ganancia según tus libros", "Diferencia", "Gastos que le faltan al sistema"].map(h => <th key={h}>{h}</th>)}</tr></thead>
+              <tbody>
+                {cuadre.filas.map(x => <tr key={x.k}><td>{mesLargoC(x.k)}</td><td>{signoUsd(x.sis)}</td><td>{signoUsd(x.lib)}</td><td>{signoUsd(x.lib - x.sis)}</td><td>{usdM(x.gLib - x.gSis, 0)}</td></tr>)}
+                <tr><td><b>Total</b></td><td><b>{signoUsd(cuadre.filas.reduce((a, x) => a + x.sis, 0))}</b></td><td><b>{signoUsd(cuadre.filas.reduce((a, x) => a + x.lib, 0))}</b></td><td><b>{signoUsd(cuadre.filas.reduce((a, x) => a + x.lib - x.sis, 0))}</b></td><td><b>{usdM(cuadre.gastosFalt, 0)}</b></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div style={{ fontSize: 11.5, marginTop: 6, lineHeight: 1.55 }}>La diferencia también incluye ventas corregidas en tus libros (el POS no restaba los reembolsos) y el costo real de la mercancía en lugar del estimado.</div>
+        </details>
+      </AvisoFin>}
       {!r.comisiones_configuradas && <AvisoFin>Las comisiones de tarjeta y Yappy no están configuradas, así que no se descuentan. Ponlas en <button className="met-chip" style={{ padding: "2px 10px" }} onClick={() => irA("control")}>Ajustes</button>.</AvisoFin>}
-      {(errPos || errFl) && <AvisoFin malo>No se pudo cargar {errPos ? "la tienda física" : "el flujo de caja"}: {errPos || errFl}. Se muestra solo lo demás.</AvisoFin>}
+      {(errPos || errFl) &&<AvisoFin malo>No se pudo cargar {errPos ? "la tienda física" : "el flujo de caja"}: {errPos || errFl}. Se muestra solo lo demás.</AvisoFin>}
 
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "14px 0 0" }}>
         <span style={{ fontSize: 12.5, color: MT.texto2, fontWeight: 600 }}>Ver:</span>
@@ -12404,6 +12453,11 @@ function DespachoPanel() {
   const [sinGuia, setSinGuia] = useState([]);        // pagados recientes, todavía sin guía impresa ni «Listo para envío»: aún no salen
   const [escaneos, setEscaneos] = useState([]);      // escaneos del día elegido
   const [previos, setPrevios] = useState({});        // pedido_id -> día en que se escaneó antes (y sigue sin marcarse enviado)
+  const [cierres, setCierres] = useState([]);       // cierres del despacho del día elegido (quién lo cerró y a quién se entregó)
+  const [entregadoA, setEntregadoA] = useState(() => { try { return localStorage.getItem("despacho_mensajero") || ""; } catch (_e) { return ""; } });
+  const [notaCierre, setNotaCierre] = useState("");
+  const [cerrando, setCerrando] = useState(false);
+  const [verCierre, setVerCierre] = useState(null);
   const [cargando, setCargando] = useState(true);
   const [errorCarga, setErrorCarga] = useState("");
   const [texto, setTexto] = useState("");
@@ -12442,11 +12496,13 @@ function DespachoPanel() {
   const cargar = async (silencioso = false) => {
     if (!silencioso) setCargando(true);
     try {
-      const [lista, escs] = await Promise.all([
+      const [lista, escs, cier] = await Promise.all([
         // Todo lo pagado que está por enviarse: "Pedido realizado", "Empacando" y "Listo para envío"
         sb.get("pedidos", `?estado=in.(0,1,2)&pagado=not.is.false&retiro_local=not.is.true&or=(tipo.is.null,tipo.neq.cotizacion)&select=${DESPACHO_CAMPOS}&order=id.asc&limit=1000`),
         sb.get("despacho_escaneos", `?dia=eq.${dia}&order=created_at.desc&limit=2000`),
+        sb.get("despacho_cierres", `?dia=eq.${dia}&order=cerrado_at.asc&limit=50`).catch(() => []),
       ]);
+      setCierres(cier || []);
       const envios = (lista || []).filter(o => !o.retiro_local && o.pagado !== false);
       const limite = Date.now() - DESPACHO_DIAS_ANTIGUO * 86400000;
       const esViejo = (o) => !!o.created_at && new Date(o.created_at).getTime() < limite;
@@ -12503,6 +12559,7 @@ function DespachoPanel() {
       if (e.anulado_at || e.resultado !== "ok" || !e.pedido_id) return;
       const v = m.get(e.pedido_id) || { id: e.pedido_id, codigo: e.pedido_codigo, cajas: new Set(), total: null, ultima: e.created_at, mismaCaja: false };
       v.cajas.add(e.caja || 1);
+      if (!e.cierre_id) v.abiertos = (v.abiertos || 0) + 1;
       if (e.cajas_total) v.total = Math.max(v.total || 0, e.cajas_total);
       if (/misma caja/i.test(e.detalle || "")) v.mismaCaja = true;
       v.ultima = e.created_at;
@@ -12515,6 +12572,8 @@ function DespachoPanel() {
 
   const porId = useMemo(() => { const m = new Map(); pend.forEach(o => m.set(o.id, o)); return m; }, [pend]);
   const verificados = [...verif.values()].filter(completo);
+  const sinCerrar = verificados.filter(v => (v.abiertos || 0) > 0);          // verificados que todavía no se han confirmado como enviados
+  const paquetesSinCerrar = sinCerrar.reduce((a, v) => a + v.cajas.size, 0);
   const faltan = useMemo(() => {
     const filas = pend.filter(o => !completo(verif.get(o.id))).map(o => ({ ...o, v: verif.get(o.id) || null }));
     verif.forEach((v, id) => { if (!porId.has(id) && !completo(v)) filas.push({ id, codigo: v.codigo, nombre_cliente: "", v }); });
@@ -12599,11 +12658,27 @@ function DespachoPanel() {
     try { while (colaRef.current.length) await procesarUno(colaRef.current.shift()); }
     finally { ocupadoRef.current = false; }
   };
-  const enviar = () => {
-    const t = texto.trim();
+  const enviar = (valor) => {
+    clearTimeout(autoRef.current.timer);
+    const t = String(valor !== undefined ? valor : (inputRef.current ? inputRef.current.value : texto)).trim();
     setTexto("");
+    autoRef.current.rapido = true; autoRef.current.ult = 0; autoRef.current.len = 0;
     if (t) { colaRef.current.push(t); procesarCola(); }
     inputRef.current?.focus();
+  };
+  // Envío automático: una pistola (o un pegado) escribe el código completo en una ráfaga de milisegundos, aunque no mande «Enter».
+  // Si lo escrito llegó así de rápido y quedó quieto un instante, se verifica solo; lo que se escribe a mano sigue necesitando Enter o «Verificar».
+  const autoRef = useRef({ ult: 0, rapido: true, timer: null, len: 0 });
+  const alEscribir = (e) => {
+    const v = e.target.value, a = autoRef.current, ahora = performance.now();
+    const antes = a.len; a.len = v.length;
+    if (!v) { a.rapido = true; a.ult = 0; setTexto(""); clearTimeout(a.timer); return; }
+    if (antes === 0) a.rapido = true;                                  // primer carácter: todavía no se sabe
+    else if (v.length - antes <= 1 && ahora - a.ult > 80) a.rapido = false; // tecla a tecla y despacio = una persona escribiendo
+    a.ult = ahora;
+    setTexto(v);
+    clearTimeout(a.timer);
+    if (a.rapido && v.length >= 5 && /^[A-Za-z0-9-]{5,40}$/.test(v.trim())) a.timer = setTimeout(() => { if (inputRef.current && inputRef.current.value === v) enviar(v); }, 160);
   };
 
   // Cámara del celular o la computadora: lee el código de barras de la etiqueta y lo manda por la misma cola que la pistola.
@@ -12679,6 +12754,29 @@ function DespachoPanel() {
     // eslint-disable-next-line
   }, [camaraOn, esHoy]);
 
+  // Cierre del despacho: confirma que los paquetes escaneados salieron con el mensajero. Solo esos pasan a «Enviado»; lo que no se escaneó queda pendiente.
+  const cerrarDespacho = async () => {
+    const quien = entregadoA.trim();
+    if (!quien) { showToast("Escribe quién lleva los paquetes a la transportadora"); return; }
+    if (!sinCerrar.length || cerrando) return;
+    const lista = sinCerrar.map(v => v.codigo).join(", ");
+    const msjFaltan = faltan.length ? `\n\nOJO: faltan ${faltan.length} pedido(s) sin escanear (${faltan.slice(0, 8).map(o => o.codigo).join(", ")}${faltan.length > 8 ? "…" : ""}). NO se marcarán como enviados y seguirán pendientes.` : "";
+    if (!window.confirm(`¿Confirmas que estos ${sinCerrar.length} pedido(s) (${paquetesSinCerrar} paquete(s)) ya fueron entregados a ${quien} para llevarlos a la transportadora?\n\n${lista}${msjFaltan}\n\nQuedarán como «Enviado» y el cierre queda registrado.`)) return;
+    setCerrando(true);
+    try {
+      try { localStorage.setItem("despacho_mensajero", quien); } catch (_e) { /* no pasa nada */ }
+      const r = await rpcConReintento("despacho_cerrar", { p_dia: dia, p_entregado_a: quien, p_nota: notaCierre.trim() || null, p_faltantes: faltan.map(o => o.codigo) }, { soloTimeout: true });
+      setNotaCierre("");
+      await cargar(true);
+      const inc = (r && r.incompletos) || [], fal = (r && r.fallos) || [];
+      showToast(r && r.n_pedidos ? `Despacho cerrado: ${r.n_pedidos} pedido(s) marcados como enviados` : "No había nada por cerrar");
+      if (inc.length || fal.length) {
+        alert([inc.length ? `Quedaron SIN cerrar por tener cajas sin escanear: ${inc.map(x => `${x.codigo} (${x.cajas} de ${x.total})`).join(", ")}.` : "", fal.length ? `No se pudieron marcar como enviados: ${fal.map(x => `${x.codigo} (${x.motivo})`).join("; ")}.` : ""].filter(Boolean).join("\n\n"));
+      }
+    } catch (e) { showToast("No se pudo cerrar: " + String((e && e.message) || "error").slice(0, 120)); }
+    setCerrando(false);
+  };
+
   const anular = async (e) => {
     if (!window.confirm(`¿Anular el escaneo de ${e.pedido_codigo || e.codigo_leido} (${hora(e.created_at)})? Quedará registrado como anulado.`)) return;
     try {
@@ -12721,13 +12819,13 @@ function DespachoPanel() {
           <div style={{ display: "flex", gap: 10, alignItems: "stretch" }}>
             <input
               ref={inputRef} value={texto} autoFocus autoComplete="off" spellCheck={false}
-              onChange={e => setTexto(e.target.value)}
+              onChange={alEscribir}
               onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); enviar(); } }}
               placeholder="Pistolea el código de barras aquí…"
               aria-label="Código de barras"
               style={{ ...S.input, marginBottom: 0, fontSize: 22, fontWeight: 800, padding: "14px 16px", letterSpacing: 1, border: `2.5px solid ${BLACK}` }}
             />
-            <button onClick={enviar} className="oft-btn-press" style={{ ...S.btnBlack, padding: "0 22px", fontSize: 15 }}>Verificar</button>
+            <button onClick={() => enviar()} className="oft-btn-press" style={{ ...S.btnBlack, padding: "0 22px", fontSize: 15 }}>Verificar</button>
           </div>
           {camaraDisponible && (
             <div style={{ marginTop: 10 }}>
@@ -12821,6 +12919,65 @@ function DespachoPanel() {
                     </tbody>
                   </table>
                 </div>)}
+            </div>
+          )}
+
+          {(esHoy || cierres.length > 0) && (
+            <div style={{ marginBottom: 22, border: `2px solid ${BLACK}`, borderRadius: 14, padding: 16, background: "#FAFAFA" }}>
+              <div style={{ fontWeight: 900, fontSize: 16, marginBottom: 4, display: "flex", alignItems: "center", gap: 8 }}><CheckCircle2 size={18} color="#155724" /> Cierre del despacho</div>
+              {esHoy && (
+                <>
+                  <div style={{ fontSize: 13, color: GRAY3, marginBottom: 12, maxWidth: 720 }}>
+                    Cuando termines de escanear y el mensajero se lleve los paquetes, confirma aquí. <b>Solo lo que escaneaste</b> pasa a «Enviado»; lo que no se escaneó sigue pendiente y queda anotado como faltante en el cierre.
+                  </div>
+                  <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+                    <div style={{ flex: "1 1 220px", minWidth: 200 }}>
+                      <label style={{ fontSize: 12, fontWeight: 700, color: GRAY3, display: "block", marginBottom: 4 }}>¿Quién lleva los paquetes a Servientrega / Ferguson?</label>
+                      <input value={entregadoA} onChange={e => setEntregadoA(e.target.value)} maxLength={80} placeholder="Nombre del mensajero" style={{ ...S.input, marginBottom: 0 }} aria-label="Mensajero que lleva los paquetes" />
+                    </div>
+                    <div style={{ flex: "2 1 260px", minWidth: 200 }}>
+                      <label style={{ fontSize: 12, fontWeight: 700, color: GRAY3, display: "block", marginBottom: 4 }}>Nota (opcional)</label>
+                      <input value={notaCierre} onChange={e => setNotaCierre(e.target.value)} maxLength={300} placeholder="Ej: salió a las 3 pm, falta un paquete por empacar" style={{ ...S.input, marginBottom: 0 }} aria-label="Nota del cierre" />
+                    </div>
+                    <button onClick={cerrarDespacho} disabled={!sinCerrar.length || !entregadoA.trim() || cerrando} className="oft-btn-press"
+                      style={{ ...S.btnBlack, padding: "12px 20px", fontSize: 14.5, opacity: !sinCerrar.length || !entregadoA.trim() || cerrando ? 0.5 : 1, cursor: !sinCerrar.length || !entregadoA.trim() || cerrando ? "not-allowed" : "pointer" }}>
+                      {cerrando ? "Cerrando…" : `Confirmar envío de ${sinCerrar.length} pedido(s)`}
+                    </button>
+                  </div>
+                  <div style={{ fontSize: 12.5, color: GRAY3, marginTop: 8 }}>
+                    {sinCerrar.length ? `${sinCerrar.length} pedido(s) · ${paquetesSinCerrar} paquete(s) escaneados esperando confirmación.` : "No hay escaneos pendientes de confirmar."}
+                    {faltan.length > 0 && sinCerrar.length > 0 && <span style={{ color: "#B45309", fontWeight: 700 }}> Faltan {faltan.length} por escanear: quedarán pendientes.</span>}
+                  </div>
+                </>
+              )}
+              {cierres.length > 0 && (
+                <div style={{ marginTop: esHoy ? 14 : 4 }}>
+                  <div style={{ fontWeight: 800, fontSize: 13.5, marginBottom: 6 }}>{esHoy ? "Cierres de hoy" : `Cierres del ${dia.split("-").reverse().join("/")}`}</div>
+                  {cierres.map(c => {
+                    const abierto = verCierre === c.id;
+                    const falt = Array.isArray(c.faltantes) ? c.faltantes : [];
+                    return (
+                      <div key={c.id} style={{ borderTop: `1px solid ${GRAY2}`, padding: "8px 0" }}>
+                        <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", fontSize: 13.5 }}>
+                          <span style={{ fontWeight: 800 }}>{hora(c.cerrado_at)}</span>
+                          <span><b>{c.n_pedidos}</b> pedido(s) · {c.n_paquetes} paquete(s)</span>
+                          <span>entregado a <b>{c.entregado_a}</b></span>
+                          <span style={{ color: GRAY3 }}>cerró {c.cerrado_por_nombre || "equipo"}</span>
+                          {falt.length > 0 && <span style={{ background: "#FFF3CD", color: "#856404", fontWeight: 800, fontSize: 12, padding: "2px 8px", borderRadius: 6 }}>{falt.length} faltante(s)</span>}
+                          <button onClick={() => setVerCierre(abierto ? null : c.id)} className="oft-btn-press" style={{ fontSize: 12, fontWeight: 700, cursor: "pointer", border: `1px solid ${GRAY2}`, background: "#fff", borderRadius: 6, padding: "3px 8px" }}>{abierto ? "Ocultar" : "Ver detalle"}</button>
+                        </div>
+                        {c.nota && <div style={{ fontSize: 12.5, color: GRAY3, marginTop: 2 }}>Nota: {c.nota}</div>}
+                        {abierto && (
+                          <div style={{ fontSize: 12.5, marginTop: 6, lineHeight: 1.6 }}>
+                            <div><b>Enviados:</b> {(c.pedidos || []).map(x => x.codigo + (x.cajas > 1 ? ` (${x.cajas} cajas)` : "")).join(", ") || "—"}</div>
+                            <div><b>Faltaban por escanear al cerrar:</b> {falt.length ? falt.join(", ") : "ninguno"}</div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
