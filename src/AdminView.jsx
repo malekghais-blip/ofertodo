@@ -8481,7 +8481,7 @@ function FinContabilidad({ irA }) {
   return (
     <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
       <div className="met-card" style={{ marginTop: 12, fontSize: 13, color: MT.texto2, lineHeight: 1.6 }}>
-        <b style={{ color: MT.texto }}>Tus libros, guardados aquí.</b> {c.asientos.length} asientos del libro diario de {mesLargoC(c.meses[0])} a {mesLargoC(c.meses[c.meses.length - 1])}. Hasta agosto son la copia fiel de tus libros llevados a mano (con sus balances, estados de resultados y flujos de caja); desde septiembre los gastos de Finanzas entran solos como asientos.
+        <b style={{ color: MT.texto }}>Tus libros, guardados aquí.</b> {c.asientos.length} asientos del libro diario de {mesLargoC(c.meses[0])} a {mesLargoC(c.meses[c.meses.length - 1])}. Hasta agosto son la copia fiel de tus libros llevados a mano (con sus balances, estados de resultados y flujos de caja); desde septiembre los gastos de Finanzas, las ventas, la publicidad de Meta y las compras de Odoo entran solos como asientos.
         Lo que parece un error en tus libros se marca para que decidas. Esta pantalla no cambia nada en Odoo.
       </div>
       {nav}
@@ -8622,7 +8622,7 @@ function ContDiario({ c, recargar }) {
   const faltan = est ? est.total - est.con_asiento - est.sin_cuenta : 0;
   const resincronizar = async () => {
     setSinc(true);
-    try { const r = await finRpc("cont_gastos_resincronizar"); showToast(`Libro al día: ${r && r.sincronizados != null ? r.sincronizados : 0} gastos revisados`); await cargarEst(); if (recargar) recargar(); }
+    try { const r = await finRpc("cont_gastos_resincronizar"); try { await finRpc("cont_sistema_resincronizar"); } catch (e2) { /* ventas/compras: se reintenta de noche */ } showToast(`Libro al día: ${r && r.sincronizados != null ? r.sincronizados : 0} gastos revisados`); await cargarEst(); if (recargar) recargar(); }
     catch (e) { showToast("No se pudo sincronizar: " + String(e.message || e).slice(0, 140)); }
     setSinc(false);
   };
