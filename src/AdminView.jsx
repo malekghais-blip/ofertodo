@@ -7055,11 +7055,15 @@ function FinGastos({ desde, hasta }) {
   const { datos: lista, error, cargando, recargar } = useFinDatos("fin_gastos_listar", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
   const [cats, setCats] = useState([]);
   const [provs, setProvs] = useState([]);
-  const vacio = { fecha: fechaPanama(), categoria_id: "", monto: "", metodo: "efectivo", proveedor_id: "", descripcion: "", comprobante: "", canal: "compartido" };
+  const vacio = { fecha: fechaPanama(), categoria_id: "", monto: "", metodo: "efectivo", proveedor_id: "", descripcion: "", comprobante: "", canal: "compartido", cuenta_id: "" };
   const [f, setF] = useState(vacio);
   const [editId, setEditId] = useState(null);
   const [guardando, setGuardando] = useState(false);
+  const [ctasGasto, setCtasGasto] = useState([]);
+  // La cuenta contable se sugiere según la categoría, pero se puede cambiar en cada gasto.
+  const ctaDe = (catId) => { const c = cats.find(x => String(x.id) === String(catId)); return c && c.cuenta_id ? String(c.cuenta_id) : ""; };
   useEffect(() => {
+    finRpc("cont_cuentas_gasto").then(c => setCtasGasto(c || [])).catch(() => {});
     finRpc("fin_categorias_listar").then(c => setCats((c || []).filter(x => x.activo))).catch(() => {});
     sb.get("proveedores", "?select=id,nombre&order=nombre").then(p => setProvs(p || [])).catch(() => {});
   }, []);
@@ -7068,7 +7072,7 @@ function FinGastos({ desde, hasta }) {
     try {
       await finRpc("fin_gasto_guardar", { p: { ...f, id: editId || undefined } });
       showToast(editId ? "Gasto actualizado" : "Gasto registrado");
-      setF({ ...vacio, fecha: f.fecha, categoria_id: f.categoria_id }); setEditId(null); recargar();
+      setF({ ...vacio, fecha: f.fecha, categoria_id: f.categoria_id, cuenta_id: ctaDe(f.categoria_id) }); setEditId(null); recargar();
     } catch (e) { showToast("No se pudo guardar: " + String(e.message || e).slice(0, 140)); }
     setGuardando(false);
   };
@@ -7078,7 +7082,7 @@ function FinGastos({ desde, hasta }) {
     try { await finRpc("fin_gasto_anular", { p_id: g.id, p_motivo: motivo }); showToast("Gasto anulado"); recargar(); }
     catch (e) { showToast("No se pudo anular: " + String(e.message || e).slice(0, 140)); }
   };
-  const editar = (g) => { setEditId(g.id); setF({ fecha: g.fecha, categoria_id: g.categoria_id || "", monto: String(g.monto), metodo: g.metodo, proveedor_id: g.proveedor_id || "", descripcion: g.descripcion || "", comprobante: g.comprobante || "", canal: g.canal || "compartido" }); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const editar = (g) => { setEditId(g.id); setF({ fecha: g.fecha, categoria_id: g.categoria_id || "", monto: String(g.monto), metodo: g.metodo, proveedor_id: g.proveedor_id || "", descripcion: g.descripcion || "", comprobante: g.comprobante || "", canal: g.canal || "compartido", cuenta_id: g.cuenta_id ? String(g.cuenta_id) : ctaDe(g.categoria_id) }); window.scrollTo({ top: 0, behavior: "smooth" }); };
   const vivos = (lista || []).filter(g => !g.anulado);
   const total = vivos.reduce((s, g) => s + Number(g.monto), 0);
   return (
@@ -7088,8 +7092,14 @@ function FinGastos({ desde, hasta }) {
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
           <div><label style={lblF}>Fecha</label><input type="date" style={inpF} value={f.fecha} max={fechaPanama()} onChange={e => setF({ ...f, fecha: e.target.value })} /></div>
           <div><label style={lblF}>Categoría</label>
-            <select style={{ ...inpF, minWidth: 190 }} value={f.categoria_id} onChange={e => setF({ ...f, categoria_id: e.target.value })}>
+            <select style={{ ...inpF, minWidth: 190 }} value={f.categoria_id} onChange={e => setF({ ...f, categoria_id: e.target.value, cuenta_id: ctaDe(e.target.value) })}>
               <option value="">Elegir…</option>{cats.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+            </select></div>
+          <div><label style={lblF}>Cuenta contable</label>
+            <select style={{ ...inpF, minWidth: 190 }} value={f.cuenta_id} onChange={e => setF({ ...f, cuenta_id: e.target.value })}>
+              <option value="">{f.categoria_id ? "Sin cuenta (no va al libro)" : "Elegir categoría primero"}</option>
+              <optgroup label="Gastos">{ctasGasto.filter(x => x.tipo === "gasto").map(x => <option key={x.id} value={x.id}>{x.nombre}</option>)}</optgroup>
+              <optgroup label="Compra de un bien (activo)">{ctasGasto.filter(x => x.tipo === "activo").map(x => <option key={x.id} value={x.id}>{x.nombre}</option>)}</optgroup>
             </select></div>
           <div><label style={lblF}>Monto ($)</label><input style={{ ...inpF, width: 100 }} inputMode="decimal" placeholder="0.00" value={f.monto} onChange={e => setF({ ...f, monto: e.target.value.replace(",", ".") })} /></div>
           <div><label style={lblF}>Cómo se pagó</label>
@@ -7105,6 +7115,7 @@ function FinGastos({ desde, hasta }) {
         </div>
         <div style={{ fontSize: 11.5, color: MT.suave, marginTop: 8, lineHeight: 1.5 }}>{(cats.find(c => String(c.id) === String(f.categoria_id)) || {}).grupo === "inventario" && <b style={{ color: "#8A5A00" }}>Las compras que haces en Odoo (módulo Compras) ya entran solas: registra aquí solo las compras que NO estén en Odoo, para no contarlas dos veces. </b>}El canal sirve para armar el flujo de caja y el estado de resultados de la web y de la tienda por separado; si el gasto sirve a los dos (alquiler, planilla), déjalo en “Compartido”. “A crédito” significa que lo debes y aún no sale dinero: se cuenta como gasto pero no baja la caja hasta que lo pagues desde Por cobrar y pagar. Los meses cerrados no se pueden modificar.</div>
       </div>
+      <div style={{ fontSize: 11.5, color: MT.suave, margin: "8px 2px 0", lineHeight: 1.55 }}>Cada gasto entra solo al <b>Libro diario</b> (Contabilidad): débito a la cuenta contable y crédito a Caja y banco (o a Proveedores si fue a crédito). El ✓ junto a la cuenta indica que ya está en el libro. Desde septiembre; los meses anteriores vienen de tus libros.</div>
       {error && <AvisoFin malo>{error}</AvisoFin>}
       <div className="met-sec">Gastos del periodo · {usdM(total)} en {vivos.length} registro(s)</div>
       <div className="met-card" style={{ padding: 0, overflowX: "auto", opacity: cargando ? 0.7 : 1 }}>
@@ -7114,7 +7125,7 @@ function FinGastos({ desde, hasta }) {
             {(lista || []).length === 0 && <tr><td colSpan={7} style={{ color: MT.texto2, padding: 18 }}>Aún no hay gastos en este periodo. Cambia las fechas de arriba o registra el primero.</td></tr>}
             {(lista || []).map(g => (
               <tr key={g.id} style={{ opacity: g.anulado ? 0.45 : 1, textDecoration: g.anulado ? "line-through" : "none" }}>
-                <td>{g.fecha}</td><td>{g.categoria || "—"}</td>
+                <td>{g.fecha}</td><td>{g.categoria || "—"}{g.cuenta ? <div style={{ fontSize: 11.5, color: MT.suave }} title={g.en_libro ? "Ya está en el Libro diario" : "Todavía no está en el Libro diario"}>→ {g.cuenta}{g.en_libro ? " ✓" : ""}</div> : null}</td>
                 <td>{g.descripcion || ""}{g.proveedor ? <span style={{ color: MT.suave }}> · {g.proveedor}</span> : null}{g.comprobante ? <span style={{ color: MT.suave }}> · #{g.comprobante}</span> : null}</td>
                 <td>{(CANALES_GASTO.find(c => c[0] === g.canal) || [0, "Compartido"])[1].replace(/ \(.*\)/, "")}</td>
                 <td>{(METODOS_FIN.find(m => m[0] === g.metodo) || [0, g.metodo])[1]}</td>
@@ -8444,12 +8455,12 @@ function descargarCsvSep(nombre, filas, sep = ",") {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
 
-const CONT_SUBS = [["conciliacion", "Conciliación"], ["diario", "Libro diario"], ["mayor", "Mayor y balance"], ["er", "Estado de resultados"], ["flujo", "Flujo de caja"], ["exportar", "Exportar a Odoo"]];
+const CONT_SUBS = [["conciliacion", "Conciliación"], ["diario", "Libro diario"], ["mayor", "Mayor y balance"], ["er", "Estado de resultados"], ["flujo", "Flujo de caja"], ["odoo", "Consolidar con Odoo"], ["exportar", "Descargas"]];
 
 function FinContabilidad({ irA }) {
   const [sub, setSub] = useState("conciliacion");
   const hoy = fechaPanama();
-  const { datos: d, error, cargando } = useFinDatos("cont_datos", {}, []);
+  const { datos: d, error, cargando, recargar } = useFinDatos("cont_datos", {}, []);
   const { datos: fin } = useFinDatos("fin_evolucion", { p_desde: "2025-11-01", p_hasta: hoy, p_gran: "mes" }, [hoy]);
   const c = d ? contPrepara(d, fin) : null;
   const nav = (
@@ -8461,16 +8472,17 @@ function FinContabilidad({ irA }) {
   if (!c) return <>{nav}<div style={{ padding: "50px 0", textAlign: "center", color: MT.texto2 }}>Cargando tus libros…</div></>;
   const obs = c.asientos.filter(a => a.obsR).length;
   const cuerpo = sub === "conciliacion" ? <ContConciliacion c={c} fin={fin} obs={obs} />
-    : sub === "diario" ? <ContDiario c={c} />
+    : sub === "diario" ? <ContDiario c={c} recargar={recargar} />
     : sub === "mayor" ? <ContMayor c={c} />
     : sub === "er" ? <ContER c={c} />
     : sub === "flujo" ? <ContFlujo c={c} />
+    : sub === "odoo" ? <ContOdoo c={c} />
     : <ContExportar c={c} d={d} />;
   return (
     <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
       <div className="met-card" style={{ marginTop: 12, fontSize: 13, color: MT.texto2, lineHeight: 1.6 }}>
-        <b style={{ color: MT.texto }}>Tus libros llevados a mano, guardados aquí.</b> {c.asientos.length} asientos del libro diario de {mesLargoC(c.meses[0])} a {mesLargoC(c.meses[c.meses.length - 1])}, con sus balances de comprobación, estados de resultados y flujos de caja.
-        Es una copia fiel de tus archivos de Excel (no corrige tus números): lo que parece un error se marca para que decidas. No cambia nada en Odoo.
+        <b style={{ color: MT.texto }}>Tus libros, guardados aquí.</b> {c.asientos.length} asientos del libro diario de {mesLargoC(c.meses[0])} a {mesLargoC(c.meses[c.meses.length - 1])}. Hasta agosto son la copia fiel de tus libros llevados a mano (con sus balances, estados de resultados y flujos de caja); desde septiembre los gastos de Finanzas entran solos como asientos.
+        Lo que parece un error en tus libros se marca para que decidas. Esta pantalla no cambia nada en Odoo.
       </div>
       {nav}
       {cuerpo}
@@ -8598,15 +8610,34 @@ function ChipsMes({ meses, valor, onChange, todos = true }) {
   );
 }
 
-function ContDiario({ c }) {
+const ORIGEN_ASIENTO = { gasto_web: ["Gasto de Finanzas", "#1D4ED8", "#E0ECFF"], gasto_pos: ["Gasto del POS de Odoo", "#6B7280", "#EEE"] };
+function ContDiario({ c, recargar }) {
+  const { showToast } = useApp();
   const [mes, setMes] = useState(c.meses[c.meses.length - 1]);
   const [soloObs, setSoloObs] = useState(false);
+  const [est, setEst] = useState(null);
+  const [sinc, setSinc] = useState(false);
+  const cargarEst = () => finRpc("cont_gastos_sync_estado").then(setEst).catch(() => {});
+  useEffect(() => { cargarEst(); }, []);
+  const faltan = est ? est.total - est.con_asiento - est.sin_cuenta : 0;
+  const resincronizar = async () => {
+    setSinc(true);
+    try { const r = await finRpc("cont_gastos_resincronizar"); showToast(`Libro al día: ${r && r.sincronizados != null ? r.sincronizados : 0} gastos revisados`); await cargarEst(); if (recargar) recargar(); }
+    catch (e) { showToast("No se pudo sincronizar: " + String(e.message || e).slice(0, 140)); }
+    setSinc(false);
+  };
   const lista = c.asientos.filter(a => (mes === "todos" || a.mes === mes) && (!soloObs || a.obsR));
   const debe = lista.reduce((a, x) => a + x.lineas.reduce((s, l) => s + l.debe, 0), 0), haber = lista.reduce((a, x) => a + x.lineas.reduce((s, l) => s + l.haber, 0), 0);
   const fmtF = (iso) => `${String(iso).slice(8, 10)}/${String(iso).slice(5, 7)}/${String(iso).slice(0, 4)}`;
   return (
     <div>
       <ChipsMes meses={c.meses} valor={mes} onChange={setMes} />
+      {est && est.total > 0 && (
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", fontSize: 12.5, color: faltan > 0 ? MT.malo : MT.texto2, margin: "6px 2px" }}>
+          <span>Gastos de Finanzas desde septiembre: <b>{est.con_asiento} de {est.total}</b> ya están en el libro diario{est.sin_cuenta > 0 ? ` · ${est.sin_cuenta} sin cuenta contable (no entran)` : ""}.</span>
+          {faltan > 0 && <button className="met-chip on" disabled={sinc} onClick={resincronizar}>{sinc ? "Sincronizando…" : `Sincronizar ahora (${faltan})`}</button>}
+        </div>
+      )}
       <label style={{ display: "inline-flex", gap: 8, alignItems: "center", fontSize: 13, color: MT.texto2, cursor: "pointer", margin: "4px 0 10px" }}>
         <input type="checkbox" checked={soloObs} onChange={e => setSoloObs(e.target.checked)} /> Mostrar solo los asientos con posible error ({c.asientos.filter(a => a.obsR && (mes === "todos" || a.mes === mes)).length})
       </label>
@@ -8627,7 +8658,7 @@ function ContDiario({ c }) {
                 ))}
                 <tr style={{ background: a.obsR ? "#FFF7ED" : undefined }}>
                   <td /><td />
-                  <td colSpan={3} style={{ textAlign: "left", fontSize: 12, color: MT.texto2, paddingTop: 0 }}>{a.glosa}{a.obsR && <div style={{ color: MT.malo, fontWeight: 600, marginTop: 2 }}>⚠ {a.obsR}</div>}{a.obsF && <div style={{ color: MT.suave, marginTop: 2 }}>Fecha corregida: Excel la tenía con día y mes invertidos o con un día que no existe.</div>}<span style={{ color: MT.suave }}> · {String(a.hoja || "").replace("LIBRO DIARIO", "Diario")}, fila {a.fila}</span></td>
+                  <td colSpan={3} style={{ textAlign: "left", fontSize: 12, color: MT.texto2, paddingTop: 0 }}>{a.glosa}{ORIGEN_ASIENTO[a.origen] && <span style={{ marginLeft: 8, background: ORIGEN_ASIENTO[a.origen][2], color: ORIGEN_ASIENTO[a.origen][1], fontWeight: 700, fontSize: 11, padding: "1px 7px", borderRadius: 6 }}>{ORIGEN_ASIENTO[a.origen][0]}</span>}{a.obsR && <div style={{ color: MT.malo, fontWeight: 600, marginTop: 2 }}>⚠ {a.obsR}</div>}{a.obsF && <div style={{ color: MT.suave, marginTop: 2 }}>Fecha corregida: Excel la tenía con día y mes invertidos o con un día que no existe.</div>}<span style={{ color: MT.suave }}> · {String(a.hoja || "").replace("LIBRO DIARIO", "Diario")}, fila {a.fila}</span></td>
                 </tr>
               </Fragment>
             ))}
@@ -8797,6 +8828,132 @@ function ContExportar({ c, d }) {
       <Fila titulo="Balances de comprobación" texto="Los saldos por cuenta y por mes de tus balances." accion={bal} boton="Descargar balances" />
       <Fila titulo="Plan de cuentas" texto="Las cuentas que usaste, con su tipo y una columna vacía para el código que les asigne Odoo." accion={plan} boton="Descargar plan de cuentas" />
       <Fila titulo="Respaldo completo (JSON)" texto="Libro diario, balances, estados de resultados y flujos de caja en un solo archivo, para guardarlo o entregárselo a tus desarrolladores." accion={respaldo} boton="Descargar respaldo" />
+    </div>
+  );
+}
+
+// ── Consolidar un mes con Odoo (solo gastos creados en la web; los del POS ya están en Odoo) — SOLO DUEÑO ──
+// Nada se envía solo: el dueño revisa el mes, confirma, y los asientos llegan a Odoo en BORRADOR (los publica él allá).
+function ContOdoo({ c }) {
+  const { showToast } = useApp();
+  const meses = c.meses.filter(m => m >= "2026-09");
+  const mesAct = fechaPanama().slice(0, 7);
+  const [mes, setMes] = useState(() => (meses.filter(m => m < mesAct).slice(-1)[0]) || meses[meses.length - 1] || null);
+  const [est, setEst] = useState(null);
+  const [err, setErr] = useState("");
+  const [odooCtas, setOdooCtas] = useState(null);
+  const [errOdoo, setErrOdoo] = useState("");
+  const [enviando, setEnviando] = useState(false);
+  const [res, setRes] = useState(null);
+  const llamar = async (accion, extra = {}) => {
+    await sb.ensureFreshToken();
+    const r = await fetch(`${SUPABASE_URL}/functions/v1/odoo-consolidar`, { method: "POST", headers: sb.functionHeaders(), body: JSON.stringify({ accion, ...extra }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.detalle || j.error || "Error");
+    return j;
+  };
+  const cargar = async () => { if (!mes) return; try { setEst(await finRpc("cont_consolidar_estado", { p_mes: mes })); setErr(""); } catch (e) { setErr(String(e.message || e).slice(0, 200)); } };
+  useEffect(() => { setEst(null); setRes(null); cargar(); }, [mes]);
+  const cargarOdoo = async () => { setErrOdoo(""); try { const j = await llamar("cuentas_odoo"); setOdooCtas(j.cuentas || []); } catch (e) { setErrOdoo(String(e.message || e).slice(0, 200)); } };
+  useEffect(() => { cargarOdoo(); }, []);
+  const mapear = async (id, codigo) => {
+    try { await finRpc("cont_mapear_cuenta", { p_cuenta_id: id, p_codigo: codigo }); await cargar(); }
+    catch (e) { showToast("No se pudo guardar: " + String(e.message || e).slice(0, 140)); }
+  };
+  if (!mes) return <AvisoFin>Todavía no hay meses desde septiembre para consolidar.</AvisoFin>;
+  const asientos = (est && est.asientos) || [];
+  const cuentas = (est && est.cuentas) || [];
+  const nomC = new Map(cuentas.map(k => [k.id, k.nombre]));
+  const vivos = asientos.filter(a => !a.anulado);
+  const pend = vivos.filter(a => !a.odoo_move_id);
+  const totalPend = pend.reduce((s, a) => s + Number(a.monto), 0);
+  const sinCodigo = cuentas.filter(k => !k.codigo_odoo);
+  const descuadra = vivos.filter(a => !a.cuadra);
+  const cambiados = asientos.filter(a => a.odoo_move_id && a.desfase && !a.anulado);
+  const anuladosEnviados = asientos.filter(a => a.anulado && a.odoo_move_id);
+  const cons = est && est.consolidacion;
+  const listo = !!est && est.mes_terminado && sinCodigo.length === 0 && descuadra.length === 0 && pend.length > 0;
+  const enviar = async () => {
+    if (!window.confirm(`Se crearán ${pend.length} asiento(s) en BORRADOR en Odoo (diario Operaciones varias) por ${usdM(totalPend)}, de ${mesLargoC(mes)}.\n\nLos gastos que vienen del POS de Odoo no se envían (ya están allá). Tú publicas los asientos en Odoo después de revisarlos.\n\n¿Consolidar este mes?`)) return;
+    setEnviando(true); setRes(null);
+    try { const j = await llamar("enviar", { mes }); setRes(j); showToast(j.creados && j.creados.length ? `Odoo: ${j.creados.length} asiento(s) en borrador` : (j.nota || "Nada pendiente")); }
+    catch (e) { showToast("Odoo: " + String(e.message || e).slice(0, 160)); }
+    await cargar(); setEnviando(false);
+  };
+  const cuando = (iso) => { try { return new Date(iso).toLocaleString("es-PA", { timeZone: "America/Panama", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }); } catch (_e) { return ""; } };
+  const estadoFila = (a) => a.anulado && a.odoo_move_id ? ["Anulado en la web, pero ya está en Odoo: anúlalo allá", MT.malo]
+    : a.anulado ? ["Anulado", MT.suave]
+    : a.odoo_move_id && a.desfase ? ["Cambió después de enviarse: revísalo en Odoo", MT.malo]
+    : a.odoo_move_id ? ["Enviado (borrador en Odoo)", MT.bueno]
+    : ["Pendiente", MT.texto2];
+  const Paso = ({ ok, children }) => <div style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 13, color: ok ? MT.texto2 : MT.malo, margin: "3px 0" }}><span style={{ fontWeight: 800 }}>{ok ? "✓" : "✗"}</span><span>{children}</span></div>;
+  return (
+    <div>
+      <div className="met-card" style={{ marginTop: 12, fontSize: 13, color: MT.texto2, lineHeight: 1.6 }}>
+        <b style={{ color: MT.texto }}>Primero verificas el mes aquí; después lo consolidas con Odoo.</b> Solo viajan a Odoo los gastos que registraste en la web, y llegan como <b>asientos en borrador</b>: tú los revisas y los publicas en Odoo. Los gastos del POS no se reenvían porque nacieron en Odoo.
+      </div>
+      <ChipsMes meses={meses} valor={mes} onChange={setMes} todos={false} />
+      {err && <AvisoFin malo>{err}</AvisoFin>}
+      {!est && !err && <div style={{ padding: 30, textAlign: "center", color: MT.texto2 }}>Cargando el mes…</div>}
+      {est && (
+        <>
+          {cons && <AvisoFin>Mes consolidado el {cuando(cons.consolidado_at)} por {cons.consolidado_por || "—"}: {cons.n_enviados} asiento(s) por {usdM(cons.total)}. Están en borrador en Odoo (Contabilidad → Asientos contables, referencia <b>OFERTODO-GASTO-n</b>).</AvisoFin>}
+          <SecT sub="Cada gasto se envía con estas cuentas. Elige a qué cuenta de Odoo corresponde cada una; se guarda para los meses siguientes.">1. Cuentas de Odoo</SecT>
+          {errOdoo && <AvisoFin malo>No pude leer las cuentas de Odoo: {errOdoo} <button className="met-chip" onClick={cargarOdoo} style={{ marginLeft: 8 }}>Reintentar</button></AvisoFin>}
+          <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+            <table className="met-tabla">
+              <thead><tr><th style={{ textAlign: "left" }}>Cuenta en la web</th><th style={{ textAlign: "left" }}>Cuenta en Odoo</th></tr></thead>
+              <tbody>
+                {cuentas.length === 0 && <tr><td colSpan={2} style={{ color: MT.texto2, padding: 18 }}>Este mes no tiene gastos registrados en la web.</td></tr>}
+                {cuentas.map(k => (
+                  <tr key={k.id}>
+                    <td style={{ textAlign: "left", fontWeight: 600 }}>{k.nombre}</td>
+                    <td style={{ textAlign: "left" }}>
+                      <select style={{ ...inpF, minWidth: 280, borderColor: k.codigo_odoo ? MT.borde : MT.malo }} value={k.codigo_odoo || ""} onChange={e => mapear(k.id, e.target.value)}>
+                        <option value="">Elegir cuenta de Odoo…</option>
+                        {k.codigo_odoo && !(odooCtas || []).some(o => o.code === k.codigo_odoo) && <option value={k.codigo_odoo}>{k.codigo_odoo}</option>}
+                        {(odooCtas || []).map(o => <option key={o.code} value={o.code}>{o.code} · {o.name}</option>)}
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <SecT sub={`Los gastos de la web de ${mesLargoC(mes)} que viajarían a Odoo. Revísalos contra tus facturas y recibos.`}>2. Revisión del mes</SecT>
+          <div className="met-card" style={{ padding: 0, overflowX: "auto" }}>
+            <table className="met-tabla" style={{ minWidth: 680 }}>
+              <thead><tr><th>Fecha</th><th style={{ textAlign: "left" }}>Detalle</th><th style={{ textAlign: "left" }}>Cuenta</th><th>Monto</th><th style={{ textAlign: "left" }}>Estado</th></tr></thead>
+              <tbody>
+                {asientos.filter(a => !a.anulado || a.odoo_move_id).length === 0 && <tr><td colSpan={5} style={{ color: MT.texto2, padding: 18 }}>No hay gastos de la web en este mes.</td></tr>}
+                {asientos.filter(a => !a.anulado || a.odoo_move_id).map(a => { const [t, col] = estadoFila(a); return (
+                  <tr key={a.id}>
+                    <td style={{ whiteSpace: "nowrap" }}>{String(a.fecha).slice(8, 10)}/{String(a.fecha).slice(5, 7)}</td>
+                    <td style={{ textAlign: "left" }}>{a.glosa}</td>
+                    <td style={{ textAlign: "left" }}>{nomC.get(a.cuenta_id) || "?"}</td>
+                    <td><b>{usdM(a.monto, 2)}</b></td>
+                    <td style={{ textAlign: "left", color: col, fontSize: 12.5, fontWeight: 600 }}>{t}</td>
+                  </tr>); })}
+                {vivos.length > 0 && <tr style={{ fontWeight: 800, background: "rgba(17,17,17,0.04)" }}><td colSpan={3}>Total ({vivos.length} gastos)</td><td>{usdM(vivos.reduce((s, a) => s + Number(a.monto), 0), 2)}</td><td /></tr>}
+              </tbody>
+            </table>
+          </div>
+          {est.pos && est.pos.n > 0 && <div style={{ fontSize: 12, color: MT.suave, margin: "8px 2px 0" }}>Aparte: {est.pos.n} gasto(s) del POS por {usdM(est.pos.total, 2)} están en el libro diario pero no se envían: ya existen en Odoo.</div>}
+          <SecT sub="El botón se activa cuando todo está en orden.">3. Consolidar</SecT>
+          <div className="met-card">
+            <Paso ok={est.mes_terminado}>{est.mes_terminado ? "El mes ya terminó." : "El mes todavía no termina: espera al día 1 del mes siguiente."}</Paso>
+            <Paso ok={sinCodigo.length === 0}>{sinCodigo.length === 0 ? "Todas las cuentas tienen su cuenta de Odoo." : `Falta elegir la cuenta de Odoo de: ${sinCodigo.map(k => k.nombre).join(", ")}.`}</Paso>
+            <Paso ok={descuadra.length === 0}>{descuadra.length === 0 ? "Todos los asientos cuadran (debe = haber)." : `${descuadra.length} asiento(s) no cuadran.`}</Paso>
+            <Paso ok={pend.length > 0 || vivos.length === 0 ? true : false}>{pend.length > 0 ? `${pend.length} gasto(s) por enviar, ${usdM(totalPend, 2)}.` : vivos.length ? "No queda nada pendiente: todo lo del mes ya está en Odoo." : "No hay gastos de la web este mes."}</Paso>
+            {cambiados.length > 0 && <Paso ok={false}>{cambiados.length} gasto(s) cambiaron después de enviarse a Odoo. Corrígelos a mano en Odoo (el borrador sigue con los datos de antes).</Paso>}
+            {anuladosEnviados.length > 0 && <Paso ok={false}>{anuladosEnviados.length} gasto(s) se anularon después de enviarse. Anula esos borradores en Odoo.</Paso>}
+            <div style={{ marginTop: 12 }}>
+              <button className="met-chip on" disabled={!listo || enviando} onClick={enviar} style={{ opacity: !listo || enviando ? 0.5 : 1 }}>{enviando ? "Enviando a Odoo…" : `Consolidar ${mesLargoC(mes)} y enviar a Odoo (borrador)`}</button>
+            </div>
+            {res && res.creados && res.creados.some(x => x.error) && <div style={{ marginTop: 10, color: MT.malo, fontSize: 12.5 }}>Se detuvo en el gasto n.º {(res.creados.find(x => x.error) || {}).gasto_id}: {(res.creados.find(x => x.error) || {}).error}. Lo ya enviado no se repite si vuelves a intentar.</div>}
+          </div>
+        </>
+      )}
     </div>
   );
 }
