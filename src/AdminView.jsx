@@ -5639,8 +5639,6 @@ function MetricasPanel({ desde, hasta, filtro }) {
 
           <ZonasTiendaPanel desde={desde} hasta={hasta} />
 
-          <StockRotacionPanel />
-
           <CrucePanel desde={desde} hasta={hasta} />
 
           <div style={{ marginTop: 22, fontSize: 12, color: MT.suave, lineHeight: 1.6, maxWidth: 780 }}>
@@ -6577,6 +6575,12 @@ function AnalisisStockPanel({ categories = [], ingresoPorCategoria = [], ventasP
               </div>
             </>
           )}
+
+          {/* ── Stock que no rota (antes en Métricas) ── */}
+          <StockRotacionPanel />
+
+          {/* ── Qué rematar o mover entre web y tienda (antes en Métricas); usa el mismo periodo de ventas de arriba ── */}
+          <CrucePanel desde={sumarDiasISO(fechaPanama(), -(dias - 1))} hasta={fechaPanama()} modo="stock" />
 
           {/* ── Cómo decide ── */}
           <div className="met-sec">Cómo se decide qué comprar</div>
@@ -10080,9 +10084,10 @@ function StockRotacionPanel() {
   );
 }
 
-function CrucePanel({ desde, hasta }) {
+function CrucePanel({ desde, hasta, modo = "metricas" }) {
+  // modo "metricas": comparación de ventas web vs tienda (Métricas). modo "stock": qué rematar / subir a la web / enfocar (Análisis de stock).
   const { datos: r, error, cargando } = useFinDatos("tienda_web_cruces", { p_desde: desde, p_hasta: hasta }, [desde, hasta]);
-  const [vista, setVista] = useState("unificado");
+  const [vista, setVista] = useState(modo === "stock" ? "sugerencias" : "unificado");
   const [lista, setLista] = useState("rematar");
 
   let cuerpo;
@@ -10122,18 +10127,25 @@ function CrucePanel({ desde, hasta }) {
     cuerpo = (
       <div style={{ opacity: cargando ? 0.7 : 1, transition: "opacity .25s" }}>
         <div className="met-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))" }}>
+          {modo !== "stock" && <>
           <Kpi acento retraso={0} etiqueta="Ventas de la tienda" formula="Ventas de la caja del showroom, sin impuesto, en el mismo periodo que la web (desde el primer pedido pagado de la web)."
             pie={<div style={{ fontSize: 12, color: MT.suave }}>Ganancia bruta {usdM(tGan, 0)} · {tTot > 0 ? pctM((tTot / (tTot + wTot)) * 100, 0) : "—"} del total</div>}><Cifra valor={tTot} f={(v) => usdM(v, 0)} /></Kpi>
           <Kpi retraso={60} etiqueta="Ventas de la web" formula="Pedidos pagados de la web y de tus vendedores (sin cotizaciones), precio × cantidad de cada producto, menos devoluciones. No incluye envío ni descuentos del pedido."
             pie={<div style={{ fontSize: 12, color: MT.suave }}>Ganancia bruta {usdM(wTotInfo.margen, 0)} · margen {wTotInfo.margen_pct === null || wTotInfo.margen_pct === undefined ? "—" : pctM(wTotInfo.margen_pct, 0)}</div>}><Cifra valor={wTot} f={(v) => usdM(v, 0)} /></Kpi>
+          </>}
+          {modo === "stock" && (
           <Kpi retraso={120} etiqueta="Stock fuera de la web (a costo)" formula="Existencia de Odoo de productos que no están visibles en la web, valorada al costo. Es dinero que hoy solo puede salir por la tienda."
             pie={<div style={{ fontSize: 12, color: MT.suave }}>{usdM(r.rematar_capital_sin_ventas, 0)} sin ventas en la tienda</div>}><Cifra valor={Number(r.rematar_capital) || 0} f={(v) => usdM(v, 0)} /></Kpi>
+          )}
         </div>
         <div style={{ fontSize: 12, color: MT.suave, margin: "10px 2px 0", lineHeight: 1.5 }}>Periodo comparado: del {fechaCortaM(String(r.desde).slice(0, 10))} al {fechaCortaM(String(r.hasta).slice(0, 10))} (desde el primer pedido pagado de la web, para comparar los dos canales en las mismas fechas). La web vende al por mayor (por docena), por eso su margen por pieza suele ser menor que el de la tienda.</div>
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "14px 0 10px" }}>
-          {[["unificado", "Tienda + web por categoría"], ["web", "Solo web por categoría"], ["sugerencias", "Sugerencias de cruce"]].map(([k, t]) => <button key={k} className={"met-chip" + (vista === k ? " on" : "")} onClick={() => setVista(k)}>{t}</button>)}
-        </div>
+        {modo !== "stock" && (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "14px 0 10px" }}>
+            {[["unificado", "Tienda + web por categoría"], ["web", "Solo web por categoría"]].map(([k, t]) => <button key={k} className={"met-chip" + (vista === k ? " on" : "")} onClick={() => setVista(k)}>{t}</button>)}
+          </div>
+        )}
+        {modo === "stock" && <div style={{ height: 12 }} />}
 
         {vista === "web" && (
           <div className="met-card" style={{ overflowX: "auto" }}>
@@ -10205,7 +10217,9 @@ function CrucePanel({ desde, hasta }) {
 
   return (
     <div style={{ marginTop: 22 }}>
-      <SecT sub="Compara qué vende y qué deja cada canal, y detecta productos que podrías rematar por la web o empujar más en la tienda.">Web y tienda física: comparación y oportunidades</SecT>
+      {modo === "stock"
+        ? <SecT sub="Productos con stock que podrías rematar por la web, subir a la web o empujar más en la tienda, según lo que vende y deja cada canal.">Qué rematar o mover entre web y tienda</SecT>
+        : <SecT sub="Compara qué vende y qué deja cada canal en cada categoría.">Web y tienda física: comparación de ventas</SecT>}
       {cuerpo}
     </div>
   );
