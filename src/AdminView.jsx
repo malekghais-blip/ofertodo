@@ -4575,7 +4575,7 @@ function OfertasAdmin() {
 
       {/* MODAL TIEMPO EXTRA */}
       {extra && sel && createPortal(
-        <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 16px" }} onClick={() => !guardando && setExtra(null)}>
+        <div className="oft-overlay oft-overlay-doc" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 16px" }} onClick={() => !guardando && setExtra(null)}>
           <div className="oft-qv-pop" style={{ background: WHITE, borderRadius: 16, maxWidth: 440, width: "100%", margin: "20px auto", padding: 24 }} onClick={e => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
               <div style={{ fontWeight: 800, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><Timer size={18} color={RED} /> Agregar tiempo extra</div>
@@ -4616,7 +4616,7 @@ function OfertasAdmin() {
 
       {/* MODAL CAMPAÑA */}
       {campForm && (
-        <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto" }} onClick={() => !guardando && setCampForm(null)}>
+        <div className="oft-overlay oft-overlay-doc" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto" }} onClick={() => !guardando && setCampForm(null)}>
           <div className="oft-qv-pop" style={{ background: WHITE, borderRadius: 16, maxWidth: 480, width: "100%", margin: "20px auto", padding: 24 }} onClick={e => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 14 }}>
               <div style={{ fontWeight: 800, fontSize: 18 }}>{campForm.id ? "Editar" : "Nueva"} campaña</div>
@@ -4660,7 +4660,7 @@ function OfertasAdmin() {
 
       {/* MODAL OFERTA */}
       {ofForm && (
-        <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto" }} onClick={() => !guardando && setOfForm(null)}>
+        <div className="oft-overlay oft-overlay-doc" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto" }} onClick={() => !guardando && setOfForm(null)}>
           <div className="oft-qv-pop" style={{ background: WHITE, borderRadius: 16, maxWidth: 620, width: "100%", margin: "20px auto", padding: 24 }} onClick={e => e.stopPropagation()}>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 14 }}>
               <div style={{ fontWeight: 800, fontSize: 18 }}>{ofForm.id ? "Editar" : "Nueva"} oferta · {ofForm.seccion === "detal" ? "Detal" : "Mayor"}</div>
@@ -10919,7 +10919,7 @@ function RetornarPedidoModal({ pedido, productos, retornos, onClose, onHecho }) 
 
   const inpN = { width: 64, padding: "6px 8px", borderRadius: 8, border: `1.5px solid ${GRAY2}`, fontSize: 14, textAlign: "center", fontFamily: "inherit" };
   return createPortal(
-    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && onClose()}>
+    <div className="oft-overlay oft-overlay-doc" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && onClose()}>
       <div className="oft-qv-pop" role="dialog" aria-label="Retornar pedido" style={{ background: WHITE, borderRadius: 16, maxWidth: 560, width: "100%", margin: "0 auto", padding: 22 }} onClick={e => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
           <div style={{ fontWeight: 900, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><RefreshCw size={18} color={RED} /> Retornar pedido {pedido.codigo}</div>
@@ -11054,7 +11054,7 @@ function HistorialPedidoModal({ pedido, onClose }) {
     ...(ultimo("guia_subida") ? [["Foto de la guía subida por", quien(ultimo("guia_subida"))]] : []),
   ] : [];
   return createPortal(
-    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={onClose}>
+    <div className="oft-overlay oft-overlay-doc" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={onClose}>
       <div className="oft-qv-pop" role="dialog" aria-label="Historial del pedido" style={{ background: WHITE, borderRadius: 16, maxWidth: 600, width: "100%", margin: "0 auto", padding: 22 }} onClick={e => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
           <div style={{ fontWeight: 900, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><ClipboardList size={18} color={RED} /> Historial de {pedido.codigo}</div>
@@ -11165,7 +11165,7 @@ function CambiarEnvioModal({ pedido, empresas, sucursales, esAdmin, cambiosPrevi
   );
 
   return createPortal(
-    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && paso !== 2 && onClose()}>
+    <div className="oft-overlay oft-overlay-doc" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && paso !== 2 && onClose()}>
       <div className="oft-qv-pop" role="dialog" aria-label="Cambiar sucursal de envío" style={{ background: WHITE, borderRadius: 16, maxWidth: 560, width: "100%", margin: "0 auto", padding: 22 }} onClick={e => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
           <div style={{ fontWeight: 900, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><MapPin size={18} color={RED} /> <span>Cambiar envío de <span style={{ whiteSpace: "nowrap" }}>{pedido.codigo}</span></span></div>
@@ -11390,7 +11390,7 @@ function CambiarEntregaModal({ pedido, empresas, sucursales, onClose, onHecho, o
   );
 
   return createPortal(
-    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && paso !== 2 && onClose()}>
+    <div className="oft-overlay oft-overlay-doc" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && paso !== 2 && onClose()}>
       <div className="oft-qv-pop" role="dialog" aria-label="Cambiar de retiro en el local a envío" style={{ background: WHITE, borderRadius: 16, maxWidth: 580, width: "100%", margin: "0 auto", padding: 22 }} onClick={e => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
           <div style={{ fontWeight: 900, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><Truck size={18} color={RED} /> <span>Pasar a envío · <span style={{ whiteSpace: "nowrap" }}>{pedido.codigo}</span></span></div>
@@ -11584,7 +11584,7 @@ function EditarDestinatarioModal({ pedido, onClose, onHecho, onGuia }) {
   };
 
   return createPortal(
-    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && paso !== 2 && onClose()}>
+    <div className="oft-overlay oft-overlay-doc" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "20px 12px" }} onClick={() => !trabajando && paso !== 2 && onClose()}>
       <div className="oft-qv-pop" role="dialog" aria-label={esRetiro ? "Quién retira el pedido" : "A nombre de quién va la guía"} style={{ background: WHITE, borderRadius: 16, maxWidth: 520, width: "100%", margin: "0 auto", padding: 22 }} onClick={e => e.stopPropagation()}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
           <div style={{ fontWeight: 900, fontSize: 18, display: "flex", alignItems: "center", gap: 8 }}><User size={18} color={RED} /> <span>{esRetiro ? "Quién retira" : "A nombre de quién va la guía"} · <span style={{ whiteSpace: "nowrap" }}>{pedido.codigo}</span></span></div>
@@ -11728,7 +11728,7 @@ const numMuestra = (n) => { const x = Number(n); return Number.isFinite(x) ? x.t
 function ModalMuestras({ titulo, icono, onClose, children }) {
   useLockBodyScroll(true);
   return createPortal(
-    <div className="oft-overlay" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "40px 12px" }} onClick={onClose}>
+    <div className="oft-overlay oft-overlay-doc" style={{ ...S.overlay, alignItems: "flex-start", overflowY: "auto", padding: "40px 12px" }} onClick={onClose}>
       <div className="oft-qv-pop" role="dialog" aria-label={titulo} tabIndex={-1} style={{ background: WHITE, borderRadius: 16, maxWidth: 440, width: "100%", margin: "0 auto", padding: 22, outline: "none" }} onClick={e => e.stopPropagation()}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 900, fontSize: 17, marginBottom: 10 }}>{icono}<span>{titulo}</span></div>
         {children}
