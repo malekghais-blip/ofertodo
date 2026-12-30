@@ -12341,6 +12341,87 @@ function rvExtras(datos, canal) {
   return [...m.values()].map(e => ({ ...e, importe: rvR2(e.importe) }));
 }
 
+// ═══ Vista «Para facturar»: la misma venta, armada como se factura (docenas + piezas sueltas) ═══
+// Regla: por cada referencia, cada 12 piezas = 1 docena (una línea con las docenas y su precio por docena) y lo que sobra
+// va en otra línea por pieza. Si no llega a 12, solo la línea por pieza. Los productos que se venden solo por unidad
+// (perfumería, difusores…) nunca se pasan a docena. Las columnas son las de la orden de venta del sistema de facturación.
+const rv4 = (v) => Math.round((Number(v) || 0) * 10000) / 10000;
+const rvPrecio = (v) => { const r = Math.round(Number(v) * 100) / 100; return Math.abs(r - Number(v)) < 1e-9 ? rvN(v, 2) : rvN(v, 4); };
+function rvEsPorPieza(x, mapaUnidad) {
+  const ref = String(x.ref || "").trim();
+  if (!ref) return true;                                   // sin referencia: no se puede agrupar, va por pieza
+  const k = ref.toLowerCase();
+  if (mapaUnidad.has(k)) return mapaUnidad.get(k) === true; // el catálogo manda
+  return /^\d{8,}$/.test(ref) || /\b\d+\s?ml\b/i.test(x.nombre || "");  // fuera del catálogo: código de barras o «ML» = perfumería
+}
+function rvLineasFactura(x, canal, modo, porPieza) {
+  const b = x[canal]; if (!b) return [];
+  const ref = x.ref || "(sin ref.)";
+  const grupos = modo === "unificado"
+    ? [{ q: Number(b.q) || 0, i: Number(b.i) || 0, pp: b.pp === null || b.pp === undefined ? null : Number(b.pp) }]
+    : (b.pr && b.pr.length ? b.pr : [{ p: b.pp, q: b.q, i: b.i }]).map(p => ({ q: Number(p.q) || 0, i: Number(p.i) || 0, pp: null }));
+  const out = [];
+  grupos.forEach(g => {
+    if (!g.q) return;
+    const pieza = (cant, precio, inv) => out.push({ ref, desc: x.nombre || "", cant, inv, precio, total: rvR2(cant * precio), docena: false });
+    // precio de una pieza de este grupo: el unificado (centavos) o el promedio real cobrado
+    const porPz = g.pp !== null && g.pp !== undefined ? g.pp : g.i / g.q;
+    if (porPieza || g.q < 12) { pieza(g.q, rv4(porPz), porPieza ? "No" : "Sí"); return; }
+    const docs = Math.floor(g.q / 12), resto = rvR2(g.q - docs * 12);
+    const pdoc = rvR2(12 * porPz);
+    out.push({ ref, desc: x.nombre || "", cant: docs, inv: "No", precio: pdoc, total: rvR2(docs * pdoc), docena: true });
+    if (resto > 0) pieza(resto, rv4(pdoc / 12), "Sí");
+  });
+  return out;
+}
+function rvArmarFactura(datos, canal, modo, filtro, mapaUnidad) {
+  const todas = (datos?.filas || []).filter(x => x[canal]);
+  todas.sort((a, b) => String(a.ref || "~").localeCompare(String(b.ref || "~"), "es", { numeric: true, sensitivity: "base" }) || String(a.nombre || "").localeCompare(String(b.nombre || "")));
+  const t = sinTildes(filtro).trim();
+  const vis = t ? todas.filter(x => sinTildes(`${x.ref || ""} ${x.nombre || ""}`).includes(t)) : todas;
+  const filas = []; const porPiezaRefs = []; let docenas = 0, sueltas = 0, importe = 0, ventaOdoo = 0;
+  vis.forEach(x => {
+    const pp = rvEsPorPieza(x, mapaUnidad);
+    if (pp) porPiezaRefs.push(x);
+    ventaOdoo += Number(x[canal].i) || 0;
+    rvLineasFactura(x, canal, modo, pp).forEach(l => { filas.push(l); importe += l.total; if (l.docena) docenas += l.cant; else sueltas += l.cant; });
+  });
+  return { filas, docenas, sueltas, piezas: docenas * 12 + sueltas, importe: rvR2(importe), ventaOdoo: rvR2(ventaOdoo), porPiezaRefs, n: vis.length, nTodas: todas.length };
+}
+let _xlsxPromesa = null;
+function rvCargarXlsx() {
+  if (typeof window === "undefined") return Promise.reject(new Error("Sin navegador"));
+  if (window.XLSX) return Promise.resolve(window.XLSX);
+  if (_xlsxPromesa) return _xlsxPromesa;
+  _xlsxPromesa = new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"; s.async = true;
+    s.onload = () => (window.XLSX ? res(window.XLSX) : rej(new Error("La librería de Excel no cargó")));
+    s.onerror = () => { _xlsxPromesa = null; rej(new Error("No se pudo cargar la librería de Excel (¿sin internet?)")); };
+    document.head.appendChild(s);
+  });
+  return _xlsxPromesa;
+}
+const RV_FACT_CAB = ["#", "Número de artículo", "Descripción del artículo", "Cantidad", "Unidad de medida de inventario", "Precio por unidad", "Total (ML)"];
+async function rvDescargarFacturaXlsx(F, nombre) {
+  const XLSX = await rvCargarXlsx();
+  const aoa = [RV_FACT_CAB, ...F.filas.map((f, i) => [i + 1, String(f.ref), f.desc, f.cant, f.inv, f.precio, f.total])];
+  aoa.push([], ["", "", "TOTAL", "", "", "", F.importe]);
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws["!cols"] = [{ wch: 5 }, { wch: 24 }, { wch: 54 }, { wch: 10 }, { wch: 16 }, { wch: 14 }, { wch: 14 }];
+  for (let r = 1; r <= F.filas.length; r++) {
+    const pc = ws[XLSX.utils.encode_cell({ r, c: 5 })], tc = ws[XLSX.utils.encode_cell({ r, c: 6 })], qc = ws[XLSX.utils.encode_cell({ r, c: 3 })];
+    if (pc) pc.z = "#,##0.00##"; if (tc) tc.z = "#,##0.00"; if (qc) qc.z = "#,##0.##";
+  }
+  const tot = ws[XLSX.utils.encode_cell({ r: F.filas.length + 2, c: 6 })]; if (tot) tot.z = "#,##0.00";
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Para facturar");
+  XLSX.writeFile(wb, `${nombre}.xlsx`);
+}
+// Texto con tabuladores (sin encabezado ni #): se pega de un solo golpe en la orden de venta del sistema de facturación
+function rvFacturaTsv(F) {
+  return F.filas.map(f => [f.ref, f.desc, f.cant, f.inv, f.precio, f.total.toFixed(2)].join("\t")).join("\n");
+}
+
 // PDF de la tabla actual escrito con texto (nítido y sin límite de largo): una tabla que se parte en páginas.
 async function rvDescargarPdf({ titulo, sub, cols, filas, tot, extras, totalOdoo, nombre }) {
   if (!(await asegurarLibsPdf())) return false;
@@ -12413,7 +12494,21 @@ function ReporteVentasOdoo({ desde, hasta, genId }) {
   const [sincro, setSincro] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
   const [rango, setRango] = useState({ desde, hasta });
+  const [vista, setVista] = useState("resumen");          // "resumen" (como siempre) o "factura" (docenas + piezas sueltas)
+  const [mapaUnidad, setMapaUnidad] = useState(null);      // referencia (minúsculas) -> true si se vende solo por unidad
+  const [errUnidad, setErrUnidad] = useState("");
+  const [xlsxBusy, setXlsxBusy] = useState(false);
+  const [copiado, setCopiado] = useState(false);
   const reqId = useRef(0);
+
+  const cargarUnidades = async () => {
+    setErrUnidad("");
+    try {
+      const rows = await sb.get("productos", "?select=referencia,venta_por_unidad&limit=5000");
+      setMapaUnidad(new Map((rows || []).filter(r => r.referencia).map(r => [String(r.referencia).trim().toLowerCase(), r.venta_por_unidad === true])));
+    } catch (e) { setErrUnidad(String(e.message || e).slice(0, 160)); }
+  };
+  useEffect(() => { if (vista === "factura" && !mapaUnidad) cargarUnidades(); }, [vista]);
 
   const cargar = async (d, h) => {
     const n = ++reqId.current;
@@ -12464,6 +12559,25 @@ function ReporteVentasOdoo({ desde, hasta, genId }) {
   const minViejo = (iso) => iso ? (Date.now() - new Date(iso).getTime()) / 60000 : Infinity;
   const desactualizado = Math.max(minViejo(sync.web), minViejo(sync.tienda)) > 60;
   const nom = `reporte-ventas-${canal === "uni" ? "web-y-tienda" : canal}-${modo}-${rango.desde}-a-${rango.hasta}`;
+  const esFact = vista === "factura";
+  const F = esFact && datos && mapaUnidad ? rvArmarFactura(datos, "uni", "unificado", filtro, mapaUnidad) : null;
+  const nomFact = `para-facturar-web-y-tienda-${rango.desde}-a-${rango.hasta}`;
+  const bajarFacturaXlsx = async () => {
+    if (!F || !F.filas.length) return;
+    setXlsxBusy(true);
+    try { await rvDescargarFacturaXlsx(F, nomFact); }
+    catch (e) {
+      // sin la librería de Excel: se baja el mismo contenido como CSV, que Excel también abre
+      try { descargarCsvEvo(nomFact, RV_FACT_CAB, F.filas.map((f, i) => [i + 1, f.ref, f.desc, f.cant, f.inv, f.precio, f.total])); showToast("Se descargó en formato CSV (Excel lo abre igual): " + String(e.message || e).slice(0, 80)); }
+      catch (_e) { showToast("No se pudo crear el Excel: " + String(e.message || e).slice(0, 120)); }
+    }
+    setXlsxBusy(false);
+  };
+  const copiarFactura = async () => {
+    if (!F || !F.filas.length) return;
+    try { await navigator.clipboard.writeText(rvFacturaTsv(F)); setCopiado(true); setTimeout(() => setCopiado(false), 2500); showToast("Copiado: pégalo en la orden de venta del sistema de facturación"); }
+    catch (_e) { showToast("Tu navegador no permitió copiar. Descarga el Excel y copia desde ahí."); }
+  };
 
   const bajarCsv = () => {
     if (!T) return;
@@ -12511,6 +12625,16 @@ function ReporteVentasOdoo({ desde, hasta, genId }) {
 
       {/* Canal y vista */}
       <div style={tarjeta}>
+        <div style={{ fontSize: 12, fontWeight: 800, color: GRAY3, marginBottom: 8 }}>¿Qué reporte quieres?</div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
+          <button onClick={() => setVista("resumen")} className="oft-btn-press" style={chip(vista === "resumen")}>Resumen por referencia</button>
+          <button onClick={() => setVista("factura")} className="oft-btn-press" style={chip(vista === "factura")}>Para facturar (docenas)</button>
+        </div>
+        {esFact ? (
+          <div style={{ fontSize: 13, color: GRAY3, lineHeight: 1.5 }}>
+            Incluye <b style={{ color: BLACK }}>toda la venta: tienda física + página web</b>, con <b style={{ color: BLACK }}>precio unificado</b> por referencia. Todas las piezas de una referencia se juntan: 48 piezas = 4 docenas; lo que sobra de 12 va por pieza.
+          </div>
+        ) : (<>
         <div style={{ fontSize: 12, fontWeight: 800, color: GRAY3, marginBottom: 8 }}>¿Qué ventas quieres ver?</div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
           {RV_CANALES.map(([k, t]) => <button key={k} onClick={() => setCanal(k)} className="oft-btn-press" style={chip(canal === k)}>{t}</button>)}
@@ -12520,17 +12644,108 @@ function ReporteVentasOdoo({ desde, hasta, genId }) {
           {RV_MODOS.map(([k, t]) => <button key={k} onClick={() => setModo(k)} className="oft-btn-press" style={chip(modo === k)}>{t}</button>)}
         </div>
         <div style={{ fontSize: 13, color: GRAY3, lineHeight: 1.5 }}>{RV_AYUDA[modo]}</div>
+        </>)}
       </div>
 
       {/* Cifras */}
+      {esFact ? (F && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10, marginBottom: 16 }}>
+          {kpi("Referencias", rvQ(F.n))}
+          {kpi("Docenas", rvQ(F.docenas), `${rvQ(F.docenas * 12)} piezas`)}
+          {kpi("Piezas sueltas", rvQ(F.sueltas))}
+          {kpi("Total a facturar", rvUsd(F.importe), "Solo mercancía", RED)}
+        </div>
+      )) : (
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(170px,1fr))", gap: 10, marginBottom: 16 }}>
         {kpi("Referencias vendidas", rvQ(Tfull.nTodas))}
         {kpi("Piezas vendidas", rvQ(Tfull.total.q))}
         {kpi("Venta a precios exactos", rvUsd(Tfull.total.i), "Solo mercancía")}
         {kpi("Venta con precio unificado", rvUsd(Tfull.total.iu), `Diferencia: ${rvDif(Tfull.total.iu - Tfull.total.i)}`, RED)}
       </div>
+      )}
+
+      {/* Tabla «Para facturar» */}
+      {esFact && (
+        <div style={tarjeta}>
+          {errUnidad && !mapaUnidad ? (
+            <div style={{ color: "#B71C1C", fontSize: 14 }}>
+              No se pudo leer la lista de productos (necesaria para saber cuáles se venden solo por pieza): {errUnidad}
+              <div style={{ marginTop: 10 }}><button onClick={cargarUnidades} className="oft-btn-press" style={{ ...S.btnOutline, padding: "9px 16px", height: 40 }}><RefreshCw size={15} /> Reintentar</button></div>
+            </div>
+          ) : !F ? (
+            <div style={{ textAlign: "center", color: GRAY3, padding: "30px 0" }}>Preparando el reporte…</div>
+          ) : (
+            <>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+                <div style={{ position: "relative", flex: "1 1 220px", maxWidth: 340 }}>
+                  <Search size={15} color={GRAY3} style={{ position: "absolute", left: 11, top: 13 }} />
+                  <input value={filtro} onChange={e => setFiltro(e.target.value)} placeholder="Buscar referencia o producto" style={{ ...S.input, paddingLeft: 34, height: 41 }} />
+                </div>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button onClick={copiarFactura} disabled={!F.filas.length} className="oft-btn-press" style={{ ...S.btnOutline, padding: "9px 16px", height: 40, opacity: F.filas.length ? 1 : 0.5 }}>{copiado ? <CheckCircle2 size={15} /> : <FileText size={15} />} {copiado ? "Copiado" : "Copiar para pegar"}</button>
+                  <button onClick={bajarFacturaXlsx} disabled={!F.filas.length || xlsxBusy} className="oft-btn-press" style={{ ...S.btnRed, padding: "9px 16px", height: 40, opacity: !F.filas.length || xlsxBusy ? 0.5 : 1 }}><FileSpreadsheet size={15} /> {xlsxBusy ? "Generando…" : "Descargar Excel"}</button>
+                </div>
+              </div>
+              <div style={{ fontSize: 12.5, color: GRAY3, marginBottom: 10 }}>
+                <b style={{ color: BLACK }}>Web + Tienda · Precio unificado</b> · Periodo {rango.desde} a {rango.hasta}
+                {filtro.trim() && <> · mostrando {F.n} de {F.nTodas} referencias</>}
+              </div>
+              {F.filas.length === 0 ? (
+                <div style={{ textAlign: "center", color: GRAY3, padding: "30px 0", fontWeight: 700 }}>{F.nTodas === 0 ? "No hubo ventas de este tipo en el periodo." : "Ninguna referencia coincide con la búsqueda."}</div>
+              ) : (
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, minWidth: 640 }}>
+                    <thead>
+                      <tr style={{ background: BLACK, color: WHITE }}>
+                        {RV_FACT_CAB.map((t, i) => <th key={i} style={{ textAlign: i >= 3 && i !== 4 ? "right" : i === 4 ? "center" : "left", padding: "9px 8px", whiteSpace: "nowrap" }}>{i === 4 ? "Unid. medida inv." : t}</th>)}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {F.filas.map((f, ri) => (
+                        <tr key={ri} style={{ borderBottom: `1px solid ${GRAY2}`, background: f.docena ? "#FFF8F8" : WHITE }}>
+                          <td style={{ padding: "7px 8px", color: GRAY3 }}>{ri + 1}</td>
+                          <td style={{ padding: "7px 8px", fontWeight: 700, whiteSpace: "nowrap" }}>{f.ref}</td>
+                          <td style={{ padding: "7px 8px" }}>{f.desc}{f.docena && <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 800, color: RED }}>DOCENAS</span>}</td>
+                          <td style={{ padding: "7px 8px", textAlign: "right", fontWeight: 800 }}>{rvQ(f.cant)}</td>
+                          <td style={{ padding: "7px 8px", textAlign: "center" }}>{f.inv}</td>
+                          <td style={{ padding: "7px 8px", textAlign: "right" }}>{rvPrecio(f.precio)}</td>
+                          <td style={{ padding: "7px 8px", textAlign: "right", fontWeight: 700 }}>{rvN(f.total)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr style={{ borderTop: `2px solid ${BLACK}` }}>
+                        <td colSpan={3} style={{ padding: "10px 8px", fontWeight: 900 }}>TOTAL ({rvQ(F.docenas)} docenas + {rvQ(F.sueltas)} piezas sueltas = {rvQ(F.piezas)} piezas)</td>
+                        <td colSpan={3}></td>
+                        <td style={{ padding: "10px 8px", textAlign: "right", fontWeight: 900, color: RED }}>{rvUsd(F.importe)}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              )}
+              <div style={{ marginTop: 16, borderTop: `1px solid ${GRAY2}`, paddingTop: 12, fontSize: 13, color: GRAY3, lineHeight: 1.55 }}>
+                {F.filas.length > 0 && (() => { const d = rvR2(F.importe - F.ventaOdoo); return (
+                  <div style={{ marginBottom: 6, fontWeight: 700, color: Math.abs(d) < 0.5 ? "#0F6E56" : "#B71C1C", display: "flex", alignItems: "center", gap: 6 }}>
+                    {Math.abs(d) < 0.5 ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />} Mercancía en Odoo: {rvUsd(F.ventaOdoo)} · Total de este reporte: {rvUsd(F.importe)} · Diferencia por redondeo: {rvDif(d)}
+                  </div>); })()}
+                <div>Cada 12 piezas de una referencia = 1 docena (precio por docena = 12 × el precio de la pieza); lo que sobra va en otra línea por pieza (unidad de medida «Sí»). Las líneas por docena llevan «No».</div>
+                {F.porPiezaRefs.length > 0 && (
+                  <details style={{ marginTop: 8 }}>
+                    <summary style={{ cursor: "pointer", fontWeight: 800, color: BLACK }}>{F.porPiezaRefs.length} referencia(s) se facturan solo por pieza (no se pasan a docena)</summary>
+                    <div style={{ padding: "6px 0 0 4px" }}>Perfumería y productos marcados «venta por unidad» en el catálogo; también los códigos de barras y los nombres con «ML» que no están en el catálogo.
+                      {F.porPiezaRefs.slice(0, 80).map((x, k) => <div key={k}>{x.ref || "(sin ref.)"} · {x.nombre}</div>)}
+                      {F.porPiezaRefs.length > 80 && <div>… y {F.porPiezaRefs.length - 80} más</div>}
+                    </div>
+                  </details>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {/* Tabla */}
+      {!esFact && (
       <div style={tarjeta}>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 10, alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
           <div style={{ position: "relative", flex: "1 1 220px", maxWidth: 340 }}>
@@ -12589,6 +12804,7 @@ function ReporteVentasOdoo({ desde, hasta, genId }) {
           </div>
         </div>
       </div>
+      )}
 
       {/* Cuadre de la web contra Odoo */}
       <div style={tarjeta}>
