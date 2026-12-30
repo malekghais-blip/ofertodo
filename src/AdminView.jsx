@@ -7891,7 +7891,12 @@ function FinControl() {
       <div className="met-card">
         <div style={{ fontSize: 13, color: MT.texto2, lineHeight: 1.55, marginBottom: 10 }}>Cuando un mes ya está revisado, ciérralo: nadie podrá agregar, editar ni anular gastos o pagos de ese mes (tampoco tú) hasta que lo vuelvas a abrir. Así los números de meses pasados no cambian por accidente.</div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          {!cerrados.some(x => x.mes === mesAnterior.slice(0, 7)) && <button className="met-chip on" onClick={() => accion("fin_periodo_cerrar", mesAnterior, "Mes cerrado")}>Cerrar {mesAnterior.slice(0, 7)}</button>}
+          {(() => {
+            // Todos los meses abiertos desde enero de 2026 hasta el mes anterior (antes solo salía el último, y los demás no se podían cerrar)
+            const fin = mesAnterior.slice(0, 7), lista = [];
+            for (let y = 2026, m = 1; `${y}-${String(m).padStart(2, "0")}` <= fin; m === 12 ? (y++, m = 1) : m++) lista.push(`${y}-${String(m).padStart(2, "0")}`);
+            return lista.filter(mm => !cerrados.some(x => x.mes === mm)).map(mm => <button key={mm} className="met-chip on" onClick={() => accion("fin_periodo_cerrar", mm + "-01", "Mes cerrado")}>Cerrar {mm}</button>);
+          })()}
           {cerrados.map(x => <span key={x.mes} className="met-chip" style={{ display: "inline-flex", gap: 8, alignItems: "center", cursor: "default" }}>{x.mes} cerrado <button className="met-info" title="Abrir de nuevo" aria-label={`Abrir ${x.mes}`} onClick={() => accion("fin_periodo_abrir", x.mes + "-01", "Mes abierto")}>↺</button></span>)}
           {cerrados.length === 0 && mesAnterior && <span style={{ fontSize: 12.5, color: MT.suave }}>Aún no has cerrado ningún mes.</span>}
         </div>
