@@ -13413,7 +13413,7 @@ function GuiasPanel({ esAdminCompleto }) {
       let tel = String((p && p.telefono) || "").replace(/\D/g, "");
       if (tel.length === 8) tel = "507" + tel;
       if (!p || !tel) { showToast(errEnvio || "Este pedido no tiene número de WhatsApp del cliente"); return; }
-      const nombre = (p.nombre_cliente || "Cliente").trim().split(/\s+/)[0] || "Cliente";
+      const nombre = (p.nombre_cliente || "Cliente").trim() || "Cliente";
       const transp = g.transportadora || p.empresa_envio_nombre || "";
       const guiaTxt = g.numero_guia ? ` (guía ${g.numero_guia})` : "";
       const msg = `¡Hola ${nombre}! 🚚\n\nTu pedido *${p.codigo}* ha sido *enviado* 📨\n\nTe adjuntamos la foto de tu guía${transp ? ` de ${transp}` : ""}${guiaTxt} para que puedas darle seguimiento.\n\n¡Gracias por comprar en Ofertodo! ❤️`;
