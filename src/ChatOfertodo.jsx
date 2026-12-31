@@ -33,6 +33,7 @@ const CSS = `
 .ofc-abrir:hover{background:var(--marca-o);transform:translateY(-3px);box-shadow:0 14px 30px rgba(0,0,0,.34)}
 .ofc-abrir:active{transform:scale(.96)}
 .ofc-abrir.ofc-oculto{opacity:0;transform:translateY(12px);pointer-events:none}
+.ofc-ico{display:none;width:21px;height:21px}
 .ofc-punto{position:relative;width:9px;height:9px;border-radius:50%;background:#fff;flex:none}
 .ofc-punto::after{content:"";position:absolute;inset:0;border-radius:50%;background:#fff;animation:ofc-onda 2.4s ease-out infinite}
 
@@ -129,7 +130,11 @@ const CSS = `
   .ofc-lista{padding:14px 12px 6px}
   .ofc-pie{margin:6px 10px 4px}
   .ofc-nota{padding:0 14px 9px}
-  .ofc-abrir{--ofc-b:16px}
+  /* Botón chico y redondo (solo el ícono), pegado abajo a la derecha: no estorba el dedo al hacer scroll */
+  .ofc-abrir{--ofc-b:12px;right:12px;width:44px;height:44px;padding:0;justify-content:center;gap:0;font-size:0;box-shadow:0 6px 16px rgba(0,0,0,.26)}
+  .ofc-abrir .ofc-txt,.ofc-abrir .ofc-punto{display:none}
+  .ofc-abrir .ofc-ico{display:block}
+  body.oft-scrolling .ofc-abrir:not(.ofc-oculto){opacity:.38}
 }
 @media (prefers-reduced-motion:reduce){
   .ofc *,.ofc *::before,.ofc *::after{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
@@ -183,7 +188,7 @@ function Chat({ prueba, clave }) {
       const ventana = !!document.querySelector(".oft-overlay") || /^\/producto\/\d+/.test(location.pathname);
       setOculto(ventana);
       if (ventana && abiertoRef.current) cerrarRef.current?.();
-      const base = window.innerWidth <= 520 ? 16 : 24;
+      const base = window.innerWidth <= 520 ? 12 : 24;
       let e = 0;
       const c = document.querySelector("[data-oft-carrito]");
       if (c) e = Math.max(e, (parseFloat(getComputedStyle(c).bottom) || 24) + c.offsetHeight + 12 - base);
@@ -199,6 +204,19 @@ function Chat({ prueba, clave }) {
     revisar();
     const id = setInterval(revisar, 200);
     return () => clearInterval(id);
+  }, []);
+
+  // En el celular, mientras el cliente hace scroll el botón se atenúa (y el de «Ver pedido» también) para no estorbar
+  useEffect(() => {
+    let t = 0;
+    const alScroll = () => {
+      if (window.innerWidth > 520) return;
+      document.body.classList.add("oft-scrolling");
+      clearTimeout(t);
+      t = setTimeout(() => document.body.classList.remove("oft-scrolling"), 650);
+    };
+    window.addEventListener("scroll", alScroll, { passive: true });
+    return () => { window.removeEventListener("scroll", alScroll); clearTimeout(t); document.body.classList.remove("oft-scrolling"); };
   }, []);
 
   const cerrar = () => {
@@ -240,7 +258,8 @@ function Chat({ prueba, clave }) {
 
   if (!abierto) return (
     <button ref={boton} style={{ "--ofc-x": subir + "px" }} className={"ofc-abrir" + (oculto ? " ofc-oculto" : "")} onClick={() => setAbierto(true)} aria-label="Abrir el chat con Sofi" tabIndex={oculto ? -1 : 0}>
-      <span className="ofc-punto" aria-hidden="true" />¿Te ayudo?
+      <span className="ofc-punto" aria-hidden="true" /><span className="ofc-txt">¿Te ayudo?</span>
+      <svg className="ofc-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-8.9 8.4 9 9 0 0 1-3.6-.8L3 21l1.9-5.2A8.3 8.3 0 0 1 3.7 11.5 8.5 8.5 0 0 1 12.2 3 8.4 8.4 0 0 1 21 11.5z"/></svg>
     </button>
   );
   return (
