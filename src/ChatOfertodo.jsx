@@ -152,7 +152,8 @@ function Chat({ prueba, clave }) {
   const [texto, setTexto] = useState("");
   const [espera, setEspera] = useState(false);
   const [abriendo, setAbriendo] = useState(null);
-  const lista = useRef(null), campo = useRef(null), boton = useRef(null), yaAbrio = useRef(false);
+  const lista = useRef(null), campo = useRef(null), boton = useRef(null), yaAbrio = useRef(false), abiertoRef = useRef(false);
+  abiertoRef.current = abierto;
 
   // Se guarda la conversación de esta visita (sin la marca de "recién llegado", que solo sirve para animar)
   useEffect(() => { guardar(sessionStorage, "ofc-chat", { msgs: msgs.slice(-40).map(({ n, ...m }) => m), sesion }); }, [msgs, sesion]);
@@ -174,21 +175,26 @@ function Chat({ prueba, clave }) {
     return () => { vv.removeEventListener("resize", act); vv.removeEventListener("scroll", act); el.style.removeProperty("--ofc-vh"); el.style.removeProperty("--ofc-kb"); };
   }, [abierto]);
 
-  // El botón se esconde mientras la tienda muestra una ventana (producto, aviso de "agregado") y sube cuando aparece el botón
-  // flotante «Ver pedido», para no taparlo.
+  // El botón se esconde mientras la tienda muestra una ventana de producto. Y sube cuando aparece el botón flotante «Ver pedido»
+  // o el aviso «Agregado al pedido» (el de las sugerencias), para no taparlos; cuando se van, baja a su lugar.
   useEffect(() => {
     const revisar = () => {
-      setOculto(!!document.querySelector(".oft-overlay, .oft-agregado-wrap"));
-      const c = document.querySelector("[data-oft-carrito]");
+      setOculto(!!document.querySelector(".oft-overlay"));
+      const base = window.innerWidth <= 520 ? 16 : 24;
       let e = 0;
-      if (c) {
-        const base = window.innerWidth <= 520 ? 16 : 24;
-        e = Math.max(0, Math.round((parseFloat(getComputedStyle(c).bottom) || 24) + c.offsetHeight + 12 - base));
+      const c = document.querySelector("[data-oft-carrito]");
+      if (c) e = Math.max(e, (parseFloat(getComputedStyle(c).bottom) || 24) + c.offsetHeight + 12 - base);
+      const av = document.querySelector(".oft-agregado-in");   // el aviso queda pegado al borde de abajo de la pantalla
+      if (av) {
+        // solo sube si el aviso llega hasta donde está el botón (en computadora el aviso va centrado y no lo toca)
+        const ancho = abiertoRef.current ? 392 : 170;
+        if (av.getBoundingClientRect().right > window.innerWidth - base - ancho) e = Math.max(e, av.offsetHeight + 12 - base);
       }
+      e = Math.max(0, Math.round(e));
       setSubir((p) => (p === e ? p : e));
     };
     revisar();
-    const id = setInterval(revisar, 250);
+    const id = setInterval(revisar, 200);
     return () => clearInterval(id);
   }, []);
 
