@@ -1655,9 +1655,27 @@ function CatalogoView() {
   const [catFilter, setCatFilter] = useState(catalogCat || 0);
   const [search, setSearch] = useState("");
   const [catSheetAbierto, setCatSheetAbierto] = useState(false);
+  // Categoría en la que estaba el cliente cuando empezó a escribir en el buscador (0 = ninguna).
+  // Mientras busca, el buscador mira TODO el catálogo; esta categoría se guarda para poder volver a ella.
+  const [catPrevia, setCatPrevia] = useState(0);
 
   // Si el usuario eligió una categoría desde el inicio, ábrela
-  useEffect(() => { setCatFilter(catalogCat || 0); }, [catalogCat]);
+  useEffect(() => { setCatFilter(catalogCat || 0); setCatPrevia(0); setSearch(""); }, [catalogCat]);
+
+  // Escribir en el buscador: si el cliente estaba dentro de una categoría, la búsqueda pasa a mirar todo el catálogo
+  // (se acuerda de la categoría). Si borra todo el texto sin haber escogido otra categoría, vuelve a donde estaba.
+  const cambiarBusqueda = (valor) => {
+    const habiaTexto = search.trim() !== "";
+    const hayTexto = valor.trim() !== "";
+    if (!habiaTexto && hayTexto && catFilter !== 0) { setCatPrevia(catFilter); setCatFilter(0); }
+    else if (habiaTexto && !hayTexto && catPrevia) { setCatFilter(catPrevia); setCatPrevia(0); }
+    setSearch(valor);
+  };
+  // Escoger una categoría (en la lista o en las etiquetas de resultados): filtra la búsqueda actual dentro de esa categoría
+  const elegirCategoria = (id) => {
+    setCatFilter(id); setCatPrevia(0);
+    if (id) registrarEvento("click_categoria", id, categories.find(c => c.id === id)?.nombre);
+  };
 
   // Cambia el título y la meta descripción según la categoría que se esté viendo
   useEffect(() => {
@@ -1673,7 +1691,7 @@ function CatalogoView() {
   // Quita tildes y pasa a minúsculas, para que la búsqueda encuentre resultados
   // sin importar si el cliente escribe con o sin acentos (ej. "nino" encuentra "Niño")
   const normalizar = (t) => (t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  const searchNorm = normalizar(search);
+  const searchNorm = normalizar(search).trim();
 
   // Palabras de enlace que se ignoran al comparar (para que "jeans DE hombre" y
   // "jeans hombre" se traten como lo mismo)
@@ -1692,21 +1710,41 @@ function CatalogoView() {
     return palabrasBusqueda.every(pb => palabrasCategoria.some(pc => pc.includes(pb) || pb.includes(pc)));
   };
 
-  const filtered = agruparPorFlexPack(products.filter(p => {
+  const buscando = searchNorm !== "";
+  // Productos que coinciden con el texto escrito, en TODAS las categorías (sin mirar la categoría escogida).
+  const coincidentes = products.filter(p => {
     if (!p.activo || p.visible_web === false) return false;
-    if (searchNorm === "") return catFilter === 0 || p.categoria_id === catFilter;
-    // Con texto de búsqueda: coincide por nombre, referencia, O por el nombre de la
-    // categoría del producto (así "jeans de hombre" encuentra "Jeans Hombre", sin
-    // importar el orden, el plural, o si le sobra/falta una palabra de enlace).
+    if (!buscando) return true;
+    // Coincide por nombre, referencia, O por el nombre de la categoría del producto (así "jeans de hombre"
+    // encuentra "Jeans Hombre", sin importar el orden, el plural, o si le sobra/falta una palabra de enlace).
     const categoriaProducto = categories.find(c => c.id === p.categoria_id);
-    const coincide =
-      normalizar(p.nombre).includes(searchNorm) ||
+    return normalizar(p.nombre).includes(searchNorm) ||
       normalizar(p.referencia).includes(searchNorm) ||
-      (categoriaProducto && coincideCategoria(categoriaProducto.nombre, search));
-    if (!coincide) return false;
-    // Si además hay una categoría específica seleccionada con los chips, respétala también
-    return catFilter === 0 || p.categoria_id === catFilter;
-  }));
+      !!(categoriaProducto && coincideCategoria(categoriaProducto.nombre, search));
+  });
+  // Al buscar, lo más parecido va primero: referencia exacta, nombre que empieza igual, nombre que lo contiene,
+  // referencia que lo contiene y, al final, los que entran solo por el nombre de su categoría.
+  const puntajeBusqueda = (p) => {
+    const n = normalizar(p.nombre), r = normalizar(p.referencia);
+    if (r === searchNorm) return 0;
+    if (n.startsWith(searchNorm)) return 1;
+    if (n.includes(searchNorm)) return 2;
+    if (r.includes(searchNorm)) return 3;
+    return 4;
+  };
+  const ordenados = buscando
+    ? coincidentes.map((p, i) => ({ p, i, k: puntajeBusqueda(p) })).sort((x, y) => x.k - y.k || x.i - y.i).map(x => x.p)
+    : coincidentes;
+  // Con una categoría escogida (en la lista o en las etiquetas), se filtra dentro de ella; si no, se ve todo.
+  const filtered = agruparPorFlexPack(catFilter === 0 ? ordenados : ordenados.filter(p => p.categoria_id === catFilter));
+  // Cuántos resultados de la búsqueda hay en cada categoría (para las etiquetas de arriba de los resultados)
+  const conteoCategorias = {};
+  if (buscando) for (const p of coincidentes) conteoCategorias[p.categoria_id] = (conteoCategorias[p.categoria_id] || 0) + 1;
+  const categoriasConResultados = buscando
+    ? categories.filter(c => conteoCategorias[c.id]).sort((x, y) => conteoCategorias[y.id] - conteoCategorias[x.id])
+    : [];
+  const catActual = categories.find(c => c.id === catFilter);
+  const catPreviaObj = categories.find(c => c.id === catPrevia);
 
   // Si lo que escribió coincide con el nombre de una categoría, la resalta visualmente
   // (aunque no la haya seleccionado con clic) para que quede claro qué está viendo.
@@ -1751,8 +1789,8 @@ function CatalogoView() {
         <div className="oft-tool-in">
           <div className="oft-tool-search">
             <Search size={18} className="ic" />
-            <input placeholder="Buscar producto, referencia o categoría..." value={search} onChange={e => setSearch(e.target.value)} />
-            {search && <button className="x" onClick={() => setSearch("")} aria-label="Borrar búsqueda"><X size={14} /></button>}
+            <input placeholder="Buscar producto, referencia o categoría..." value={search} onChange={e => cambiarBusqueda(e.target.value)} />
+            {search && <button className="x" onClick={() => cambiarBusqueda("")} aria-label="Borrar búsqueda"><X size={14} /></button>}
           </div>
           <CategoriaTrigger categorias={categories} gruposCategorias={gruposCategorias} seleccionadaId={catFilter} onClick={() => setCatSheetAbierto(true)} />
         </div>
@@ -1764,15 +1802,44 @@ function CatalogoView() {
           gruposCategorias={gruposCategorias}
           seleccionadaId={catFilter}
           resaltadaId={categoriaSugerida?.id}
-          onSeleccionar={(id) => {
-            setCatFilter(id); setCatSheetAbierto(false);
-            if (id) registrarEvento("click_categoria", id, categories.find(c => c.id === id)?.nombre);
-          }}
+          onSeleccionar={(id) => { elegirCategoria(id); setCatSheetAbierto(false); }}
           onClose={() => setCatSheetAbierto(false)}
         />
       )}
+      {buscando && (
+        <div className="oft-busq-info" style={{ marginBottom: 18 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 12px", fontSize: 14, color: GRAY3, marginBottom: categoriasConResultados.length > 1 || catFilter ? 10 : 0 }}>
+            <span>
+              {filtered.length} {filtered.length === 1 ? "resultado" : "resultados"} para <b style={{ color: BLACK }}>«{search.trim()}»</b>{" "}
+              {catActual ? <>en <b style={{ color: BLACK }}>{catActual.nombre}</b></> : "en todo el catálogo"}
+            </span>
+            {catPreviaObj && catFilter === 0 && conteoCategorias[catPrevia] > 0 && (
+              <button onClick={() => { setCatFilter(catPrevia); setCatPrevia(0); }} className="oft-btn-press"
+                style={{ background: "none", border: "none", padding: 0, cursor: "pointer", fontFamily: "inherit", fontSize: 14, fontWeight: 800, color: RED, textDecoration: "underline" }}>
+                Buscar solo en {catPreviaObj.nombre}
+              </button>
+            )}
+          </div>
+          {(categoriasConResultados.length > 1 || catFilter !== 0) && (
+            <div className="oft-busq-chips" role="group" aria-label="Filtrar resultados por categoría">
+              <button className={"oft-busq-chip" + (catFilter === 0 ? " on" : "")} onClick={() => elegirCategoria(0)}>Todas · {coincidentes.length}</button>
+              {categoriasConResultados.map(c => (
+                <button key={c.id} className={"oft-busq-chip" + (catFilter === c.id ? " on" : "")} onClick={() => elegirCategoria(c.id)}>
+                  {c.nombre} · {conteoCategorias[c.id]}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {filtered.length === 0
-        ? <div style={{ textAlign: "center", padding: "60px 0", color: GRAY3 }}><Search size={48} strokeWidth={1.3} style={{ margin: "0 auto 12px" }} /><p>No se encontraron productos</p></div>
+        ? <div style={{ textAlign: "center", padding: "60px 0", color: GRAY3 }}>
+            <Search size={48} strokeWidth={1.3} style={{ margin: "0 auto 12px" }} />
+            {buscando && catFilter !== 0 && coincidentes.length > 0 ? <>
+              <p>No hay «{search.trim()}» en {catActual?.nombre || "esta categoría"}, pero sí en otras categorías.</p>
+              <button className="oft-btn-press" onClick={() => elegirCategoria(0)} style={{ ...S.btnRed, padding: "11px 24px", marginTop: 14 }}>Ver los {coincidentes.length} resultados en todo el catálogo</button>
+            </> : <p>No se encontraron productos</p>}
+          </div>
         : <>
           <div key={catFilter + "-" + search} className="oft-prod-grid" style={S.prodGrid}>
             {filtered.slice(0, visibles).map((p, i) => (
@@ -4171,6 +4238,12 @@ export default function App() {
         /* Barra de búsqueda del catálogo (igual a la de ofertas) */
         .oft-tool { position: sticky; top: 60px; z-index: 40; background: #fff; border-top: 1px solid ${GRAY2}; border-bottom: 1px solid ${GRAY2}; padding: 12px 16px; box-shadow: 0 4px 14px rgba(0,0,0,0.05); }
         .oft-tool-in { max-width: 1152px; margin: 0 auto; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+        .oft-busq-chips { display: flex; gap: 8px; overflow-x: auto; padding: 2px 2px 6px; margin: 0 -2px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+        .oft-busq-chips::-webkit-scrollbar { display: none; }
+        .oft-busq-chip { flex: 0 0 auto; border: 1.5px solid ${GRAY2}; background: #fff; color: ${BLACK}; border-radius: 100px; padding: 7px 14px; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap; transition: border-color .15s, background .15s, color .15s, transform .12s; }
+        .oft-busq-chip:hover { border-color: ${RED}; }
+        .oft-busq-chip:active { transform: scale(.96); }
+        .oft-busq-chip.on { border-color: ${RED}; background: #FFF5F5; color: ${RED}; }
         .oft-tool-search { flex: 1 1 280px; position: relative; }
         .oft-tool-search input { width: 100%; border: 2px solid ${GRAY2}; border-radius: 30px; padding: 11px 40px 11px 42px; font-size: 15px; outline: none; transition: border-color .2s, box-shadow .2s; }
         .oft-tool-search input:focus { border-color: ${RED}; box-shadow: 0 0 0 4px ${RED}22; }
