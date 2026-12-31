@@ -28,7 +28,7 @@ const CSS = `
 /* Botón para abrir */
 .ofc-abrir{position:fixed;right:24px;bottom:calc(var(--ofc-b,24px) + var(--ofc-x,0px) + env(safe-area-inset-bottom));z-index:9000;display:flex;align-items:center;gap:10px;border:0;border-radius:100px;
   background:var(--marca);color:#fff;padding:14px 22px 14px 18px;font-weight:800;font-size:15px;cursor:pointer;
-  box-shadow:0 8px 24px rgba(0,0,0,.28);animation:ofc-entra .6s var(--curva) .5s both;
+  box-shadow:0 8px 24px rgba(0,0,0,.28);animation:ofc-entra .6s var(--curva) .5s backwards;
   transition:transform .25s var(--curva),box-shadow .25s,opacity .25s,background .2s,bottom .55s var(--curva)}
 .ofc-abrir:hover{background:var(--marca-o);transform:translateY(-3px);box-shadow:0 14px 30px rgba(0,0,0,.34)}
 .ofc-abrir:active{transform:scale(.96)}
@@ -39,7 +39,7 @@ const CSS = `
 /* Ventana */
 .ofc-panel{position:fixed;right:24px;bottom:calc(24px + var(--ofc-x,0px) + env(safe-area-inset-bottom));z-index:9001;width:392px;max-width:calc(100vw - 48px);
   height:min(640px,calc(100dvh - 48px - var(--ofc-x,0px)));transition:bottom .5s var(--curva),height .5s var(--curva);display:flex;flex-direction:column;background:#fff;border-radius:22px;overflow:hidden;
-  box-shadow:0 0 0 1px rgba(0,0,0,.05),0 24px 60px rgba(0,0,0,.22);transform-origin:100% 100%;animation:ofc-abre .38s var(--curva) both}
+  box-shadow:0 0 0 1px rgba(0,0,0,.05),0 24px 60px rgba(0,0,0,.22);transform-origin:100% 100%;animation:ofc-abre .38s var(--curva) backwards}
 .ofc-panel.ofc-sale{animation:ofc-cierra .24s ease-in both}
 .ofc-top{display:flex;align-items:center;gap:12px;padding:16px 16px 14px 18px;border-bottom:1px solid var(--linea);background:#fff}
 .ofc-av{position:relative;width:38px;height:38px;border-radius:50%;background:var(--marca);color:#fff;display:grid;place-items:center;font-weight:700;font-size:16px;flex:none}
@@ -55,8 +55,8 @@ const CSS = `
 .ofc-m{max-width:84%;padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
 .ofc-bot{align-self:flex-start;background:var(--suave);border-radius:6px 18px 18px 18px}
 .ofc-yo{align-self:flex-end;background:var(--marca);color:#fff;border-radius:18px 6px 18px 18px}
-.ofc-nuevo.ofc-bot{animation:ofc-sube .4s var(--curva) both}
-.ofc-nuevo.ofc-yo{animation:ofc-derecha .35s var(--curva) both}
+.ofc-nuevo.ofc-bot{animation:ofc-sube .4s var(--curva) backwards}
+.ofc-nuevo.ofc-yo{animation:ofc-derecha .35s var(--curva) backwards}
 .ofc-escribe{display:flex;gap:5px;align-items:center;height:40px;padding:0 16px}
 .ofc-escribe span{width:7px;height:7px;border-radius:50%;background:#9b9b97;animation:ofc-salto 1.1s ease-in-out infinite}
 .ofc-escribe span:nth-child(2){animation-delay:.15s}.ofc-escribe span:nth-child(3){animation-delay:.3s}
@@ -65,7 +65,7 @@ const CSS = `
 .ofc-p{position:relative;display:flex;gap:12px;align-items:center;width:100%;text-align:left;background:#fff;border:1px solid var(--linea);border-radius:16px;padding:10px 12px 10px 10px;
   text-decoration:none;color:var(--tinta);cursor:pointer;font:inherit;
   transition:transform .3s var(--curva),box-shadow .3s,border-color .2s}
-.ofc-p.ofc-nuevo{animation:ofc-sube .45s var(--curva) both}
+.ofc-p.ofc-nuevo{animation:ofc-sube .45s var(--curva) backwards}
 .ofc-p:hover{transform:translateY(-2px);border-color:var(--marca);box-shadow:0 10px 24px rgba(0,0,0,.1)}
 .ofc-p:active{transform:scale(.98)}
 .ofc-foto{width:64px;height:64px;border-radius:12px;background:var(--suave);overflow:hidden;flex:none;display:grid;place-items:center}
@@ -85,12 +85,12 @@ const CSS = `
 
 .ofc-wa{align-self:flex-start;display:inline-flex;align-items:center;gap:8px;background:#138A44;color:#fff;text-decoration:none;font-weight:800;font-size:14px;padding:11px 18px;border-radius:100px;
   transition:transform .25s var(--curva),box-shadow .25s}
-.ofc-wa.ofc-nuevo{animation:ofc-sube .45s var(--curva) .1s both}
+.ofc-wa.ofc-nuevo{animation:ofc-sube .45s var(--curva) .1s backwards}
 .ofc-wa:hover{transform:translateY(-2px);box-shadow:0 8px 18px rgba(19,138,68,.35)}
 .ofc-wa:active{transform:scale(.96)}
 
 .ofc-ideas{display:flex;flex-wrap:wrap;gap:8px;margin-top:2px}
-.ofc-ideas button{border:1.5px solid var(--marca);color:var(--marca);background:#fff;border-radius:100px;padding:9px 14px;font-size:13.5px;font-weight:700;cursor:pointer;animation:ofc-sube .5s var(--curva) both;
+.ofc-ideas button{border:1.5px solid var(--marca);color:var(--marca);background:#fff;border-radius:100px;padding:9px 14px;font-size:13.5px;font-weight:700;cursor:pointer;animation:ofc-sube .5s var(--curva) backwards;
   transition:transform .25s var(--curva),background .2s,color .2s,border-color .2s}
 .ofc-ideas button:hover{background:var(--marca);color:#fff;transform:translateY(-2px)}
 .ofc-ideas button:active{transform:scale(.96)}
@@ -152,7 +152,7 @@ function Chat({ prueba, clave }) {
   const [texto, setTexto] = useState("");
   const [espera, setEspera] = useState(false);
   const [abriendo, setAbriendo] = useState(null);
-  const lista = useRef(null), campo = useRef(null), boton = useRef(null), yaAbrio = useRef(false), abiertoRef = useRef(false);
+  const lista = useRef(null), campo = useRef(null), boton = useRef(null), yaAbrio = useRef(false), abiertoRef = useRef(false), cerrarRef = useRef(null);
   abiertoRef.current = abierto;
 
   // Se guarda la conversación de esta visita (sin la marca de "recién llegado", que solo sirve para animar)
@@ -179,7 +179,10 @@ function Chat({ prueba, clave }) {
   // o el aviso «Agregado al pedido» (el de las sugerencias), para no taparlos; cuando se van, baja a su lugar.
   useEffect(() => {
     const revisar = () => {
-      setOculto(!!document.querySelector(".oft-overlay"));
+      // Con una ventana de la tienda abierta (producto, carrito, etc.) o dentro de un producto, el chat desaparece
+      const ventana = !!document.querySelector(".oft-overlay") || /^\/producto\/\d+/.test(location.pathname);
+      setOculto(ventana);
+      if (ventana && abiertoRef.current) cerrarRef.current?.();
       const base = window.innerWidth <= 520 ? 16 : 24;
       let e = 0;
       const c = document.querySelector("[data-oft-carrito]");
@@ -204,6 +207,8 @@ function Chat({ prueba, clave }) {
     setSale(true);
     setTimeout(() => { setAbierto(false); setSale(false); }, 230);
   };
+
+  cerrarRef.current = cerrar;
 
   const ajustarCampo = (el) => { if (!el) return; el.style.height = "30px"; el.style.height = Math.min(el.scrollHeight, 110) + "px"; };
 
