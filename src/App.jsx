@@ -39,6 +39,7 @@ const PagoResultadoView = lazy(() => import("./VistasTienda.jsx").then(m => ({ d
 // para que al ir a pagar ya esten listas y la primera carga sea mas liviana.
 if (typeof window !== "undefined") setTimeout(() => { import("./VistasTienda.jsx").catch(() => {}); }, 4000);
 import { cartItemLabel, cartItemTotal, cartItemInvalido, calcPrice, presTotal, WA_NUMBER } from "./tiendaComun.jsx";
+import "./ChatOfertodo.jsx"; // asistente virtual (Sofi): en modo prueba solo aparece con ?chat=sofi-prueba
 
                         // ← Tu número WhatsApp
 const FLEXPACK_ICON_ORIGINAL = "https://esezhctdiucwovbvxmou.supabase.co/storage/v1/object/public/brand/flex-pack/flex-pack-icon.png";
@@ -940,7 +941,7 @@ function HomeView() {
             <div style={{ fontWeight: 700, marginBottom: 10 }}>Envíos</div>
             <div style={{ fontSize: 13, color: "#aaa", lineHeight: 2.2 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}><Truck size={14} /> A todo Panamá</div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}><Package size={14} /> Mínimo: 1 docena</div>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}><Package size={14} /> Compra desde 1 pieza</div>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}><Zap size={14} /> Despacho rápido</div>
             </div>
           </div>
