@@ -47,9 +47,10 @@ export function LegalPageView() {
             de envío, los cuales se calculan aparte según la empresa transportista y el destino elegido.
           </Seccion>
           <Seccion titulo="3. Cuentas de usuario">
-            Para realizar una compra es necesario crear una cuenta con datos de contacto válidos (nombre, teléfono,
-            correo). Eres responsable de mantener la confidencialidad de tu acceso y de la exactitud de la
-            información que proporciones.
+            Puedes comprar con cuenta o sin cuenta. Para realizar un pedido necesitamos datos de contacto válidos
+            (nombre, teléfono con WhatsApp y correo). Si creas una cuenta, eres responsable de mantener la
+            confidencialidad de tu acceso; en todos los casos, eres responsable de la exactitud de la información
+            que proporciones.
           </Seccion>
           <Seccion titulo="4. Pedidos y confirmación">
             Un pedido se considera confirmado una vez que el pago haya sido procesado exitosamente. Ofertodo se
@@ -57,9 +58,9 @@ export function LegalPageView() {
             de inventario, o sospecha de fraude, notificando al cliente por WhatsApp o correo.
           </Seccion>
           <Seccion titulo="5. Métodos de pago">
-            Actualmente aceptamos pagos a través de Yappy. Próximamente estará disponible el pago con tarjeta de
-            crédito/débito a través de una pasarela de pago autorizada. Toda la información de pago se procesa
-            directamente por el proveedor de pagos correspondiente; Ofertodo no almacena datos de tarjetas.
+            Aceptamos pagos con Yappy y con tarjeta de crédito/débito, a través de pasarelas de pago autorizadas.
+            Toda la información de pago se procesa directamente por el proveedor de pagos correspondiente;
+            Ofertodo no almacena datos de tarjetas.
           </Seccion>
           <Seccion titulo="6. Envíos">
             Los envíos se realizan a través de empresas transportistas independientes (Servientrega, Transportes
@@ -139,8 +140,8 @@ export function LegalPageView() {
           </Seccion>
           <Seccion titulo="3. Con quién se comparte tu información">
             Compartimos únicamente los datos necesarios para completar tu pedido con: la empresa transportista que
-            elegiste (nombre, teléfono, dirección), y el procesador de pagos correspondiente (Yappy, y
-            próximamente una pasarela de tarjetas autorizada). No vendemos ni alquilamos tu información a terceros
+            elegiste (nombre, teléfono, dirección), y el procesador de pagos correspondiente (Yappy o la
+            pasarela de tarjetas autorizada). No vendemos ni alquilamos tu información a terceros
             con fines publicitarios.
           </Seccion>
           <Seccion titulo="4. Dónde se almacenan tus datos">
