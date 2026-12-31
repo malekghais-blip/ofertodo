@@ -19,31 +19,31 @@ const sinMovimiento = () => { try { return window.matchMedia("(prefers-reduced-m
 
 const CSS = `
 .ofc,.ofc *{box-sizing:border-box}
-.ofc{--tinta:#111;--gris:#6b6b6b;--linea:#ececea;--suave:#f4f4f2;--rojo:#ED1C24;--verde:#1faa59;--curva:cubic-bezier(.22,.9,.3,1);
+.ofc{--tinta:#111;--gris:#6b6b6b;--linea:#E0E0E0;--suave:#F5F5F5;--rojo:#E31E24;--rojo-o:#B01519;--verde:#1faa59;--curva:cubic-bezier(.22,.9,.3,1);
   font-family:Helvetica,Arial,sans-serif;font-size:15px;line-height:1.45;color:var(--tinta);-webkit-font-smoothing:antialiased}
 :where(.ofc) button,:where(.ofc) textarea{font:inherit;color:inherit}
 .ofc :focus-visible{outline:2px solid #1a6dff;outline-offset:2px}
 
 /* Botón para abrir */
-.ofc-abrir{position:fixed;right:20px;bottom:calc(20px + env(safe-area-inset-bottom));z-index:9000;display:flex;align-items:center;gap:10px;border:0;border-radius:999px;
-  background:var(--tinta);color:#fff;padding:12px 20px 12px 16px;font-weight:600;font-size:15px;cursor:pointer;
-  box-shadow:0 8px 24px rgba(0,0,0,.22);animation:ofc-entra .6s var(--curva) .5s both;
-  transition:transform .25s var(--curva),box-shadow .25s,opacity .25s}
-.ofc-abrir:hover{transform:translateY(-3px);box-shadow:0 14px 30px rgba(0,0,0,.28)}
+.ofc-abrir{position:fixed;right:24px;bottom:calc(var(--ofc-b,24px) + var(--ofc-x,0px) + env(safe-area-inset-bottom));z-index:9000;display:flex;align-items:center;gap:10px;border:0;border-radius:100px;
+  background:var(--rojo);color:#fff;padding:14px 22px 14px 18px;font-weight:800;font-size:15px;cursor:pointer;
+  box-shadow:0 8px 24px rgba(227,30,36,.4);animation:ofc-entra .6s var(--curva) .5s both;
+  transition:transform .25s var(--curva),box-shadow .25s,opacity .25s,background .2s,bottom .55s var(--curva)}
+.ofc-abrir:hover{background:var(--rojo-o);transform:translateY(-3px);box-shadow:0 14px 30px rgba(227,30,36,.45)}
 .ofc-abrir:active{transform:scale(.96)}
 .ofc-abrir.ofc-oculto{opacity:0;transform:translateY(12px);pointer-events:none}
-.ofc-punto{position:relative;width:9px;height:9px;border-radius:50%;background:var(--verde);flex:none}
-.ofc-punto::after{content:"";position:absolute;inset:0;border-radius:50%;background:var(--verde);animation:ofc-onda 2.4s ease-out infinite}
+.ofc-punto{position:relative;width:9px;height:9px;border-radius:50%;background:#fff;flex:none}
+.ofc-punto::after{content:"";position:absolute;inset:0;border-radius:50%;background:#fff;animation:ofc-onda 2.4s ease-out infinite}
 
 /* Ventana */
-.ofc-panel{position:fixed;right:20px;bottom:calc(20px + env(safe-area-inset-bottom));z-index:9001;width:392px;max-width:calc(100vw - 40px);
-  height:min(640px,calc(100dvh - 40px));display:flex;flex-direction:column;background:#fff;border-radius:22px;overflow:hidden;
+.ofc-panel{position:fixed;right:24px;bottom:calc(24px + var(--ofc-x,0px) + env(safe-area-inset-bottom));z-index:9001;width:392px;max-width:calc(100vw - 48px);
+  height:min(640px,calc(100dvh - 48px - var(--ofc-x,0px)));border-top:3px solid var(--rojo);transition:bottom .5s var(--curva),height .5s var(--curva);display:flex;flex-direction:column;background:#fff;border-radius:22px;overflow:hidden;
   box-shadow:0 0 0 1px rgba(0,0,0,.05),0 24px 60px rgba(0,0,0,.22);transform-origin:100% 100%;animation:ofc-abre .38s var(--curva) both}
 .ofc-panel.ofc-sale{animation:ofc-cierra .24s ease-in both}
 .ofc-top{display:flex;align-items:center;gap:12px;padding:16px 16px 14px 18px;border-bottom:1px solid var(--linea);background:#fff}
-.ofc-av{position:relative;width:38px;height:38px;border-radius:50%;background:var(--tinta);color:#fff;display:grid;place-items:center;font-weight:700;font-size:16px;flex:none}
+.ofc-av{position:relative;width:38px;height:38px;border-radius:50%;background:var(--rojo);color:#fff;display:grid;place-items:center;font-weight:700;font-size:16px;flex:none}
 .ofc-av i{position:absolute;right:-1px;bottom:-1px;width:11px;height:11px;border-radius:50%;background:var(--verde);border:2px solid #fff}
-.ofc-top b{display:block;font-size:15.5px;line-height:1.2}
+.ofc-top b{display:block;font-size:16px;line-height:1.2;font-weight:800}
 .ofc-top small{display:block;font-size:12px;color:var(--gris);margin-top:1px}
 .ofc-x{margin-left:auto;width:36px;height:36px;border:0;border-radius:50%;background:transparent;cursor:pointer;display:grid;place-items:center;transition:background .2s,transform .3s var(--curva)}
 .ofc-x:hover{background:var(--suave);transform:rotate(90deg)}
@@ -53,7 +53,7 @@ const CSS = `
 .ofc-lista{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:18px 16px 8px;display:flex;flex-direction:column;gap:10px;scrollbar-width:thin;scrollbar-color:#d6d6d3 transparent}
 .ofc-m{max-width:84%;padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
 .ofc-bot{align-self:flex-start;background:var(--suave);border-radius:6px 18px 18px 18px}
-.ofc-yo{align-self:flex-end;background:var(--tinta);color:#fff;border-radius:18px 6px 18px 18px}
+.ofc-yo{align-self:flex-end;background:var(--rojo);color:#fff;border-radius:18px 6px 18px 18px}
 .ofc-nuevo.ofc-bot{animation:ofc-sube .4s var(--curva) both}
 .ofc-nuevo.ofc-yo{animation:ofc-derecha .35s var(--curva) both}
 .ofc-escribe{display:flex;gap:5px;align-items:center;height:40px;padding:0 16px}
@@ -65,44 +65,45 @@ const CSS = `
   text-decoration:none;color:var(--tinta);cursor:pointer;font:inherit;
   transition:transform .3s var(--curva),box-shadow .3s,border-color .2s}
 .ofc-p.ofc-nuevo{animation:ofc-sube .45s var(--curva) both}
-.ofc-p:hover{transform:translateY(-2px);border-color:#cfcfcb;box-shadow:0 10px 24px rgba(0,0,0,.08)}
+.ofc-p:hover{transform:translateY(-2px);border-color:var(--rojo);box-shadow:0 10px 24px rgba(227,30,36,.14)}
 .ofc-p:active{transform:scale(.98)}
 .ofc-foto{width:64px;height:64px;border-radius:12px;background:var(--suave);overflow:hidden;flex:none;display:grid;place-items:center}
 .ofc-foto img{width:100%;height:100%;object-fit:contain;transition:transform .45s var(--curva)}
 .ofc-p:hover .ofc-foto img{transform:scale(1.08)}
 .ofc-info{min-width:0;flex:1}
-.ofc-info strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:13.5px;line-height:1.3;font-weight:600}
+.ofc-info strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:13.5px;line-height:1.3;font-weight:700}
 .ofc-precios{display:flex;flex-wrap:wrap;gap:2px 10px;margin-top:5px;font-size:12px;color:var(--gris)}
-.ofc-precios b{color:var(--tinta);font-weight:700}.ofc-precios s{color:#9b9b97}.ofc-precios em{font-style:normal;font-weight:700;color:#c4141b}
+.ofc-precios b{color:var(--tinta);font-weight:800}.ofc-precios s{color:#9b9b97}.ofc-precios em{font-style:normal;font-weight:800;color:var(--rojo-o)}
 .ofc-ir{width:30px;height:30px;border-radius:50%;background:var(--suave);display:grid;place-items:center;flex:none;transition:background .25s,color .25s,transform .3s var(--curva)}
 .ofc-ir svg{width:14px;height:14px}
-.ofc-p:hover .ofc-ir{background:var(--tinta);color:#fff;transform:translateX(3px)}
+.ofc-p:hover .ofc-ir{background:var(--rojo);color:#fff;transform:translateX(3px)}
 .ofc-p.ofc-abriendo{pointer-events:none;animation:ofc-late .7s ease-in-out infinite}
-.ofc-p.ofc-abriendo .ofc-ir{background:var(--tinta);color:#fff}
+.ofc-p.ofc-abriendo .ofc-ir{background:var(--rojo);color:#fff}
 .ofc-p.ofc-abriendo .ofc-ir svg{display:none}
 .ofc-p.ofc-abriendo .ofc-ir::after{content:"";width:13px;height:13px;border-radius:50%;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;animation:ofc-gira .7s linear infinite}
 
-.ofc-wa{align-self:flex-start;display:inline-flex;align-items:center;gap:8px;background:#137a3b;color:#fff;text-decoration:none;font-weight:600;font-size:14px;padding:11px 18px;border-radius:999px;
+.ofc-wa{align-self:flex-start;display:inline-flex;align-items:center;gap:8px;background:#138A44;color:#fff;text-decoration:none;font-weight:800;font-size:14px;padding:11px 18px;border-radius:100px;
   transition:transform .25s var(--curva),box-shadow .25s}
 .ofc-wa.ofc-nuevo{animation:ofc-sube .45s var(--curva) .1s both}
-.ofc-wa:hover{transform:translateY(-2px);box-shadow:0 8px 18px rgba(19,122,59,.35)}
+.ofc-wa:hover{transform:translateY(-2px);box-shadow:0 8px 18px rgba(19,138,68,.35)}
 .ofc-wa:active{transform:scale(.96)}
 
 .ofc-ideas{display:flex;flex-wrap:wrap;gap:8px;margin-top:2px}
-.ofc-ideas button{border:1px solid #dcdcd8;background:#fff;border-radius:999px;padding:9px 14px;font-size:13.5px;cursor:pointer;animation:ofc-sube .5s var(--curva) both;
+.ofc-ideas button{border:1.5px solid var(--rojo);color:var(--rojo-o);background:#fff;border-radius:100px;padding:9px 14px;font-size:13.5px;font-weight:700;cursor:pointer;animation:ofc-sube .5s var(--curva) both;
   transition:transform .25s var(--curva),background .2s,color .2s,border-color .2s}
-.ofc-ideas button:hover{background:var(--tinta);color:#fff;border-color:var(--tinta);transform:translateY(-2px)}
+.ofc-ideas button:hover{background:var(--rojo);color:#fff;transform:translateY(-2px)}
 .ofc-ideas button:active{transform:scale(.96)}
 
 /* Escribir */
-.ofc-pie{display:flex;align-items:flex-end;gap:8px;margin:8px 14px 6px;padding:6px 6px 6px 16px;border:1px solid #dcdcd8;border-radius:24px;background:#fff;transition:border-color .2s,box-shadow .25s}
-.ofc-pie:focus-within{border-color:var(--tinta);box-shadow:0 0 0 4px rgba(17,17,17,.06)}
+.ofc-pie{display:flex;align-items:flex-end;gap:8px;margin:8px 14px 6px;padding:6px 6px 6px 16px;border:1.5px solid var(--linea);border-radius:24px;background:#fff;transition:border-color .2s,box-shadow .25s}
+.ofc-pie:focus-within{border-color:var(--rojo);box-shadow:0 0 0 4px rgba(227,30,36,.1)}
 .ofc-pie textarea{flex:1;resize:none;border:0;outline:0;background:transparent;height:30px;max-height:110px;padding:5px 0;font-size:16px;line-height:1.35}
 .ofc-pie textarea::placeholder{color:#9b9b97}
 .ofc-env{width:38px;height:38px;border:0;border-radius:50%;background:#e9e9e6;color:#9b9b97;display:grid;place-items:center;cursor:default;flex:none;
   transition:background .25s,color .25s,transform .25s var(--curva)}
 .ofc-env svg{width:17px;height:17px;transition:transform .3s var(--curva)}
 .ofc-env.ofc-lista-env{background:var(--rojo);color:#fff;cursor:pointer}
+.ofc-env.ofc-lista-env:hover{background:var(--rojo-o)}
 .ofc-env.ofc-lista-env:hover svg{transform:translateY(-2px)}
 .ofc-env.ofc-lista-env:active{transform:scale(.88)}
 .ofc-nota{font-size:11px;color:#8a8a86;text-align:center;padding:0 16px 12px}
@@ -118,11 +119,11 @@ const CSS = `
 @keyframes ofc-gira{to{transform:rotate(360deg)}}
 
 @media (max-width:520px){
-  .ofc-panel{right:0;bottom:0;width:100vw;max-width:none;height:100dvh;border-radius:0;transform-origin:50% 100%;animation-name:ofc-abre-movil}
+  .ofc-panel{right:0;bottom:0;width:100vw;max-width:none;height:100dvh;border-radius:0;border-top-width:0;transform-origin:50% 100%;animation-name:ofc-abre-movil}
   .ofc-panel.ofc-sale{animation-name:ofc-cierra-movil}
   .ofc-top{padding-top:max(16px,env(safe-area-inset-top))}
   .ofc-nota{padding-bottom:max(12px,env(safe-area-inset-bottom))}
-  .ofc-abrir{right:14px;bottom:calc(14px + env(safe-area-inset-bottom))}
+  .ofc-abrir{--ofc-b:16px}
 }
 @keyframes ofc-abre-movil{from{opacity:0;transform:translateY(40px)}to{opacity:1;transform:none}}
 @keyframes ofc-cierra-movil{to{opacity:0;transform:translateY(40px)}}
@@ -141,6 +142,7 @@ function Chat({ prueba, clave }) {
   const [abierto, setAbierto] = useState(false);
   const [sale, setSale] = useState(false);
   const [oculto, setOculto] = useState(false);
+  const [subir, setSubir] = useState(0);   // cuánto sube el botón para no tapar el botón «Ver pedido» de la tienda
   const [msgs, setMsgs] = useState(previo?.msgs || [{ de: "bot", t: SALUDO }]);
   const [sesion, setSesion] = useState(previo?.sesion || null);
   const [texto, setTexto] = useState("");
@@ -156,9 +158,21 @@ function Chat({ prueba, clave }) {
   }, [msgs, espera, abierto]);
   useEffect(() => { if (abierto) { yaAbrio.current = true; campo.current?.focus({ preventScroll: true }); } else if (yaAbrio.current) boton.current?.focus({ preventScroll: true }); }, [abierto]);
 
-  // El botón se esconde mientras la tienda muestra una ventana (producto, carrito, aviso de "agregado") para no taparla
+  // El botón se esconde mientras la tienda muestra una ventana (producto, aviso de "agregado") y sube cuando aparece el botón
+  // flotante «Ver pedido», para no taparlo.
   useEffect(() => {
-    const id = setInterval(() => setOculto(!!document.querySelector(".oft-overlay, .oft-agregado-wrap")), 400);
+    const revisar = () => {
+      setOculto(!!document.querySelector(".oft-overlay, .oft-agregado-wrap"));
+      const c = document.querySelector("[data-oft-carrito]");
+      let e = 0;
+      if (c) {
+        const base = window.innerWidth <= 520 ? 16 : 24;
+        e = Math.max(0, Math.round((parseFloat(getComputedStyle(c).bottom) || 24) + c.offsetHeight + 12 - base));
+      }
+      setSubir((p) => (p === e ? p : e));
+    };
+    revisar();
+    const id = setInterval(revisar, 250);
     return () => clearInterval(id);
   }, []);
 
@@ -198,12 +212,12 @@ function Chat({ prueba, clave }) {
   };
 
   if (!abierto) return (
-    <button ref={boton} className={"ofc-abrir" + (oculto ? " ofc-oculto" : "")} onClick={() => setAbierto(true)} aria-label="Abrir el chat con Sofi" tabIndex={oculto ? -1 : 0}>
+    <button ref={boton} style={{ "--ofc-x": subir + "px" }} className={"ofc-abrir" + (oculto ? " ofc-oculto" : "")} onClick={() => setAbierto(true)} aria-label="Abrir el chat con Sofi" tabIndex={oculto ? -1 : 0}>
       <span className="ofc-punto" aria-hidden="true" />¿Te ayudo?
     </button>
   );
   return (
-    <section className={"ofc-panel" + (sale ? " ofc-sale" : "")} role="dialog" aria-label="Chat con la asistente virtual de Ofertodo" onKeyDown={(e) => e.key === "Escape" && cerrar()}>
+    <section style={{ "--ofc-x": subir + "px" }} className={"ofc-panel" + (sale ? " ofc-sale" : "")} role="dialog" aria-label="Chat con la asistente virtual de Ofertodo" onKeyDown={(e) => e.key === "Escape" && cerrar()}>
       <header className="ofc-top">
         <div className="ofc-av" aria-hidden="true">S<i /></div>
         <div><b>Sofi</b><small>Asistente de Ofertodo{prueba ? " · prueba" : ""}</small></div>
