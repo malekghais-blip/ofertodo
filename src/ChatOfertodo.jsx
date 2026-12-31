@@ -19,17 +19,18 @@ const sinMovimiento = () => { try { return window.matchMedia("(prefers-reduced-m
 
 const CSS = `
 .ofc,.ofc *{box-sizing:border-box}
-.ofc{--tinta:#111;--gris:#6b6b6b;--linea:#E0E0E0;--suave:#F5F5F5;--rojo:#E31E24;--rojo-o:#B01519;--verde:#1faa59;--curva:cubic-bezier(.22,.9,.3,1);
+.ofc{--tinta:#111;--gris:#6b6b6b;--linea:#E0E0E0;--suave:#F5F5F5;--rojo:#E31E24;--rojo-o:#B01519;--marca:#111;--marca-o:#2b2b2b;--verde:#1faa59;--curva:cubic-bezier(.22,.9,.3,1);
   font-family:Helvetica,Arial,sans-serif;font-size:15px;line-height:1.45;color:var(--tinta);-webkit-font-smoothing:antialiased}
 :where(.ofc) button,:where(.ofc) textarea{font:inherit;color:inherit}
 .ofc :focus-visible{outline:2px solid #1a6dff;outline-offset:2px}
+.ofc .ofc-pie textarea:focus,.ofc .ofc-pie textarea:focus-visible{outline:none;box-shadow:none}
 
 /* Botón para abrir */
 .ofc-abrir{position:fixed;right:24px;bottom:calc(var(--ofc-b,24px) + var(--ofc-x,0px) + env(safe-area-inset-bottom));z-index:9000;display:flex;align-items:center;gap:10px;border:0;border-radius:100px;
-  background:var(--rojo);color:#fff;padding:14px 22px 14px 18px;font-weight:800;font-size:15px;cursor:pointer;
-  box-shadow:0 8px 24px rgba(227,30,36,.4);animation:ofc-entra .6s var(--curva) .5s both;
+  background:var(--marca);color:#fff;padding:14px 22px 14px 18px;font-weight:800;font-size:15px;cursor:pointer;
+  box-shadow:0 8px 24px rgba(0,0,0,.28);animation:ofc-entra .6s var(--curva) .5s both;
   transition:transform .25s var(--curva),box-shadow .25s,opacity .25s,background .2s,bottom .55s var(--curva)}
-.ofc-abrir:hover{background:var(--rojo-o);transform:translateY(-3px);box-shadow:0 14px 30px rgba(227,30,36,.45)}
+.ofc-abrir:hover{background:var(--marca-o);transform:translateY(-3px);box-shadow:0 14px 30px rgba(0,0,0,.34)}
 .ofc-abrir:active{transform:scale(.96)}
 .ofc-abrir.ofc-oculto{opacity:0;transform:translateY(12px);pointer-events:none}
 .ofc-punto{position:relative;width:9px;height:9px;border-radius:50%;background:#fff;flex:none}
@@ -37,11 +38,11 @@ const CSS = `
 
 /* Ventana */
 .ofc-panel{position:fixed;right:24px;bottom:calc(24px + var(--ofc-x,0px) + env(safe-area-inset-bottom));z-index:9001;width:392px;max-width:calc(100vw - 48px);
-  height:min(640px,calc(100dvh - 48px - var(--ofc-x,0px)));border-top:3px solid var(--rojo);transition:bottom .5s var(--curva),height .5s var(--curva);display:flex;flex-direction:column;background:#fff;border-radius:22px;overflow:hidden;
+  height:min(640px,calc(100dvh - 48px - var(--ofc-x,0px)));transition:bottom .5s var(--curva),height .5s var(--curva);display:flex;flex-direction:column;background:#fff;border-radius:22px;overflow:hidden;
   box-shadow:0 0 0 1px rgba(0,0,0,.05),0 24px 60px rgba(0,0,0,.22);transform-origin:100% 100%;animation:ofc-abre .38s var(--curva) both}
 .ofc-panel.ofc-sale{animation:ofc-cierra .24s ease-in both}
 .ofc-top{display:flex;align-items:center;gap:12px;padding:16px 16px 14px 18px;border-bottom:1px solid var(--linea);background:#fff}
-.ofc-av{position:relative;width:38px;height:38px;border-radius:50%;background:var(--rojo);color:#fff;display:grid;place-items:center;font-weight:700;font-size:16px;flex:none}
+.ofc-av{position:relative;width:38px;height:38px;border-radius:50%;background:var(--marca);color:#fff;display:grid;place-items:center;font-weight:700;font-size:16px;flex:none}
 .ofc-av i{position:absolute;right:-1px;bottom:-1px;width:11px;height:11px;border-radius:50%;background:var(--verde);border:2px solid #fff}
 .ofc-top b{display:block;font-size:16px;line-height:1.2;font-weight:800}
 .ofc-top small{display:block;font-size:12px;color:var(--gris);margin-top:1px}
@@ -53,7 +54,7 @@ const CSS = `
 .ofc-lista{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:18px 16px 8px;display:flex;flex-direction:column;gap:10px;scrollbar-width:thin;scrollbar-color:#d6d6d3 transparent}
 .ofc-m{max-width:84%;padding:10px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
 .ofc-bot{align-self:flex-start;background:var(--suave);border-radius:6px 18px 18px 18px}
-.ofc-yo{align-self:flex-end;background:var(--rojo);color:#fff;border-radius:18px 6px 18px 18px}
+.ofc-yo{align-self:flex-end;background:var(--marca);color:#fff;border-radius:18px 6px 18px 18px}
 .ofc-nuevo.ofc-bot{animation:ofc-sube .4s var(--curva) both}
 .ofc-nuevo.ofc-yo{animation:ofc-derecha .35s var(--curva) both}
 .ofc-escribe{display:flex;gap:5px;align-items:center;height:40px;padding:0 16px}
@@ -65,7 +66,7 @@ const CSS = `
   text-decoration:none;color:var(--tinta);cursor:pointer;font:inherit;
   transition:transform .3s var(--curva),box-shadow .3s,border-color .2s}
 .ofc-p.ofc-nuevo{animation:ofc-sube .45s var(--curva) both}
-.ofc-p:hover{transform:translateY(-2px);border-color:var(--rojo);box-shadow:0 10px 24px rgba(227,30,36,.14)}
+.ofc-p:hover{transform:translateY(-2px);border-color:var(--marca);box-shadow:0 10px 24px rgba(0,0,0,.1)}
 .ofc-p:active{transform:scale(.98)}
 .ofc-foto{width:64px;height:64px;border-radius:12px;background:var(--suave);overflow:hidden;flex:none;display:grid;place-items:center}
 .ofc-foto img{width:100%;height:100%;object-fit:contain;transition:transform .45s var(--curva)}
@@ -76,9 +77,9 @@ const CSS = `
 .ofc-precios b{color:var(--tinta);font-weight:800}.ofc-precios s{color:#9b9b97}.ofc-precios em{font-style:normal;font-weight:800;color:var(--rojo-o)}
 .ofc-ir{width:30px;height:30px;border-radius:50%;background:var(--suave);display:grid;place-items:center;flex:none;transition:background .25s,color .25s,transform .3s var(--curva)}
 .ofc-ir svg{width:14px;height:14px}
-.ofc-p:hover .ofc-ir{background:var(--rojo);color:#fff;transform:translateX(3px)}
+.ofc-p:hover .ofc-ir{background:var(--marca);color:#fff;transform:translateX(3px)}
 .ofc-p.ofc-abriendo{pointer-events:none;animation:ofc-late .7s ease-in-out infinite}
-.ofc-p.ofc-abriendo .ofc-ir{background:var(--rojo);color:#fff}
+.ofc-p.ofc-abriendo .ofc-ir{background:var(--marca);color:#fff}
 .ofc-p.ofc-abriendo .ofc-ir svg{display:none}
 .ofc-p.ofc-abriendo .ofc-ir::after{content:"";width:13px;height:13px;border-radius:50%;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;animation:ofc-gira .7s linear infinite}
 
@@ -89,21 +90,21 @@ const CSS = `
 .ofc-wa:active{transform:scale(.96)}
 
 .ofc-ideas{display:flex;flex-wrap:wrap;gap:8px;margin-top:2px}
-.ofc-ideas button{border:1.5px solid var(--rojo);color:var(--rojo-o);background:#fff;border-radius:100px;padding:9px 14px;font-size:13.5px;font-weight:700;cursor:pointer;animation:ofc-sube .5s var(--curva) both;
+.ofc-ideas button{border:1.5px solid var(--marca);color:var(--marca);background:#fff;border-radius:100px;padding:9px 14px;font-size:13.5px;font-weight:700;cursor:pointer;animation:ofc-sube .5s var(--curva) both;
   transition:transform .25s var(--curva),background .2s,color .2s,border-color .2s}
-.ofc-ideas button:hover{background:var(--rojo);color:#fff;transform:translateY(-2px)}
+.ofc-ideas button:hover{background:var(--marca);color:#fff;transform:translateY(-2px)}
 .ofc-ideas button:active{transform:scale(.96)}
 
 /* Escribir */
 .ofc-pie{display:flex;align-items:flex-end;gap:8px;margin:8px 14px 6px;padding:6px 6px 6px 16px;border:1.5px solid var(--linea);border-radius:24px;background:#fff;transition:border-color .2s,box-shadow .25s}
-.ofc-pie:focus-within{border-color:var(--rojo);box-shadow:0 0 0 4px rgba(227,30,36,.1)}
+.ofc-pie:focus-within{border-color:var(--marca);box-shadow:0 0 0 4px rgba(0,0,0,.06)}
 .ofc-pie textarea{flex:1;resize:none;border:0;outline:0;background:transparent;height:30px;max-height:110px;padding:5px 0;font-size:16px;line-height:1.35}
 .ofc-pie textarea::placeholder{color:#9b9b97}
 .ofc-env{width:38px;height:38px;border:0;border-radius:50%;background:#e9e9e6;color:#9b9b97;display:grid;place-items:center;cursor:default;flex:none;
   transition:background .25s,color .25s,transform .25s var(--curva)}
 .ofc-env svg{width:17px;height:17px;transition:transform .3s var(--curva)}
-.ofc-env.ofc-lista-env{background:var(--rojo);color:#fff;cursor:pointer}
-.ofc-env.ofc-lista-env:hover{background:var(--rojo-o)}
+.ofc-env.ofc-lista-env{background:var(--marca);color:#fff;cursor:pointer}
+.ofc-env.ofc-lista-env:hover{background:var(--marca-o)}
 .ofc-env.ofc-lista-env:hover svg{transform:translateY(-2px)}
 .ofc-env.ofc-lista-env:active{transform:scale(.88)}
 .ofc-nota{font-size:11px;color:#8a8a86;text-align:center;padding:0 16px 12px}
