@@ -3812,6 +3812,27 @@ export default function App() {
     return () => window.removeEventListener("popstate", alNavegar);
   }, [products]);
 
+  // Asistente virtual (Sofi): al tocar un producto dentro del chat, se lleva al cliente a la categoría de ese producto
+  // (por ejemplo, un paraguas lleva a «Paraguas») y se abre la ventana del producto para agregarlo al pedido.
+  // Si el producto no se encuentra, no se marca como atendido y el chat abre el enlace normal.
+  useEffect(() => {
+    const alVerProducto = (e) => {
+      const d = e.detail || {};
+      const prod = products.find(p => String(p.id) === String(d.id));
+      if (!prod) return;
+      d.handled = true;
+      const cat = categories.find(c => c.id === prod.categoria_id && !c.solo_admin);
+      setShowCart(false); setAgregadoPanel(null);
+      setCatalogCat(cat ? cat.id : 0);
+      setView("catalogo");
+      setQuickView(prod);
+      if (cat) registrarEvento("click_categoria", cat.id, cat.nombre, user?.id);
+      try { window.scrollTo({ top: 0 }); } catch (err) {}
+    };
+    window.addEventListener("ofertodo:ver-producto", alVerProducto);
+    return () => window.removeEventListener("ofertodo:ver-producto", alVerProducto);
+  }, [products, categories, user]);
+
   // Cargar datos de Supabase al iniciar
   useEffect(() => {
     // Si volvemos de iniciar sesión con Google, la URL trae el token
