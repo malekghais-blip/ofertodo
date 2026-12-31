@@ -2200,6 +2200,7 @@ function FloatingCart() {
     <div
       onClick={() => setShowCart(true)}
       className={bounce ? "oft-cart-bounce" : ""}
+      data-oft-carrito="1"
       style={{
         position: "fixed", bottom: 24, right: 24, zIndex: 150,
         background: RED, color: WHITE, borderRadius: 50,
