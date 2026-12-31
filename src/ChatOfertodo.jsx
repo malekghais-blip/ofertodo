@@ -134,7 +134,6 @@ const CSS = `
   .ofc-abrir{--ofc-b:12px;right:12px;width:44px;height:44px;padding:0;justify-content:center;gap:0;font-size:0;box-shadow:0 6px 16px rgba(0,0,0,.26)}
   .ofc-abrir .ofc-txt,.ofc-abrir .ofc-punto{display:none}
   .ofc-abrir .ofc-ico{display:block}
-  body.oft-scrolling .ofc-abrir:not(.ofc-oculto){opacity:.38}
 }
 @media (prefers-reduced-motion:reduce){
   .ofc *,.ofc *::before,.ofc *::after{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
@@ -204,19 +203,6 @@ function Chat({ prueba, clave }) {
     revisar();
     const id = setInterval(revisar, 200);
     return () => clearInterval(id);
-  }, []);
-
-  // En el celular, mientras el cliente hace scroll el botón se atenúa (y el de «Ver pedido» también) para no estorbar
-  useEffect(() => {
-    let t = 0;
-    const alScroll = () => {
-      if (window.innerWidth > 520) return;
-      document.body.classList.add("oft-scrolling");
-      clearTimeout(t);
-      t = setTimeout(() => document.body.classList.remove("oft-scrolling"), 650);
-    };
-    window.addEventListener("scroll", alScroll, { passive: true });
-    return () => { window.removeEventListener("scroll", alScroll); clearTimeout(t); document.body.classList.remove("oft-scrolling"); };
   }, []);
 
   const cerrar = () => {
