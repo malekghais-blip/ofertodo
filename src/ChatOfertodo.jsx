@@ -119,14 +119,17 @@ const CSS = `
 @keyframes ofc-gira{to{transform:rotate(360deg)}}
 
 @media (max-width:520px){
-  .ofc-panel{right:0;bottom:0;width:100vw;max-width:none;height:100dvh;border-radius:0;border-top-width:0;transform-origin:50% 100%;animation-name:ofc-abre-movil}
-  .ofc-panel.ofc-sale{animation-name:ofc-cierra-movil}
-  .ofc-top{padding-top:max(16px,env(safe-area-inset-top))}
-  .ofc-nota{padding-bottom:max(12px,env(safe-area-inset-bottom))}
+  /* En el celular la ventana es chica y flota sobre la tienda: el cliente sigue viendo y tocando la página de arriba */
+  .ofc-panel{left:12px;right:12px;width:auto;max-width:none;border-radius:20px;
+    bottom:calc(12px + var(--ofc-x,0px) + var(--ofc-kb,0px) + env(safe-area-inset-bottom));
+    height:min(480px,max(300px,calc(var(--ofc-vh,100dvh) * .62)),calc(var(--ofc-vh,100dvh) - 24px - var(--ofc-x,0px)))}
+  .ofc-top{padding:11px 10px 10px 14px}
+  .ofc-av{width:34px;height:34px;font-size:15px}
+  .ofc-lista{padding:14px 12px 6px}
+  .ofc-pie{margin:6px 10px 4px}
+  .ofc-nota{padding:0 14px 9px}
   .ofc-abrir{--ofc-b:16px}
 }
-@keyframes ofc-abre-movil{from{opacity:0;transform:translateY(40px)}to{opacity:1;transform:none}}
-@keyframes ofc-cierra-movil{to{opacity:0;transform:translateY(40px)}}
 @media (prefers-reduced-motion:reduce){
   .ofc *,.ofc *::before,.ofc *::after{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 }
@@ -156,7 +159,19 @@ function Chat({ prueba, clave }) {
     const el = lista.current; if (!el) return;
     el.scrollTo({ top: el.scrollHeight, behavior: sinMovimiento() || !abierto ? "auto" : "smooth" });
   }, [msgs, espera, abierto]);
-  useEffect(() => { if (abierto) { yaAbrio.current = true; campo.current?.focus({ preventScroll: true }); } else if (yaAbrio.current) boton.current?.focus({ preventScroll: true }); }, [abierto]);
+  // En computadora el cursor queda listo para escribir; en celular no, para que el teclado no tape la ventana sin que el cliente lo pida
+  useEffect(() => { if (abierto) { yaAbrio.current = true; if (window.innerWidth > 520) campo.current?.focus({ preventScroll: true }); } else if (yaAbrio.current) boton.current?.focus({ preventScroll: true }); }, [abierto]);
+  // Con el teclado del celular abierto, la ventana se acomoda al espacio que queda visible
+  useEffect(() => {
+    const vv = window.visualViewport, el = document.getElementById("ofc-raiz");
+    if (!abierto || !vv || !el) return;
+    const act = () => {
+      el.style.setProperty("--ofc-vh", vv.height + "px");
+      el.style.setProperty("--ofc-kb", Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) + "px");
+    };
+    act(); vv.addEventListener("resize", act); vv.addEventListener("scroll", act);
+    return () => { vv.removeEventListener("resize", act); vv.removeEventListener("scroll", act); el.style.removeProperty("--ofc-vh"); el.style.removeProperty("--ofc-kb"); };
+  }, [abierto]);
 
   // El botón se esconde mientras la tienda muestra una ventana (producto, aviso de "agregado") y sube cuando aparece el botón
   // flotante «Ver pedido», para no taparlo.
