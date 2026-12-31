@@ -2265,7 +2265,7 @@ function FloatingCart() {
   return (
     <div
       onClick={() => setShowCart(true)}
-      className={bounce ? "oft-cart-bounce" : ""}
+      className={"oft-cart-flot" + (bounce ? " oft-cart-bounce" : "")}
       data-oft-carrito="1"
       style={{
         position: "fixed", bottom: 24, right: 24, zIndex: 150,
@@ -4432,6 +4432,13 @@ export default function App() {
 
         .oft-prod-anim { animation: fadeInUp 0.45s ease both; }
         .oft-cart-bounce { animation: cartBounce 0.5s ease; }
+        /* Celular: el botón «Ver pedido» baja y se hace más chico para no quedar bajo el dedo al hacer scroll; mientras se hace scroll se atenúa */
+        .oft-cart-flot { transition: opacity .25s ease; }
+        @media (max-width: 520px) {
+          .oft-cart-flot { bottom: calc(10px + env(safe-area-inset-bottom)) !important; right: 12px !important; padding: 10px 15px !important; gap: 9px !important; font-size: 14px !important; }
+          .oft-cart-flot svg { width: 20px; height: 20px; }
+          body.oft-scrolling .oft-cart-flot { opacity: .72; }
+        }
         .oft-fly { position: fixed; z-index: 9999; pointer-events: none; animation: flyToCart 0.7s cubic-bezier(0.5,-0.3,0.7,1) forwards; }
         .oft-check-pop { animation: checkPop 0.9s ease forwards; }
         .oft-btn-press:active { transform: scale(0.94); }
