@@ -1635,8 +1635,6 @@ function ProductCard({ product }) {
           <button ref={btnRef} className="oft-pcard-add oft-btn-press" disabled={noVendible} style={{ background: noVendible ? GRAY3 : (added ? "#0A9D4F" : RED), cursor: noVendible ? "not-allowed" : "pointer", opacity: noVendible ? 0.7 : 1 }} onClick={noVendible ? undefined : handleAdd}>
             {agotadoBloqueado ? "Agotado" : sinPrecio ? "No disponible" : added ? <><CheckCircle2 size={16} className="oft-check-pop" /> ¡Agregado!</> : <><Plus size={16} strokeWidth={2.8} /> Agregar</>}
           </button>
-          <button className="oft-pcard-sq oft-btn-press" title="Consultar por WhatsApp" onClick={() => { registrarEvento("consulta_whatsapp", product.id, "Interés en producto"); let m = `Hola Ofertodo, me interesa: ${product.nombre}`; if (product.referencia) m += ` (Ref: ${product.referencia})`; m += `\n\nVer producto: ${window.location.origin}/producto/${product.id}`; window.open(`https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(m)}`, "_blank"); }}><MessageCircle size={18} /></button>
-          <button className="oft-pcard-sq gray oft-btn-press" title="Compartir producto" onClick={() => compartirProducto(product, showToast)}><Share2 size={16} /></button>
         </div>
         )}
       </div>
@@ -2166,20 +2164,21 @@ function ProductModal() {
           {/* BOTONES */}
           {ofe ? (
             <div style={{ display: "flex", gap: 10 }}>
-              <button className="oft-btn-press" style={{ ...S.btnWA, flex: 1, justifyContent: "center", padding: "12px 16px" }} onClick={() => { registrarEvento("consulta_whatsapp", product.id, "Interés en producto (oferta)"); window.open(`https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(`Hola Ofertodo, me interesa esta oferta: ${ofe.info.titulo} ($${ofe.info.precioOferta.toFixed(2)})\n${window.location.origin}/producto/${product.id}`)}`, "_blank"); }}><MessageCircle size={17} /> Preguntar por WhatsApp</button>
-              <button className="oft-btn-press" style={{ ...S.btnWA, padding: "12px 16px", background: GRAY2, color: BLACK }} title="Compartir producto" onClick={() => compartirProducto(product, showToast)}><Share2 size={18} /></button>
+              <button className="oft-btn-press" style={{ ...S.btnWA, flex: 1, justifyContent: "center", padding: "12px 16px", background: GRAY2, color: BLACK }} title="Compartir producto" onClick={() => compartirProducto(product, showToast)}><Share2 size={17} /> Compartir producto</button>
             </div>
           ) : modoConsulta ? (
-            <button className="oft-btn-press" style={{ ...S.btnWA, width: "100%", justifyContent: "center", padding: 14, fontSize: 15 }} onClick={consultarWhatsApp}>
-              <MessageCircle size={18} /> Consultar disponibilidad
-            </button>
+            <div style={{ display: "flex", gap: 10 }}>
+              <button className="oft-btn-press" style={{ ...S.btnWA, flex: 1, justifyContent: "center", padding: 14, fontSize: 15 }} onClick={consultarWhatsApp}>
+                <MessageCircle size={18} /> Consultar disponibilidad
+              </button>
+              <button className="oft-btn-press" style={{ ...S.btnWA, padding: "14px 16px", background: GRAY2, color: BLACK }} title="Compartir producto" aria-label="Compartir producto" onClick={() => compartirProducto(product, showToast)}><Share2 size={18} /></button>
+            </div>
           ) : (
           <div style={{ display: "flex", gap: 10 }}>
             <button className="oft-btn-press" disabled={noVendible} style={{ ...S.btnRed, flex: 1, justifyContent: "center", padding: 14, fontSize: 15, background: noVendible ? GRAY3 : (added ? "#25D366" : RED), transition: "background 0.3s", cursor: noVendible ? "not-allowed" : "pointer", opacity: noVendible ? 0.7 : 1 }} onClick={noVendible ? undefined : handleAdd}>
               {agotadoBloqueado ? "Agotado" : sinPrecio ? "No disponible" : added ? <><CheckCircle2 size={17} className="oft-check-pop" /> ¡Agregado!</> : <><Plus size={16} strokeWidth={2.5} /> Agregar al pedido</>}
             </button>
-            <button className="oft-btn-press" style={{ ...S.btnWA, padding: "14px 16px" }} onClick={() => { registrarEvento("consulta_whatsapp", product.id, "Interés en producto"); let m = `Hola Ofertodo, me interesa: ${product.nombre}`; if (product.referencia) m += ` (Ref: ${product.referencia})`; m += `\n\nVer producto: ${window.location.origin}/producto/${product.id}`; window.open(`https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(m)}`, "_blank"); }}><MessageCircle size={18} /></button>
-            <button className="oft-btn-press" style={{ ...S.btnWA, padding: "14px 16px", background: GRAY2, color: BLACK }} title="Compartir producto" onClick={() => compartirProducto(product, showToast)}><Share2 size={18} /></button>
+            <button className="oft-btn-press" style={{ ...S.btnWA, padding: "14px 16px", background: GRAY2, color: BLACK }} title="Compartir producto" aria-label="Compartir producto" onClick={() => compartirProducto(product, showToast)}><Share2 size={18} /></button>
           </div>
           )}
         </div>
